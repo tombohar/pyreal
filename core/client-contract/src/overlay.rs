@@ -121,6 +121,17 @@ pub enum PreviewLight {
     Spot,
 }
 
+/// What a popped-out window shows this frame: a picture of its own, drawn on its own window over
+/// black, from the same uploaded textures as the overlay.
+#[derive(Debug, Clone)]
+pub struct PopoutPicture {
+    /// The window, as the host has it ([`crate::window::PopoutWindow`]).
+    pub window: crate::window::PopoutWindow,
+    /// The picture's triangles, in order, in clip space for a picture `window.size` big. Preview
+    /// spaces, see-through grounds' blur and world depth are the game window's alone.
+    pub items: Vec<OverlayItem>,
+}
+
 /// One step of the overlay, in drawing order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayItem {

@@ -311,6 +311,33 @@ fn draw_explore_mode_s_panel_and_map_for_a_person_to_look_at() {
     write(&dir.join("explore-map.png"), &h, &art);
 }
 
+/// The Clients window with its Pop Out button in the game's window, and popped out on its own
+/// window with Dock, into `<PYREAL_UI_SHOTS>/popout-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_a_popped_out_panel_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let state = panes::popout::in_world();
+    let mut h = panes::popout::clients_open(true);
+    let art = Arc::clone(&h.ui.art);
+    settle(&mut h, &state);
+    write(&dir.join("popout-docked.png"), &h, &art);
+    let id = WindowId::Clients;
+    h.ui.windows.pop_out(id);
+    let mut pane = pyreal_horizon::ui::panels::popout::Pane::default();
+    for _ in 0..30 {
+        panes::popout::pane_frame(&mut h, &mut pane, id, &state);
+    }
+    h.screen = panes::popout::pane_size(&h, id);
+    h.list = pane.list;
+    write(&dir.join("popout-window.png"), &h, &art);
+}
+
 /// Frames enough for the window to fade in and a scroll to land.
 fn settle(h: &mut Harness, state: &GameState) {
     for _ in 0..30 {

@@ -58,6 +58,7 @@ pub mod pack_filter;
 pub mod pack_names;
 pub mod pack_search;
 pub mod pad_items;
+pub mod popout;
 mod reading;
 pub mod recap;
 mod sense;
@@ -489,6 +490,11 @@ pub struct Windows {
     /// says of the last ask.
     pub asked_quests: Vec<pyreal_client_contract::journal::QuestTimerView>,
     pub asked_note: Option<String>,
+    /// Whether the player can pop panels out into windows of their own here ([`popout`]), the
+    /// panels they have, and where each one's Pop Out or Dock button was last drawn, for tests.
+    pub popouts_offered: bool,
+    pub popped: std::collections::BTreeSet<WindowId>,
+    pub popout_buttons: std::collections::BTreeMap<WindowId, Rect>,
     /// The windows a plugin hides ([`crate::retail_ui`]): open still, but neither drawn nor
     /// taking the pointer while it does.
     pub retail_hidden: std::collections::BTreeSet<WindowId>,
@@ -891,7 +897,10 @@ impl Windows {
         self.order
             .iter()
             .filter(|id| {
-                self.is_open(**id) && **id != WindowId::Layout && !self.retail_hidden.contains(id)
+                self.is_open(**id)
+                    && **id != WindowId::Layout
+                    && !self.retail_hidden.contains(id)
+                    && !self.is_popped(**id)
             })
             .map(|id| {
                 let ((w, h), (x, y)) = self.geometry_of(*id);
@@ -910,6 +919,10 @@ impl Windows {
     /// need it this frame.
     fn geometry_of(&self, id: WindowId) -> ((f32, f32), (f32, f32)) {
         let (size, pos) = id.geometry();
+        if self.can_pop_out(id) {
+            // Room for its Pop Out button under its contents.
+            return ((size.0, size.1 + popout::FOOT), pos);
+        }
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
@@ -1092,7 +1105,6 @@ impl Windows {
         self.typing_field != 0 || self.book_writing.is_some()
     }
 
-    /// Whether any window is open.
     /// Where a stack no open window shows is split, unless the HUD layout moves it: a box over
     /// the main menu, clear of the hotbars.
     #[must_use]
@@ -1184,9 +1196,12 @@ impl Windows {
             .max_by(f64::total_cmp)
     }
 
+    /// Whether any window is open over the game's window: one popped out is not.
     #[must_use]
     pub fn any_open(&self) -> bool {
-        self.states.values().any(|s| s.open)
+        self.states
+            .iter()
+            .any(|(id, s)| s.open && !self.is_popped(*id))
     }
 
     #[must_use]
@@ -1273,7 +1288,13 @@ impl Windows {
             // An item menu, its Sort Into list and the split box close before any window.
             self.close_menus();
         } else if !capturing && ctx.input.take_key(vk::ESCAPE) {
-            if let Some(top) = self.order.iter().rev().find(|w| self.is_open(**w)).copied() {
+            let top = self
+                .order
+                .iter()
+                .rev()
+                .find(|w| self.is_open(**w) && !self.is_popped(**w))
+                .copied();
+            if let Some(top) = top {
                 match top {
                     // A plugin's window is closed by its plugin, which hears the player's close.
                     WindowId::Plugin(n) => {
@@ -1317,6 +1338,10 @@ impl Windows {
             // The HUD draws its own layout window, over the element outlines; a window a plugin
             // hides is not drawn.
             if !self.is_open(id) || id == WindowId::Layout || self.retail_hidden.contains(&id) {
+                continue;
+            }
+            // One popped out is drawn on its own window ([`popout`]).
+            if self.is_popped(id) {
                 continue;
             }
             // The windows over this one take the pointer where they cover it.
@@ -1405,7 +1430,12 @@ impl Windows {
                 s.open = true;
             }
             self.states.insert(id, s);
-            let body = win.body;
+            let (body, foot) = if self.can_pop_out(id) {
+                let (content, foot) = popout::split_foot(win.body, k);
+                (content, Some(foot))
+            } else {
+                (win.body, None)
+            };
             self.drawing = Some(id);
             match id {
                 WindowId::Character => self.character(p, ctx, state, body, out),
@@ -1445,6 +1475,13 @@ impl Windows {
                 WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
                 WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
                 WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
+            }
+            if let Some(foot) = foot.filter(|f| f.h > 0.0) {
+                let button = popout::foot_button(foot, k);
+                self.popout_buttons.insert(id, button);
+                if kit::button(p, ctx, button, "Pop Out", true) {
+                    self.pop_out(id);
+                }
             }
         }
         ctx.input.occluders.clear();

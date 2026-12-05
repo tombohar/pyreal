@@ -327,6 +327,17 @@ mod imp {
             Ok(())
         }
 
+        fn set_popout_pictures(
+            &mut self,
+            pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+        ) {
+            self.device.set_popout_pictures(pictures);
+        }
+
+        fn draws_popouts(&self) -> bool {
+            self.device.draws_popouts()
+        }
+
         fn overlay_release(&mut self, texture: OverlayTexture) -> OverlayReleased {
             self.device.overlay_release(texture)
         }

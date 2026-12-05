@@ -745,8 +745,11 @@ impl<H: Host> Shell for ClientShell<H> {
 
     /// The interface lets go of what it holds; a pointer held for a camera drag is shown again
     /// before the window goes.
-    fn cleanup_ui(&mut self, _cx: &mut Cx<'_, H>) {
+    fn cleanup_ui(&mut self, cx: &mut Cx<'_, H>) {
         self.shared.pointer.let_go();
+        if let Some(ui) = self.horizon.ui.as_mut() {
+            ui.close_popouts(cx);
+        }
         self.horizon.ui = None;
     }
 

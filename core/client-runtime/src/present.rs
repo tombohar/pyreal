@@ -409,6 +409,20 @@ pub trait Presentation: std::fmt::Debug {
     ) -> Result<(), PresentError>;
     /// Release the texture uploaded under `texture`.
     fn overlay_release(&mut self, texture: OverlayTexture) -> OverlayReleased;
+    /// What each popped-out window shows from this frame on, drawn as the frame ends; a window
+    /// left out is let go of at once, before its host closes it. A presentation with no device
+    /// draws none.
+    fn set_popout_pictures(
+        &mut self,
+        pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+    ) {
+        drop(pictures);
+    }
+    /// Whether a popped-out window is being drawn on, so a hidden game window does not rest the
+    /// frames.
+    fn draws_popouts(&self) -> bool {
+        false
+    }
     /// Draw the overlay over the finished world, inside the frame bracket, in order. A batch
     /// naming a texture that is not resident draws nothing.
     ///

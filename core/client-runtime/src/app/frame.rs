@@ -538,7 +538,8 @@ impl<S: Shell> App<S> {
                 self.pacer.as_mut(),
                 self.window.as_ref(),
                 self.pump.state.is_active_app,
-                self.window_has_no_extent || self.present.window_hidden(),
+                (self.window_has_no_extent || self.present.window_hidden())
+                    && !self.present.draws_popouts(),
                 arriving,
             );
         }

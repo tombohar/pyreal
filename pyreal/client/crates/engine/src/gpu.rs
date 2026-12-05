@@ -297,6 +297,36 @@ impl Gpu {
         })
     }
 
+    /// Another surface for this device, on the window `display`/`window` names (a window popped
+    /// out of the game's), not yet configured.
+    ///
+    /// # Errors
+    /// No surface for the window, or one this device's adapter cannot present to.
+    pub fn surface_for(
+        &self,
+        display: wgpu::rwh::RawDisplayHandle,
+        window: wgpu::rwh::RawWindowHandle,
+    ) -> Result<wgpu::Surface<'static>, EngineError> {
+        // SAFETY: the handles are a live window's, and the window outlives the surface: the
+        // client lets go of a popped-out window's surface before it closes the window, and drops
+        // its presentation before the window host.
+        #[allow(unsafe_code)]
+        let surface = unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(display),
+                    raw_window_handle: window,
+                })
+        }
+        .map_err(|e| EngineError::Device(format!("no surface: {e}")))?;
+        if !self.adapter.is_surface_supported(&surface) {
+            return Err(EngineError::Device(
+                "the graphics card cannot draw to that window".into(),
+            ));
+        }
+        Ok(surface)
+    }
+
     /// An offscreen device, from an instance configured by the `WGPU_*` environment, on the first
     /// of [`backend_order`] that gives one.
     ///

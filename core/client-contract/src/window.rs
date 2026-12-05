@@ -19,6 +19,50 @@ pub struct WindowHandles {
     pub window: RawWindowHandle,
 }
 
+/// A window popped out of the game's own, as the interface asks the window host for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopoutRequest {
+    /// The interface's own name for it, the same from frame to frame.
+    pub id: u32,
+    pub title: String,
+    /// The size it opens at, in the units the game's window counts its size in.
+    pub size: (u32, u32),
+}
+
+/// A popped-out window as the window host has it.
+#[derive(Debug, Clone, Copy)]
+pub struct PopoutWindow {
+    /// [`PopoutRequest::id`].
+    pub id: u32,
+    pub handles: WindowHandles,
+    /// Its client size, in pixels: the size its picture is drawn at, and what its pointer is
+    /// counted in.
+    pub size: (u32, u32),
+    /// Its pixels to one unit of the game's window, from the two screens' display scaling: what
+    /// the interface's scale is multiplied by in it.
+    pub pixels_per_unit: f64,
+    /// Whether it is on screen yet. A window is made hidden and shown once it has had a frame to
+    /// be drawn in, so its picture is drawn again when this turns true.
+    pub shown: bool,
+}
+
+/// What the player did to a popped-out window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PopoutEvent {
+    /// Its close button, or Alt+F4: also what a window that could not be made answers.
+    CloseRequested,
+    /// The pointer moved to this point, in the window's pixels.
+    PointerMoved { x: f64, y: f64 },
+    /// The pointer left the window.
+    PointerLeft,
+    /// A mouse button went down or came up: `0` left, `1` right, `2` middle.
+    Button { button: u8, pressed: bool },
+    /// The wheel, in notches, up positive.
+    Wheel { notches: f32 },
+    /// The window lost the focus: a button held in it is not going to be let go of in it.
+    Unfocused,
+}
+
 /// A monitor's rectangle and the frame metrics reads, in the process's
 /// own (DPI-unaware, therefore virtual) coordinate space.
 ///

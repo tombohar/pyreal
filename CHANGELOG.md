@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Added
+
+- On Windows, the Client Monitor and Clients windows have a Pop Out button, which moves the window out of the game into a window of its own that you can put anywhere, a second monitor included. Its Dock button or its close button puts it back. Typing in a popped-out window, and remembering where it stood the next time Pyreal starts, are not there yet.
+
 ## [0.5.0-preview.3] - 2026-12-04
 
 ### Changed

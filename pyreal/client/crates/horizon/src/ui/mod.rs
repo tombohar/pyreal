@@ -207,6 +207,8 @@ pub struct HorizonUi {
     pub pregame: pregame::Pregame,
     pub hud: hud::Hud,
     pub windows: panels::Windows,
+    /// Whether the window host can show panels in windows of their own ([`panels::popout`]).
+    pub popouts_offered: bool,
     /// Low-Power Mode's card: the last tells and the rows the running feature adds.
     pub low_power: low_power::CardMemory,
     /// Seconds since the interface came up.
@@ -401,6 +403,7 @@ impl HorizonUi {
             pregame: pregame::Pregame::default(),
             hud,
             windows,
+            popouts_offered: false,
             low_power: low_power::CardMemory::default(),
             time: 0.0,
             wants_escape: false,
@@ -633,6 +636,8 @@ impl HorizonUi {
                 self.screen = Screen::Lobby;
             }
         }
+        // Panels pop out in the world only.
+        self.windows.popouts_offered = self.popouts_offered && self.screen == Screen::Game;
         // The map's world is built in the background from the log-on, so the map opens drawn.
         if matches!(
             self.screen,

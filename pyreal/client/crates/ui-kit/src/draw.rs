@@ -586,6 +586,34 @@ impl Overlay {
         under: Option<PreviewSpace>,
         spaces: &[(PreviewSpace, Rect, usize)],
     ) {
+        self.frame += 1;
+        self.batch(sink, art, list, under, spaces);
+        self.let_go_unused(sink);
+    }
+
+    /// [`Self::compose`] for a second picture of the same frame, as big as `sink` says (a window
+    /// popped out of the game's), composed after the frame's own: it shares the uploads, and
+    /// answers its batches, the frame's own kept as they are.
+    pub fn compose_aside<S: TextureSink + ?Sized>(
+        &mut self,
+        sink: &mut S,
+        art: &Art,
+        list: &DrawList,
+    ) -> Vec<OverlayItem> {
+        let kept = std::mem::take(&mut self.items);
+        self.batch(sink, art, list, None, &[]);
+        std::mem::replace(&mut self.items, kept)
+    }
+
+    /// `list` as batches in [`Self::items`], in place of what it held.
+    fn batch<S: TextureSink + ?Sized>(
+        &mut self,
+        sink: &mut S,
+        art: &Art,
+        list: &DrawList,
+        under: Option<PreviewSpace>,
+        spaces: &[(PreviewSpace, Rect, usize)],
+    ) {
         for id in art.take_forgotten() {
             if let Some(Some((key, _))) = self.textures.remove(&id) {
                 sink.release(key);
@@ -627,7 +655,6 @@ impl Overlay {
             };
             self.white = sink.upload(key, &white).then_some(key);
         }
-        self.frame += 1;
         let mut spent = 0;
         let mut grounds = list
             .backdrops
@@ -707,7 +734,6 @@ impl Overlay {
         for g in grounds {
             self.items.push(ground(g));
         }
-        self.let_go_unused(sink);
     }
 
     /// The picture `q` draws, made at the size `q` draws it, once; `None` until it is made (this
@@ -741,7 +767,10 @@ impl Overlay {
             made.used = frame;
             return made.texture.map(|t| (t, size));
         }
-        let asked_before = self.asked.insert(from, frame) == Some(frame - 1);
+        let asked_before = self
+            .asked
+            .insert(from, frame)
+            .is_some_and(|at| at + 1 == frame);
         if !asked_before || *spent >= self.made_per_frame {
             return None;
         }
@@ -779,7 +808,9 @@ impl Overlay {
     /// Let go of the pictures made at their drawn size that no frame has drawn for a while.
     fn let_go_unused<S: TextureSink + ?Sized>(&mut self, sink: &mut S) {
         let frame = self.frame;
-        self.asked.retain(|_, at| *at == frame);
+        // The frame before's stay a frame more: a second picture's ([`Self::compose_aside`]) are
+        // asked after this and read in the next frame.
+        self.asked.retain(|_, at| *at + 1 >= frame);
         self.made.retain(|_, made| {
             let keep = frame.saturating_sub(made.used) <= MADE_KEPT;
             if !keep {
@@ -1215,5 +1246,35 @@ mod tests {
             .items()
             .iter()
             .all(|i| matches!(i, OverlayItem::Triangles { .. })));
+    }
+
+    /// A second picture of a frame ([`Overlay::compose_aside`]) leaves the frame's batches as
+    /// they were, and gets a picture made at the size it draws it once asked for two frames
+    /// running, even when it was composed before the first frame.
+    #[test]
+    fn a_second_picture_leaves_the_frame_s_batches_and_gets_its_pictures_made() {
+        let art = Art::empty();
+        let id = art.add_image(crate::art::Image::solid(4, 4, [1, 2, 3, 255]));
+        let mut second = DrawList::default();
+        second.image(
+            id,
+            Rect::new(0.0, 0.0, 4.0, 4.0),
+            Rect::new(0.0, 0.0, 9.0, 9.0),
+            WHITE,
+        );
+        let mut frame = DrawList::default();
+        frame.fill(Rect::new(0.0, 0.0, 8.0, 8.0), WHITE);
+        let mut sink = Sink::default();
+        let mut overlay = Overlay::new(0x1100_0000_0000_0000);
+        for _ in 0..2 {
+            assert!(!overlay.compose_aside(&mut sink, &art, &second).is_empty());
+        }
+        for _ in 0..2 {
+            overlay.compose(&mut sink, &art, &frame, None, &[]);
+            let kept = overlay.items().to_vec();
+            assert!(!overlay.compose_aside(&mut sink, &art, &second).is_empty());
+            assert_eq!(overlay.items(), kept);
+        }
+        assert!(sink.uploads.iter().any(|d| (d.width, d.height) == (9, 9)));
     }
 }

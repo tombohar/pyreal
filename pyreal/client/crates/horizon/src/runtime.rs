@@ -33,6 +33,7 @@ use crate::ui::input::InputFrame;
 use crate::ui::HorizonUi;
 
 mod pad_mode;
+mod popouts;
 
 /// The front-end context the shared runtime hands the Horizon interface at each step.
 pub type Cx<'a, S> = pyreal_client_runtime::ui_context::UiContext<'a, S>;
@@ -171,6 +172,8 @@ pub struct HorizonFrontEnd {
     pub frame_input: InputFrame,
     list: DrawList,
     overlay: Overlay,
+    /// The popped-out panels' own input and pictures.
+    popouts: popouts::Panes,
     /// The requests no step of the interface took, for the runtime's own owners.
     pub outbox: Outbox,
     last_time: Option<f64>,
@@ -314,6 +317,7 @@ impl HorizonFrontEnd {
             frame_input: InputFrame::default(),
             list: DrawList::default(),
             overlay: Overlay::default(),
+            popouts: popouts::Panes::default(),
             outbox: Outbox::owned(),
             last_time: None,
             preview_clock: None,
@@ -464,6 +468,9 @@ impl HorizonFrontEnd {
         self.overlay.release(cx.present_mut());
         // This frame's list names the old art's pictures: none of it is drawn from the new art.
         self.list.clear();
+        for pane in self.popouts.values_mut() {
+            pane.list.clear();
+        }
         self.ui.art = art;
     }
 
@@ -1191,9 +1198,13 @@ impl HorizonFrontEnd {
         }
         #[allow(clippy::cast_precision_loss)]
         let screen_f = (screen.0 as f32, screen.1 as f32);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: a clock in milliseconds, wrapping as the host's press times do.
+        self.popout_input(cx, (now.0 * 1000.0) as u64 as u32);
         let out = self
             .ui
             .frame(&mut self.list, screen_f, dt, &state, &mut self.frame_input);
+        self.popout_frames(cx, dt, &state);
         self.examine_open = self
             .ui
             .windows
@@ -1821,6 +1832,7 @@ impl HorizonFrontEnd {
             .collect();
         self.overlay
             .compose(cx.present_mut(), &art, &self.list, portal, &spaces);
+        self.popout_pictures(cx);
     }
 
     /// The ring under the selection, on the game screen: its picture uploaded once, and the

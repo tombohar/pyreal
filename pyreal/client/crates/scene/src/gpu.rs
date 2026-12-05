@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pyreal_client_contract::overlay::{
-    GroundMarker, OverlayDepth, OverlayItem, OverlayMaterial, OverlayReleased, OverlayTexture,
+    GroundMarker, OverlayDepth, OverlayItem, OverlayReleased, OverlayTexture, PopoutPicture,
     PreviewSpace as PreviewId,
 };
 use pyreal_client_contract::window::WindowHandles;
@@ -472,6 +472,8 @@ pub struct SceneRenderer {
     opening: Option<std::thread::JoinHandle<Opened>>,
     pub bridge: Option<Bridge>,
     overlay: Overlay,
+    /// The popped-out windows' surfaces, drawn as each frame ends.
+    popouts: crate::popout::Popouts,
     // ORDER-OK: looked up by key.
     overlay_keys: BTreeMap<OverlayTexture, u64>,
     next_key: u64,
@@ -733,7 +735,7 @@ fn fixed_exposure() -> Option<f32> {
 
 /// The window's format: a float one in extended linear sRGB for HDR Output, an sRGB one otherwise.
 #[must_use]
-fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu::TextureFormat {
+pub(crate) fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu::TextureFormat {
     let float = wgpu::TextureFormat::Rgba16Float;
     if hdr
         && caps
@@ -750,7 +752,7 @@ fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu::TextureFo
 }
 
 /// The window's configuration: `format` at `size`, waiting on the display when `vsync`.
-fn surface_configuration(
+pub(crate) fn surface_configuration(
     caps: &wgpu::SurfaceCapabilities,
     format: wgpu::TextureFormat,
     size: (u32, u32),
@@ -1031,6 +1033,7 @@ impl SceneRenderer {
             opening: None,
             bridge: None,
             overlay,
+            popouts: crate::popout::Popouts::default(),
             overlay_keys: BTreeMap::new(),
             next_key: 1,
             previews: Previews::default(),
@@ -1928,11 +1931,7 @@ impl SceneRenderer {
                     let Some(&key) = self.overlay_keys.get(texture) else {
                         continue;
                     };
-                    let blend = match material {
-                        OverlayMaterial::Image => Blend::Image,
-                        OverlayMaterial::Text => Blend::Text,
-                        OverlayMaterial::Invert => Blend::Invert,
-                    };
+                    let blend = crate::popout::blend_of(*material);
                     // A batch standing in the world carries each vertex's depth as the world's
                     // projection gives it ([`Self::screen_point`]'s): as metres, it is drawn
                     // against the engine's own depth.
@@ -2265,6 +2264,13 @@ impl SceneRenderer {
             self.paced = None;
             self.present(&back);
         }
+        // After the game window's picture is done with the overlay's list.
+        self.popouts.draw(
+            &self.gpu,
+            &mut self.overlay,
+            &self.overlay_keys,
+            &self.presenting,
+        );
         if let Some(t) = self.frame_started.take() {
             self.times.cpu_ms = t.elapsed().as_secs_f64() * 1e3;
         }
@@ -2831,6 +2837,57 @@ impl SceneRenderer {
             Some(_) => OverlayReleased::Unknown,
             None => OverlayReleased::Absent,
         }
+    }
+
+    /// What each popped-out window shows from this frame on, drawn as the frame ends
+    /// ([`crate::popout`]); a window left out has its surface dropped now.
+    pub fn set_popout_pictures(&mut self, pictures: Vec<PopoutPicture>) {
+        self.popouts.set(&self.gpu, pictures);
+    }
+
+    /// Whether any popped-out window is there to be drawn on.
+    #[must_use]
+    pub fn draws_popouts(&self) -> bool {
+        self.popouts.drawing()
+    }
+
+    /// Whether popped-out window `id` has had a frame presented since its surface was made.
+    #[must_use]
+    pub fn popout_presented(&self, id: u32) -> bool {
+        self.popouts.presented(id)
+    }
+
+    /// What a popped-out window `size` big showing `items` would hold, as RGBA rows: drawn
+    /// offscreen with the pictures uploaded so far, for a test or a capture. Not inside the frame
+    /// bracket: it uses up the overlay's list.
+    #[must_use]
+    pub fn capture_popout(&mut self, size: (u32, u32), items: &[OverlayItem]) -> Vec<u8> {
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let to = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("popped-out window capture"),
+            size: wgpu::Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = to.create_view(&Default::default());
+        crate::popout::draw_picture(
+            &self.gpu,
+            &mut self.overlay,
+            &self.overlay_keys,
+            items,
+            size,
+            &mut pyreal_engine::overlay::Target::default(),
+            (&view, format),
+        );
+        pyreal_engine::read_texture(&self.gpu, &to, 4)
     }
 
     pub fn set_ground_markers(&mut self, markers: &[GroundMarker]) {

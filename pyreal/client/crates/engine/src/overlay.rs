@@ -166,6 +166,10 @@ fn gather(list: &mut Vec<Drawn>, surface: u32, ndc: [f32; 4]) {
     list.push(Drawn::Content { surface, ndc });
 }
 
+/// A picture the overlay draws its list into, set aside from its own ([`Overlay::swap_target`]).
+#[derive(Debug, Default)]
+pub struct Target(Option<(wgpu::Texture, wgpu::TextureView)>);
+
 /// The UI's pictures, its pipelines and the frame's list of triangles.
 #[derive(Debug)]
 pub struct Overlay {
@@ -718,6 +722,14 @@ impl Overlay {
     #[must_use]
     pub fn contains(&self, key: u64) -> bool {
         self.pictures.contains_key(&key)
+    }
+
+    /// Draws into `other` from here on, and puts the picture drawn into until now there: so a
+    /// second picture, of another size, is drawn with the same uploads and pipelines while the
+    /// first, which the composite or the portal thread may still read, is left as it is. Swap
+    /// back before the next frame.
+    pub fn swap_target(&mut self, other: &mut Target) {
+        std::mem::swap(&mut self.target, &mut other.0);
     }
 
     /// Starts the frame's list.

@@ -295,6 +295,35 @@ impl<'a, S: Shell> UiContext<'a, S> {
         }
     }
 
+    /// Whether windows can be popped out of the game's, so an interface may offer it.
+    #[must_use]
+    pub fn popouts_offered(&self) -> bool {
+        self.app.window.offers_popouts()
+    }
+
+    /// The popped-out windows open now.
+    #[must_use]
+    pub fn popouts(&self) -> Vec<pyreal_client_contract::window::PopoutWindow> {
+        self.app.window.popouts()
+    }
+
+    /// What the player did to the popped-out windows since the last call.
+    #[must_use]
+    pub fn take_popout_events(&self) -> Vec<(u32, pyreal_client_contract::window::PopoutEvent)> {
+        self.app.window.take_popout_events()
+    }
+
+    /// Draw `pictures` on the popped-out windows and keep open exactly those `wanted` names. The
+    /// presentation lets go of a window left out before the host closes it.
+    pub fn set_popouts(
+        &mut self,
+        wanted: &[pyreal_client_contract::window::PopoutRequest],
+        pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+    ) {
+        self.app.present.set_popout_pictures(pictures);
+        self.app.window.set_popouts(wanted);
+    }
+
     /// Whether the host can make the window full screen, so an interface may offer the switch.
     #[must_use]
     pub fn full_screen_offered(&self) -> bool {

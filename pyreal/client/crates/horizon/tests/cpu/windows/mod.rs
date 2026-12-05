@@ -26,6 +26,7 @@ mod map_date_time;
 mod monsters;
 mod notebook;
 mod plugins;
+pub(crate) mod popout;
 pub(crate) mod quest_timers;
 mod sense;
 mod settings;
