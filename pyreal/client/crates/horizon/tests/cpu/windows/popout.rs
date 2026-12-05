@@ -170,11 +170,13 @@ fn kept_file(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn every_window_but_the_layout_pops_out_under_a_name_of_its_own() {
+fn every_window_with_a_title_bar_but_the_layout_pops_out_under_a_name_of_its_own() {
     let mut names = std::collections::BTreeSet::new();
     for id in WindowId::ALL {
         let name = popout::kept_name(id);
-        assert_eq!(name.is_some(), id != WindowId::Layout, "{id:?}");
+        // RynthAi's dashboard stands bare: it has no title bar to pop it out from.
+        let stays = matches!(id, WindowId::Layout | WindowId::RynthAi);
+        assert_eq!(name.is_none(), stays, "{id:?}");
         if let Some(name) = name {
             assert!(names.insert(name), "{name} twice");
             let n = popout::host_id(id).expect("a window of the host's");
