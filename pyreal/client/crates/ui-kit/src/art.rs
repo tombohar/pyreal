@@ -460,6 +460,23 @@ impl Art {
         u32::try_from(inner.images.len() - 1).unwrap_or(u32::MAX)
     }
 
+    /// Put `image` in picture `id`'s place: the overlay lets the old upload go and uploads the new
+    /// one the next time the picture is drawn. A picture let go stays let go.
+    pub fn replace_image(&self, id: TexId, image: Image) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let kept = match inner.images.get_mut(id as usize) {
+                Some(slot @ Some(_)) => {
+                    *slot = Some(Pixels::Colour(Arc::new(image)));
+                    true
+                }
+                _ => false,
+            };
+            if kept {
+                inner.forgotten.push(id);
+            }
+        }
+    }
+
     /// Let picture `id` go: it is never drawn again, and the overlay lets its upload go.
     pub fn forget_image(&self, id: TexId) {
         if let Ok(mut inner) = self.inner.lock() {

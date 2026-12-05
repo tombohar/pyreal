@@ -38,6 +38,7 @@ pub mod plates;
 pub mod plugins;
 pub mod pregame;
 pub mod quiet;
+pub mod rynthai;
 pub mod scheme;
 pub mod sense;
 pub mod session_rates;
