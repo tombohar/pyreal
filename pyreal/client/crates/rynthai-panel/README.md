@@ -23,7 +23,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 |---|---|---|
 | Keys | Force rebuff | Auto-Buff recasts each buff before it ends but has no "recast all now". |
 | Launchers | Lua | No Lua scripts window. |
-| Launchers | Patrol (click) | No dungeon patrol. Right-click still opens the Patrol drawer. |
+| Launchers | Patrol (click) | No separate patrol. Auto-Combat's Roam an Area (the Hunt key) visits a dungeon's rooms. Right-click still opens the Patrol drawer. |
 | Launchers | Map, right-click (ACMAPS) | No ACMAPS maps. |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
 | Options | Pop out | The window opens docked. Popping out comes with the undock work on another branch. |
@@ -38,7 +38,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Loaded files | Loot mode star | No rares-only loot mode. |
 | Loaded files | Save, Save As, New, Rename, Move to Deleted | Not offered for these files. |
 | Loaded files | Open folder, Reload | Backed for Meta only. |
-| Patrol | Start patrol, all Patrol settings, hazard cells, recorded hazards | No dungeon patrol. |
+| Patrol | Start patrol, all Patrol settings, hazard cells, recorded hazards | Roam an Area has its own radius and revisit settings, not RynthAi's. |
 | Mini Remote | Item slots, Rebuff, Full CFB, Translate | Not in Pyreal. |
 | My settings | Rows of the settings above | Greyed as in their own drawer. |
 

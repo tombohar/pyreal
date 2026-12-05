@@ -384,7 +384,9 @@ impl Windows {
             }),
             sorting: self.sorting_loot(state) && state.item_run.is_some(),
             hunt: switch(BotFeature::CombatRoam),
-            patrol_start: Switch::not("Dungeon patrol isn't in Pyreal yet."),
+            patrol_start: Switch::not(
+                "RynthAi's dungeon patrol isn't in Pyreal yet. The Hunt key's Roam an Area visits a dungeon's rooms.",
+            ),
             stance,
             nav_kind,
             nav_priority: false,
