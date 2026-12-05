@@ -9,7 +9,7 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ### Added
 
-- On Windows, the interface's windows can be popped out of the game into windows of their own that you can put anywhere, a second monitor included: press the button with a box and an arrow on a window's title bar. Its Dock button or its close button puts it back. You can type in a popped-out window and drag items between it and the game, and Pyreal remembers for each character which windows were out and where. Every window starts docked. The chat, radar and vitals, plugin windows and the HUD Layout stay in the game's window, and some yes or no questions still appear there. It is not available on macOS or Linux yet.
+- On Windows, the interface's windows can be popped out of the game into windows of their own that you can put anywhere, a second monitor included: press the button with a box and an arrow on a window's title bar. Its Dock button or its close button puts it back. It has no button of its own on the taskbar, stays in front of the game window and is minimized with it. You can type in a popped-out window and drag items between it and the game, and Pyreal remembers for each character which windows were out and where. Every window starts docked. The chat, radar and vitals, plugin windows and the HUD Layout stay in the game's window, and some yes or no questions still appear there. It is not available on macOS or Linux yet.
 
 ## [0.5.0-preview.3] - 2026-12-04
 

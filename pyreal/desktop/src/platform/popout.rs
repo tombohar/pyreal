@@ -3,6 +3,9 @@
 //! what the player does in them is queued by popped-out window, apart from the game window's
 //! events: one of theirs, a close above all, is never read as the game's.
 //!
+//! On Windows the game's window owns them ([`owned_by`]): they have no buttons of their own on the
+//! taskbar, stand in front of it, and are put away with it.
+//!
 //! A window is made while the event loop runs, which is the only time one can be; it is made
 //! hidden and shown on a later drain, once there has been a frame to draw on it.
 //!
@@ -16,13 +19,51 @@ use pyreal_input::keys::MouseButton;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{Window, WindowButtons};
+use winit::window::{Window, WindowAttributes, WindowButtons};
 
 use super::window::{kept_from_physical, kept_to_position};
 
 /// Whether this build offers popped-out windows: on Windows. The one place another system is
 /// added once its windows have been tried (`docs/UNDOCKED_WINDOWS.md`).
 pub(super) const OFFERED: bool = cfg!(windows);
+
+/// Whether the game's window owns the popped-out ones: on Windows.
+const OWNED: bool = cfg!(windows);
+
+/// The title bar buttons of a popped-out window: one the game's window owns has nowhere on the
+/// taskbar to be brought back from, so it cannot be minimized by itself.
+fn buttons(owned: bool) -> WindowButtons {
+    if owned {
+        WindowButtons::CLOSE
+    } else {
+        WindowButtons::CLOSE | WindowButtons::MINIMIZE
+    }
+}
+
+/// `attributes` for a window `owner` owns: the system then gives it no button on the taskbar and no
+/// place of its own in Alt+Tab, keeps it in front of its owner, and hides it while its owner is
+/// minimized.
+#[cfg(windows)]
+fn owned_by(attributes: WindowAttributes, owner: &Window) -> WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match owner.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => attributes.with_owner_window(h.hwnd.get()),
+        _ => attributes,
+    }
+}
+
+#[cfg(not(windows))]
+fn owned_by(attributes: WindowAttributes, _owner: &Window) -> WindowAttributes {
+    attributes
+}
+
+/// Whether a popped-out window has nothing to be drawn on: minimized itself, or, `owned`, hidden
+/// with the game's window, each as the system says it is minimized.
+fn put_away(own: Option<bool>, owner: Option<bool>, owned: bool) -> bool {
+    own == Some(true) || (owned && owner == Some(true))
+}
 
 /// Places are kept in points on a Mac, whose screens of different scales share one desktop only
 /// in points; in pixels elsewhere ([`kept_from_physical`]).
@@ -226,8 +267,9 @@ impl Popouts {
                 .with_title(want.title.clone())
                 .with_inner_size(PhysicalSize::new(size.0, size.1))
                 .with_resizable(false)
-                .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE)
+                .with_enabled_buttons(buttons(OWNED))
                 .with_visible(false);
+            attributes = owned_by(attributes, main);
             // Where it was left, if a screen is still there; else by the game window's corner.
             let screens = screens(main);
             let place = want.at.filter(|at| on_a_screen(*at, &screens)).or_else(|| {
@@ -287,9 +329,9 @@ impl Popouts {
                 let handles = super::window::window_handles(&o.window)
                     .map_err(|e| tracing::warn!("popped-out window {}: {e}", o.id))
                     .ok()?;
-                // A minimised window has nothing to draw; a Mac goes on saying its size.
-                let minimized = o.window.is_minimized() == Some(true);
-                let size = if minimized {
+                // A window put away has nothing to draw; the system may go on saying its size.
+                let away = put_away(o.window.is_minimized(), main.is_minimized(), OWNED);
+                let size = if away {
                     PhysicalSize::new(0, 0)
                 } else {
                     o.window.inner_size()
@@ -304,8 +346,8 @@ impl Popouts {
                         per_unit,
                     ),
                     shown: o.shown,
-                    at: kept_place(&o.window).filter(|_| !minimized),
-                    origin: client_origin(&o.window).filter(|_| !minimized),
+                    at: kept_place(&o.window).filter(|_| !away),
+                    origin: client_origin(&o.window).filter(|_| !away),
                 })
             })
             .collect()
@@ -428,6 +470,21 @@ mod tests {
         assert!(!on_a_screen((3000, 100), &screens), "a screen taken away");
         assert!(!on_a_screen((100, -200), &screens), "above them all");
         assert!(!on_a_screen((100, 100), &[]), "no screens known");
+    }
+
+    #[test]
+    fn a_window_the_game_window_owns_is_put_away_with_it_and_not_by_itself() {
+        assert!(
+            put_away(Some(false), Some(true), true),
+            "the game's minimized"
+        );
+        assert!(!put_away(Some(false), Some(true), false), "on its own");
+        assert!(put_away(Some(true), Some(false), false));
+        assert!(!put_away(Some(false), Some(false), true));
+        assert!(!put_away(None, None, true), "a system that does not say");
+        assert!(!buttons(true).contains(WindowButtons::MINIMIZE));
+        assert!(buttons(false).contains(WindowButtons::MINIMIZE));
+        assert!(buttons(true).contains(WindowButtons::CLOSE));
     }
 
     #[test]

@@ -11,6 +11,9 @@ The button on a window's title bar, a box with an arrow, pops it out. The Dock b
 contents, or the popped-out window's close button, puts it back where it stood. Closing it by its
 key closes its window, and opening it again opens the window again.
 
+A popped-out window belongs to the game window. It has no button of its own on the taskbar or place
+in Alt+Tab, stands in front of the game window, and is minimized and brought back with it.
+
 Every window of the client's can be popped out but the HUD Layout, which arranges the game's
 window. Plugins' windows, and what is part of the HUD (chat, radar, vitals and the like), stay in
 the game's window. A window added to the interface later is poppable: `kept_name` names every
@@ -69,9 +72,9 @@ the same `presenting` lock the game window's does.
 A popped-out window is drawn when its picture changes and once a second besides (ten times a second
 while it shows the paper doll), never more than once in 15 ms, and presented without waiting for
 its display (Mailbox where offered). It cannot hold the game's frame rate to a second monitor's
-refresh. While one is open, a hidden or minimized game window still draws frames, so the window
-stays live. The blurred ground behind a panel belongs to the game window's picture and is not drawn
-in a popped-out one.
+refresh. While one is on screen, a hidden game window still draws frames, so the popped-out one
+stays live; a minimized game window has taken its popped-out windows with it, and rests. The blurred
+ground behind a panel belongs to the game window's picture and is not drawn in a popped-out one.
 
 ## Input
 
@@ -117,9 +120,12 @@ as many pixels wide and stands the same size to the eye. The player cannot resiz
 
 ## On Windows
 
+The game window owns each popped-out one (`owned_by` in `desktop/src/platform/popout.rs`), which
+is what keeps them off the taskbar, in front of the game window, a full-screen one included, and
+minimized with it. Having no taskbar button to come back from, they have no minimize button.
+
 Dragging any window's title bar runs the system's own loop, and frames stop until it lets go, as
-they do for the game window. A borderless full-screen game window covers a popped-out one on the
-same monitor once the game is clicked.
+they do for the game window.
 
 ## Elsewhere than Windows
 
@@ -138,6 +144,8 @@ on a Mac. Before turning it on, from reading the code:
 - **Keys** from a popped-out window are routed as the game window's (`route_window_event` in
   `window.rs`). Check that nothing on that route assumes the game window has them.
 - **Presenting:** Metal has no Mailbox, so these windows present without display sync.
+- **Ownership:** Windows' owner relation is what ties a popped-out window to the game's and keeps
+  it off the taskbar; elsewhere `owned_by` does nothing. Choose what a Mac should do.
 - **Window behaviour:** look at what a new window does when the game window is full screen, and
   keep it from opening as a tab (`set_allows_automatic_window_tabbing`).
 - **Hover:** only the active window is told of pointer moves, so hover in the others may lag.
