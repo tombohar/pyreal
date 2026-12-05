@@ -31,8 +31,8 @@ pub mod theme;
 pub mod ui;
 
 pub use interface::{
-    Drawer, FileKind, FileRow, Key, NavKind, Output, Patrol, Popup, Prefs, Remote, Request, Run,
-    Setting, Side, Stance, State, Switch, View, Window,
+    Drawer, FileKind, FileRow, Key, Masked, NavKind, Output, Patrol, Popup, Prefs, Remote, Request,
+    Run, Setting, Side, Stance, State, Switch, View, Window,
 };
 
 use pyreal_ui_kit::draw::Rect;
@@ -81,7 +81,8 @@ pub fn frame(
     state: &mut State,
 ) -> Output {
     let mut out = Output::default();
-    // A press on the open popup is the popup's, not the panel's under it; one elsewhere closes
+    // The pointer over the open popup is the popup's, not the panel's or a drawer's under it:
+    // nothing there lights, shows a tooltip, takes a press or scrolls. A press elsewhere closes
     // it (unless what it pressed opens another).
     state.masked = None;
     state.popup_close = None;
@@ -89,9 +90,14 @@ pub fn frame(
         let (x, y) = ctx.input.mouse;
         let pressed = ctx.input.pressed;
         if r.contains(x, y) {
-            state.masked = Some(pressed);
-            ctx.input.pressed[0] = false;
-            ctx.input.pressed[1] = false;
+            state.masked = Some(Masked {
+                pressed,
+                mouse: ctx.input.mouse,
+                wheel: ctx.input.wheel,
+            });
+            ctx.input.pressed = [false; 3];
+            ctx.input.mouse = (-1.0e6, -1.0e6);
+            ctx.input.wheel = 0.0;
         } else if pressed[0] || pressed[1] {
             state.popup_close = Some(popup);
         }

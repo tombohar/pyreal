@@ -1271,8 +1271,8 @@ impl Windows {
             self.sort_menu = None;
         }
         // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings, Filter Items or Command Buttons, and a text box with
-        // the keyboard, which take it themselves.
+        // dropdown list open in the settings, Filter Items, Command Buttons or the RynthAi panel,
+        // and a text box with the keyboard, which take it themselves.
         let capturing = state
             .key_bindings
             .as_ref()
@@ -1280,6 +1280,7 @@ impl Windows {
             || self.options_page.menu.is_some()
             || self.filter_list.is_some()
             || self.buttons_list.is_some()
+            || (self.is_open(WindowId::RynthAi) && self.rynthai.state.popup.is_some())
             || self.has_text_focus();
         if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
             // An item menu, its Sort Into list and the split box close before any window.
@@ -1380,7 +1381,8 @@ impl Windows {
             };
             let win = if id == WindowId::RynthAi && !rynthai::FRAMED {
                 let saved = self.rynthai.state.prefs.at;
-                rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved)
+                let keep = rynthai::keep(&self.rynthai.state);
+                rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved, keep)
             } else {
                 kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k))
             };

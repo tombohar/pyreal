@@ -167,14 +167,13 @@ pub fn frame(
         };
     }
 
-    // The drawers slide first: how far each is out sets where the panel stands in the body.
+    // The drawers slide first. The panel stands where it stood: the window's body was placed
+    // for last frame's left drawer, so the panel is drawn that far in, and the window moves by
+    // the difference before the next frame, when the body is placed for this one.
     let layout = crate::drawers::layout(ui, state);
     let width = ui.px(WIDTH).round();
-    let origin = ((body.x + layout.dash_left).round(), body.y.round());
+    let origin = ((body.x + state.dash_left).round(), body.y.round());
     out.shift = -(layout.dash_left - state.dash_left);
-    if state.body.is_none() {
-        out.shift = 0.0;
-    }
     state.dash_left = layout.dash_left;
 
     let mut c = Canvas::new();
@@ -243,6 +242,7 @@ pub fn frame(
     ui.flush_text();
     let total_w = layout.dash_left + width + layout.right_extent;
     state.body = Some((total_w / ui.p.scale, tall / ui.p.scale));
+    state.dash_size = (width, dash_h);
 }
 
 /// Draws the shapes `ops` (in screen pixels) as the panel's picture `slot` over `at`.

@@ -146,9 +146,21 @@ const ACTIVITIES: [(BotFeature, &str); 8] = [
     (BotFeature::VendorTrip, "auto-sell"),
 ];
 
+/// Where the dashboard itself lies in its window, in screen pixels from the window's top left
+/// corner, as last drawn: `(x, y, width, height)`. Its drawers lie round it. Before it is first
+/// drawn, nothing.
+#[must_use]
+pub fn keep(state: &panel::State) -> Option<(f32, f32, f32, f32)> {
+    let (w, h) = state.dash_size;
+    (w > 0.0 && h > 0.0).then_some((state.dash_left, 0.0, w, h))
+}
+
 /// The dashboard's own window, bare: no frame and no title bar, only its place on the screen. It
-/// moves while its grab holds (taken by the panel's header), stays on the screen, fades in as
-/// the interface's windows do, and is a surface and a layer of the pad's focus as they are.
+/// moves while its grab holds (taken by the panel's header), fades in as the interface's windows
+/// do, and is a surface and a layer of the pad's focus as they are.
+///
+/// The dashboard itself (`keep`, [`keep`]) stays on the screen; a drawer may reach past its edge,
+/// so opening one never moves the dashboard. `saved` is where the dashboard was left.
 pub(super) fn bare_window(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -156,13 +168,15 @@ pub(super) fn bare_window(
     size: (f32, f32),
     default_pos: (f32, f32),
     saved: Option<(i32, i32)>,
+    keep: Option<(f32, f32, f32, f32)>,
 ) -> pyreal_ui_kit::widgets::WindowOut {
     p.surface();
     let k = p.scale;
     let (w, h) = (size.0 * k, size.1 * k);
+    let (kx, ky, kw, kh) = keep.unwrap_or((0.0, 0.0, w, h));
     #[allow(clippy::cast_precision_loss)]
     // LINT-OK: a place on the screen.
-    let saved = saved.map(|(x, y)| (x as f32, y as f32));
+    let saved = saved.map(|(x, y)| (x as f32 - kx, y as f32 - ky));
     let (mut x, mut y) = s.pos.or(saved).unwrap_or(default_pos);
     if let Some((gx, gy)) = s.grab {
         if ctx.input.down[0] {
@@ -173,16 +187,16 @@ pub(super) fn bare_window(
             s.grab = None;
         }
     }
-    // Whatever the scale, it stays on the screen.
-    x = if w < p.screen.0 {
-        x.clamp(0.0, p.screen.0 - w)
+    // Whatever the scale, the dashboard stays on the screen.
+    x = if kw < p.screen.0 {
+        x.clamp(-kx, p.screen.0 - kw - kx)
     } else {
-        0.0
+        -kx
     };
-    y = if h < p.screen.1 {
-        y.clamp(0.0, p.screen.1 - h)
+    y = if kh < p.screen.1 {
+        y.clamp(-ky, p.screen.1 - kh - ky)
     } else {
-        0.0
+        -ky
     };
     s.pos = Some((x, y));
     let rect = Rect::new(x, y, w, h);
@@ -449,10 +463,12 @@ impl Windows {
             if o.close {
                 s.open = false;
             }
-            // Where it was left, kept with its prefs once it is let go.
+            // Where the dashboard itself was left, its drawers aside, kept with its prefs once
+            // it is let go.
+            let left = self.rynthai.state.dash_left;
             let at = s.pos.map(|(x, y)| {
                 (
-                    pyreal_primitives::num::to_i32(x.round()),
+                    pyreal_primitives::num::to_i32((x + left).round()),
                     pyreal_primitives::num::to_i32(y.round()),
                 )
             });

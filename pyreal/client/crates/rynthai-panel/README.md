@@ -58,6 +58,13 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
   and Navigation, Play Assistance for Buffing and Looting, Metas for Meta).
 - **Nav and Loot priority looks.** The green-trail and gold-chest looks are never shown. Pyreal
   has no "boost priority" switches.
+- **File lists.** The Nav, Loot and Meta lists (and the Mini Remote's Loot list) open on a search
+  box, which has the keyboard, over the files in alphabetical order with "(none)" first. Typing
+  cuts the list, Enter picks the first left, Escape closes it. RynthAi's lists have no search.
+- **Popups.** An open list or menu is over everything of the panel. Under it, nothing lights,
+  shows a tooltip, takes a click or scrolls, and while it is open only its own tooltips show.
+- **Drawers at the screen's edge.** The dashboard never moves when a drawer opens. Against the
+  screen's edge, the drawer reaches past it.
 - **Footer version.** It reads "Pyreal" and the client's version.
 - **Window chrome.** None, as in RynthAi. The panel stands bare on its own ground, in the skin's
   colours, with its drawer tabs and drawers attached:
