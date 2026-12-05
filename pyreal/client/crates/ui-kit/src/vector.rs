@@ -682,6 +682,42 @@ impl Picture {
             }
         };
         self.drawn = print;
+        Self::show(p, tex, at);
+    }
+
+    /// The shapes `ops`, given from the top-left of the whole pixel `at` starts in, drawn there:
+    /// moved, the picture is drawn again only when its shapes or its size change.
+    pub fn draw_local(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect) {
+        let x0 = at.x.floor();
+        let y0 = at.y.floor();
+        let (w, h) = ((at.right().ceil() - x0), (at.bottom().ceil() - y0));
+        if w < 1.0 || h < 1.0 || ops.is_empty() {
+            return;
+        }
+        let art_id = std::ptr::from_ref(p.art) as usize;
+        let print = fingerprint(ops, Rect::new(0.0, 0.0, w, h));
+        let tex = match self.tex {
+            Some((tex, art)) if art == art_id => {
+                if print != self.drawn {
+                    p.art
+                        .replace_image(tex, rasterise(ops, (0.0, 0.0), whole(w), whole(h)));
+                }
+                tex
+            }
+            _ => {
+                let tex = p
+                    .art
+                    .add_image(rasterise(ops, (0.0, 0.0), whole(w), whole(h)));
+                self.tex = Some((tex, art_id));
+                tex
+            }
+        };
+        self.drawn = print;
+        Self::show(p, tex, Rect::new(x0, y0, w, h));
+    }
+
+    fn show(p: &mut Painter<'_>, tex: TexId, at: Rect) {
+        let (w, h) = (at.w, at.h);
         let sprite = crate::art::Sprite::whole(&crate::art::TexRef {
             id: tex,
             scale: 1.0,

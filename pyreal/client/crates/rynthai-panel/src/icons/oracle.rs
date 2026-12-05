@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{buff_halo, combat_crossed, loot_chest, meta_states, nav_trail, sort_grid};
 use super::{Canvas, Pt};
-use crate::draw::Argb;
+use pyreal_ui_kit::draw::Argb;
 use pyreal_ui_kit::vector::Op;
 
 const TEXT: Argb = 0xFFEE_E1C5;

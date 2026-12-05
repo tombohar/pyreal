@@ -60,6 +60,7 @@ pub mod pack_search;
 pub mod pad_items;
 mod reading;
 pub mod recap;
+pub mod rynthai;
 mod sense;
 mod social;
 pub mod sort;
@@ -133,13 +134,15 @@ pub enum WindowId {
     ExportSettings,
     /// Another player's Shop, as their Pyreal lists it.
     PlayerShop,
+    /// RynthAi's dashboard, over the same run controller as Automation.
+    RynthAi,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -176,6 +179,7 @@ impl WindowId {
         Self::ImportSettings,
         Self::ExportSettings,
         Self::PlayerShop,
+        Self::RynthAi,
     ];
 
     /// The name `--horizon-open` uses.
@@ -199,6 +203,7 @@ impl WindowId {
             "bug-report" | "report-a-bug" => Self::BugReport,
             "enlightenment" => Self::Enlightenment,
             "automation" => Self::Automation,
+            "rynthai" | "rynth" => Self::RynthAi,
             "client-monitor" | "monitor" => Self::ClientMonitor,
             "away-report" | "while-you-were-away" => Self::AwayReport,
             "clients" => Self::Clients,
@@ -248,6 +253,7 @@ impl WindowId {
             Self::ImportSettings => "Import Settings",
             Self::ExportSettings => "Export Settings",
             Self::PlayerShop => "Player Shop",
+            Self::RynthAi => "RynthAi",
             Self::LootSorting => "Loot Sorting",
             Self::FilterItems => "Filter Items",
             Self::Plugin(_) => "Plugin",
@@ -300,6 +306,9 @@ impl WindowId {
             Self::ImportSettings => ((560.0, 520.0), (1360.0, 110.0)),
             Self::ExportSettings => ((560.0, 500.0), (1360.0, 130.0)),
             Self::PlayerShop => ((520.0, 420.0), (300.0, 160.0)),
+            // Sized by its panel and drawers: [`Windows::geometry_of`].
+            // Room on its left for the widest drawer to slide out.
+            Self::RynthAi => ((340.0, 230.0), (340.0, 120.0)),
             Self::LootSorting => ((520.0, 360.0), (550.0, 220.0)),
             // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
@@ -730,6 +739,8 @@ pub struct Windows {
     /// The Automation window and the status strip: what the run controller says, the player's
     /// requests, the tab and the window's place.
     pub automation: automation::Automation,
+    /// The RynthAi window: its panel's state and size.
+    pub rynthai: rynthai::RynthAiWindow,
     /// The Clients window's list as the host last handed it over, what the player asked of it
     /// for the host, and how far it is scrolled.
     pub clients: Option<crate::clients::ClientsView>,
@@ -913,6 +924,7 @@ impl Windows {
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
+            WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
             _ => (size, pos),
         }
     }
@@ -1444,6 +1456,7 @@ impl Windows {
                 WindowId::Clients => self.clients_window(p, ctx, body),
                 WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
                 WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
+                WindowId::RynthAi => self.rynthai_window(p, ctx, state, body, out),
                 WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
             }
         }

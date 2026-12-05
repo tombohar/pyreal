@@ -9,7 +9,7 @@ use std::f32::consts::{PI, TAU};
 use super::{
     accent, add, alpha, clock, dir, fill_star, glow, mul, sin, star, Canvas, Pt, DESIGN_EM,
 };
-use crate::draw::Argb;
+use pyreal_ui_kit::draw::Argb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {

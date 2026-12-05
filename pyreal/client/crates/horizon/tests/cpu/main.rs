@@ -89,4 +89,4 @@ impl Harness {
         );
     }
 }
-mod ui_shots;
+pub(crate) mod ui_shots;

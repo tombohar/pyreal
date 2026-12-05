@@ -17,7 +17,7 @@ pub mod nav_trail;
 mod oracle;
 pub mod sort_grid;
 
-use crate::draw::Argb;
+use pyreal_ui_kit::draw::Argb;
 pub use pyreal_ui_kit::vector::{Canvas, Pt};
 
 /// The em the icons are designed on, in pixels.
@@ -29,7 +29,7 @@ pub const STAR_POINTS: usize = 4 * CURVE_STEPS;
 
 /// Pyreal's colours for RynthAi's own accents, by the colour RynthAi gives (`0xAARRGGBB`).
 pub mod accent {
-    use crate::draw::Argb;
+    use pyreal_ui_kit::draw::Argb;
 
     /// Buffing's violet, and its light.
     pub const VIOLET: Argb = 0xFFD8_B860;
