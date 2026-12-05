@@ -363,7 +363,7 @@ fn settle(h: &mut Harness, state: &GameState) {
 }
 
 /// The frame's quads composited in software, nearest texels and straight alpha, as a PNG.
-fn write(path: &Path, h: &Harness, art: &Art) {
+pub(crate) fn write(path: &Path, h: &Harness, art: &Art) {
     write_part(path, h, art, None);
 }
 

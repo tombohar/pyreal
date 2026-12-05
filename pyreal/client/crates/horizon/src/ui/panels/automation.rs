@@ -473,6 +473,11 @@ impl Automation {
         std::mem::take(&mut self.combat_requests)
     }
 
+    /// Queue a change to Auto-Combat's rules or hunt, as the window's own controls do.
+    pub fn combat_request(&mut self, r: CombatRequest) {
+        self.combat_requests.push(r);
+    }
+
     /// The combat requests waiting, for tests.
     #[must_use]
     pub fn combat_requests(&self) -> &[CombatRequest] {

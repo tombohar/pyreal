@@ -55,6 +55,7 @@ members = [
     "pyreal/client/crates/ui-logic",
     "pyreal/client/crates/plugin-ui",
     "pyreal/client/crates/ui-kit",
+    "pyreal/client/crates/rynthai-panel",
     # What the client knows before it connects: worlds, accounts, data sets and the launch plan.
     "pyreal/client/crates/launch",
     # Test support only: the behaviour scenarios. Nothing in any crate's `src/` or in `tools/`
@@ -128,6 +129,7 @@ pyreal-text = { path = "core/text" }
 pyreal-transport = { path = "core/transport" }
 pyreal-wire1999 = { path = "core/wire1999" }
 pyreal-ui-kit = { path = "pyreal/client/crates/ui-kit" }
+pyreal-rynthai-panel = { path = "pyreal/client/crates/rynthai-panel" }
 pyreal-ui-logic = { path = "pyreal/client/crates/ui-logic" }
 pyreal-horizon = { path = "pyreal/client/crates/horizon" }
 pyreal-world-data = { path = "core/world-data" }

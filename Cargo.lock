@@ -2999,6 +2999,7 @@ dependencies = [
  "pyreal-primitives",
  "pyreal-protocol",
  "pyreal-rules",
+ "pyreal-rynthai-panel",
  "pyreal-scene",
  "pyreal-text",
  "pyreal-ui-kit",
@@ -3181,6 +3182,15 @@ dependencies = [
  "pyreal-assets",
  "pyreal-primitives",
  "pyreal-protocol",
+]
+
+[[package]]
+name = "pyreal-rynthai-panel"
+version = "0.5.0-preview.3"
+dependencies = [
+ "pyreal-primitives",
+ "pyreal-ui-kit",
+ "serde_json",
 ]
 
 [[package]]

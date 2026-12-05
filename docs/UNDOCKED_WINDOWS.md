@@ -12,8 +12,9 @@ contents, or the popped-out window's close button, puts it back where it stood. 
 key closes its window, and opening it again opens the window again.
 
 Every window of the client's can be popped out but the HUD Layout, which arranges the game's
-window. Plugins' windows, and what is part of the HUD (chat, radar, vitals and the like), stay in
-the game's window. A window added to the interface later is poppable: `kept_name` names every
+window, and RynthAi's dashboard, which stands bare, with no title bar to pop it out from. Plugins'
+windows, and what is part of the HUD (chat, radar, vitals and the like), stay in the game's
+window. A window added to the interface later is poppable: `kept_name` names every
 `WindowId`, so the compiler asks for its name.
 
 ## Docked unless the player says otherwise

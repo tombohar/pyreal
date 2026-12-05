@@ -1020,6 +1020,7 @@ impl Hud {
                 &state.address,
                 &state.name,
             );
+            windows.rynthai.load_from(self.settings_dir.as_deref());
             self.layout_for = Some(layout_for);
         }
         self.spell_slots.reconcile(&state.spell_tabs);
@@ -3431,6 +3432,7 @@ impl Hud {
                     ("Character", MenuAction::Open(WindowId::Character)),
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
                     ("Automation", MenuAction::Open(WindowId::Automation)),
+                    ("RynthAi", MenuAction::Open(WindowId::RynthAi)),
                 ],
             ),
             (
@@ -4098,9 +4100,9 @@ impl MenuAction {
         }
     }
 
-    /// Whether this is the Automation entry, which a setting leaves off the menu.
+    /// Whether this is the Automation entry or RynthAi's, which a setting leaves off the menu.
     const fn is_automation(self) -> bool {
-        matches!(self, Self::Open(WindowId::Automation))
+        matches!(self, Self::Open(WindowId::Automation | WindowId::RynthAi))
     }
 
     /// Whether the world's era has what this opens.

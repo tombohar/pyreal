@@ -28,6 +28,7 @@ mod notebook;
 mod plugins;
 pub(crate) mod popout;
 pub(crate) mod quest_timers;
+mod rynthai;
 mod sense;
 mod settings;
 pub(crate) mod shop;

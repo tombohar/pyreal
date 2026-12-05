@@ -33,8 +33,9 @@ pub const FOOT: f32 = 40.0;
 const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 
 /// The name panel `id` is kept by, if it is one that can be popped out. Every window of the
-/// client's own is but the HUD Layout, which arranges the game's window; a plugin's windows are
-/// their plugin's.
+/// client's own is but the HUD Layout, which arranges the game's window, and RynthAi's dashboard,
+/// which stands bare, with no title bar to pop it out from; a plugin's windows are their
+/// plugin's.
 #[must_use]
 pub const fn kept_name(id: WindowId) -> Option<&'static str> {
     Some(match id {
@@ -73,7 +74,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::ImportSettings => "import-settings",
         WindowId::ExportSettings => "export-settings",
         WindowId::PlayerShop => "player-shop",
-        WindowId::Layout | WindowId::Plugin(_) => return None,
+        WindowId::Layout | WindowId::RynthAi | WindowId::Plugin(_) => return None,
     })
 }
 
