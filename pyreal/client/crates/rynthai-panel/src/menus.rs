@@ -60,7 +60,12 @@ impl Item {
 pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut Output) {
     // The presses held back from what lies under the popup are the popup's.
     if let Some(m) = state.masked.take() {
-        ui.ctx.input.pressed = m;
+        ui.ctx.input.pressed = m.pressed;
+        ui.ctx.input.mouse = m.mouse;
+        ui.ctx.input.wheel = m.wheel;
+    }
+    if !matches!(state.popup, Some((Popup::Pick(_), _))) {
+        state.pick_for = None;
     }
     let Some((popup, at)) = state.popup else {
         state.popup_rect = None;
@@ -72,6 +77,8 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
         state.popup_rect = None;
         return;
     }
+    // Open, it is over every tooltip of what lies outside it: only its own show.
+    ui.clear_tip();
     let rect = match popup {
         Popup::Options => options(ui, view, state, out, at),
         Popup::Char => list(ui, state, out, at, 200.0, &char_items(view)),
@@ -110,9 +117,21 @@ fn place(ui: &Ui<'_, '_, '_>, at: (f32, f32), w: f32, h: f32) -> (f32, f32) {
     (x, y)
 }
 
-/// The box's ground and frame.
-fn ground(ui: &Ui<'_, '_, '_>, c: &mut Canvas, r: Rect) {
+/// The box's ground and frame. Under the drawn ground, a flat fill in the ground's colour (all
+/// but the rounded corners) hides what lies under the popup, which the drawn ground's slight
+/// see-through lets show.
+fn ground(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, r: Rect) {
     let t = ui.t;
+    let round = ui.px(4.0).ceil();
+    let solid = t.bg | 0xFF00_0000;
+    ui.p.fill(
+        Rect::new(r.x + round, r.y + 1.0, r.w - 2.0 * round, r.h - 2.0),
+        solid,
+    );
+    ui.p.fill(
+        Rect::new(r.x + 1.0, r.y + round, r.w - 2.0, r.h - 2.0 * round),
+        solid,
+    );
     c.add_rect_filled(
         (r.x, r.y),
         (r.right(), r.bottom()),
@@ -629,6 +648,30 @@ fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
     items
 }
 
+/// The search box's focus id in the kit's terms.
+const PICK_SEARCH: u32 = 0x5259_4e02;
+
+/// The rows a file list shows for the search `words`, as `(index in items, name)`: those whose
+/// name holds the words, whatever their case, in alphabetical order with any "(none)" first.
+#[must_use]
+pub fn pick_rows<'a>(items: &'a [String], words: &str) -> Vec<(usize, &'a str)> {
+    let words = words.trim().to_lowercase();
+    let mut rows: Vec<(usize, &str)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| words.is_empty() || n.to_lowercase().contains(&words))
+        .map(|(i, n)| (i, n.as_str()))
+        .collect();
+    rows.sort_by(|a, b| {
+        let none = |n: &str| !n.trim().eq_ignore_ascii_case("(none)");
+        (none(a.1), a.1.to_lowercase(), a.0).cmp(&(none(b.1), b.1.to_lowercase(), b.0))
+    });
+    rows
+}
+
+/// A file list: a search box on top, focused as it opens, and the files under it in
+/// alphabetical order, cut to what holds the words typed. Enter picks the first, Escape closes
+/// it, and a long list scrolls.
 fn pick(
     ui: &mut Ui<'_, '_, '_>,
     view: &View,
@@ -638,44 +681,87 @@ fn pick(
     kind: FileKind,
 ) -> Rect {
     let t = ui.t;
+    if state.pick_for != Some(kind) {
+        state.pick_for = Some(kind);
+        state.pick_search.clear();
+        state.pick_focus = PICK_SEARCH;
+        state.popup_scroll = 0.0;
+    }
+    // Escape closes the list, from its box or not.
+    if ui.ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE) {
+        state.popup = None;
+        state.pick_for = None;
+        state.pick_focus = 0;
+        return Rect::new(at.0, at.1, 0.0, 0.0);
+    }
     let row = view.file(kind).cloned().unwrap_or_default();
     let w = ui.px(200.0);
     let pad = ui.px(PAD);
     let ih = ui.px(22.0);
+    let sh = ui.px(22.0);
+    // Its height is the whole list's, so it does not jump as the words cut it.
     let shown = row.items.len().clamp(1, 12);
     let n = f32::from(u16::try_from(shown).unwrap_or(12));
-    let h = 2.0 * pad + n * ih;
+    let h = 3.0 * pad + sh + n * ih;
     let (x, y) = place(ui, at, w, h);
     let r = Rect::new(x, y, w, h);
     let mut g = Canvas::new();
     ground(ui, &mut g, r);
     show(ui, state, slot::POPUP, &g.ops, r);
-    let area = Rect::new(x + pad, y + pad, w - 2.0 * pad, h - 2.0 * pad);
-    let content = f32::from(u16::try_from(row.items.len()).unwrap_or(u16::MAX)) * ih;
+    let search = Rect::new(x + pad, y + pad, w - 2.0 * pad, sh);
+    let entered = widgets::text_box(
+        ui.p,
+        ui.ctx,
+        search,
+        &mut state.pick_search,
+        &mut state.pick_focus,
+        PICK_SEARCH,
+    );
+    ui.note("pick search", search);
+    if state.pick_search.is_empty() && state.pick_focus != PICK_SEARCH {
+        let f = ui.style(Face::Narrow11, t.faint, 0.0);
+        ui.text(f, search.x + ui.px(7.0), search.y, sh, "Search");
+    }
+    let rows = pick_rows(&row.items, &state.pick_search);
+    let area = Rect::new(
+        x + pad,
+        search.bottom() + pad,
+        w - 2.0 * pad,
+        h - 3.0 * pad - sh,
+    );
+    let content = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX)) * ih;
     let off = widgets::scroll(ui.p, ui.ctx, area, content, &mut state.popup_scroll);
     let mut c = Canvas::new();
     ui.p.list.push_clip(area);
     let mut chosen = None;
-    if row.items.is_empty() {
+    if rows.is_empty() {
         let f = ui.style(Face::Narrow11, t.faint, 0.0);
-        ui.text(f, area.x + ui.px(6.0), area.y, ih, "No files.");
+        let words = if row.items.is_empty() {
+            "No files."
+        } else {
+            "No file holds those words."
+        };
+        ui.text(f, area.x + ui.px(6.0), area.y, ih, words);
     }
-    for (i, name) in row.items.iter().enumerate() {
-        let iy = area.y - off + f32::from(u16::try_from(i).unwrap_or(u16::MAX)) * ih;
+    for (place_in, (i, name)) in rows.iter().enumerate() {
+        let iy = area.y - off + f32::from(u16::try_from(place_in).unwrap_or(u16::MAX)) * ih;
         if iy + ih < area.y || iy > area.bottom() {
             continue;
         }
         let ir = Rect::new(area.x, iy, area.w - ui.px(8.0), ih);
         let hit = ui.hit(&format!("pick {name}"), ir, true);
-        let lit = row.chosen == Some(i);
+        let lit = row.chosen == Some(*i);
         if hit.over || lit {
             c.add_rect_filled((ir.x, ir.y), (ir.right(), ir.bottom()), t.key, ui.px(3.0));
         }
         let f = ui.style(Face::Narrow11, if lit { t.accent } else { t.text }, 0.0);
         ui.text_clipped(f, ir.x + ui.px(6.0), iy, ih, name, area);
         if hit.click {
-            chosen = Some(i);
+            chosen = Some(*i);
         }
+    }
+    if entered && !state.pick_search.trim().is_empty() {
+        chosen = chosen.or_else(|| rows.first().map(|(i, _)| *i));
     }
     show(ui, state, slot::POPUP_ART, &c.ops, r);
     ui.flush_text();
@@ -683,6 +769,8 @@ fn pick(
     if let Some(i) = chosen {
         out.requests.push(Request::Choose(kind, i));
         state.popup = None;
+        state.pick_for = None;
+        state.pick_focus = 0;
         state.popup_scroll = 0.0;
     }
     r
@@ -774,4 +862,43 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
         out.prefs_changed = true;
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_rows;
+
+    fn names(items: &[String], words: &str) -> Vec<String> {
+        pick_rows(items, words)
+            .into_iter()
+            .map(|(_, n)| n.to_owned())
+            .collect()
+    }
+
+    /// The files are listed alphabetically whatever their case, "(none)" first, each with its
+    /// place in the host's list.
+    #[test]
+    fn a_file_list_is_alphabetical_with_none_first() {
+        let items: Vec<String> = ["Zebra", "(none)", "apple", "Mango", "banana"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            names(&items, ""),
+            ["(none)", "apple", "banana", "Mango", "Zebra"]
+        );
+        assert_eq!(pick_rows(&items, "")[1], (2, "apple"));
+    }
+
+    /// The words cut the list to the names that hold them, whatever the case.
+    #[test]
+    fn the_search_words_cut_the_list() {
+        let items: Vec<String> = ["Zebra loop", "alpha run", "Mid route", "(none)"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(names(&items, "RO"), ["Mid route"]);
+        assert_eq!(names(&items, " l "), ["alpha run", "Zebra loop"]);
+        assert!(names(&items, "xyz").is_empty());
+    }
 }

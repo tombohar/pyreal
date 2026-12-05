@@ -191,6 +191,11 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         self.controls.push((name.to_owned(), r));
     }
 
+    /// Forget the tooltip asked for so far: an open popup's own are the only ones shown.
+    pub fn clear_tip(&mut self) {
+        self.tip = None;
+    }
+
     /// The tooltip for this frame: the first asked for wins.
     pub fn tip(&mut self, title: &str, lines: &[&str]) {
         if self.tip.is_none() {

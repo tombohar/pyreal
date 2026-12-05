@@ -503,6 +503,14 @@ pub enum Popup {
     Pins,
 }
 
+/// The pointer over the popup, held back from what lies under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Masked {
+    pub pressed: [bool; 3],
+    pub mouse: (f32, f32),
+    pub wheel: f32,
+}
+
 /// What the panel keeps between frames. The host holds it, so a panel loaded again carries on.
 #[derive(Debug, Default)]
 pub struct State {
@@ -528,6 +536,9 @@ pub struct State {
     pub body: Option<(f32, f32)>,
     /// The left edge of the panel itself (its drawers aside), from the body's, last frame.
     pub dash_left: f32,
+    /// The panel's own size (its drawers aside), in screen pixels, last frame: what stays on
+    /// the screen when the window is kept there.
+    pub dash_size: (f32, f32),
     /// Where each side's tabs were cut to this frame (screen pixels): nothing of them is drawn
     /// past it, over the panel.
     pub tab_areas: [Option<pyreal_ui_kit::draw::Rect>; 2],
@@ -538,8 +549,13 @@ pub struct State {
     pub popup_rect: Option<pyreal_ui_kit::draw::Rect>,
     pub popup_scroll: f32,
     pub popup_close: Option<Popup>,
-    /// The presses held back from the panel under the popup this frame, for the popup.
-    pub masked: Option<[bool; 3]>,
+    /// What the pointer did over the popup this frame, held back from the panel and drawers
+    /// under it and given to the popup: its presses, where it is and the wheel.
+    pub masked: Option<Masked>,
+    /// A file list's search words, its box's focus, and the list they were typed for.
+    pub pick_search: String,
+    pub pick_focus: u32,
+    pub pick_for: Option<FileKind>,
     /// The panel's controls this frame by name, and its texts, for tests.
     pub controls: Vec<(String, pyreal_ui_kit::draw::Rect)>,
     pub texts: Vec<String>,

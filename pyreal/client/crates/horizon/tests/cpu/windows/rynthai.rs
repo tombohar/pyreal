@@ -270,6 +270,52 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
             h.frame(&state);
         }
         crate::ui_shots::write(&dir.join(format!("rynthai-{name}-beside.png")), &h, &art);
+
+        // A file list open over its drawer, then cut by a search.
+        let (mut h, art) = harness_and_art(scheme);
+        running(&mut h);
+        nav_list_open(&mut h, &state);
+        crate::ui_shots::write(&dir.join(format!("rynthai-{name}-list-open.png")), &h, &art);
+        h.input.chars = "ro".chars().collect();
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(
+            &dir.join(format!("rynthai-{name}-list-search.png")),
+            &h,
+            &art,
+        );
+
+        // The Mini Remote's loot list open over its drawer.
+        let (mut h, art) = harness_and_art(scheme);
+        running(&mut h);
+        h.ui.windows.automation.view.loot =
+            Some(pyreal_horizon::ui::panels::automation::loot::LootView {
+                profiles: [
+                    "Salvage",
+                    "(none)",
+                    "Rares only",
+                    "keep pyreals",
+                    "Mana stones",
+                ]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+                ..Default::default()
+            });
+        open(&mut h, &state);
+        let tab = control(&h, "tab remote");
+        click(&mut h, &state, tab);
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+        let field = control(&h, "remote loot");
+        click(&mut h, &state, field);
+        h.frame(&state);
+        crate::ui_shots::write(
+            &dir.join(format!("rynthai-{name}-remote-loot-list.png")),
+            &h,
+            &art,
+        );
     }
 }
 
@@ -354,10 +400,12 @@ fn bare_it_has_no_title_bar_is_moved_by_its_header_and_closed_by_its_x() {
         (after.y - before.y - 60.0).abs() < 2.0,
         "{before:?} then {after:?}"
     );
+    // What is kept is where the dashboard itself stands, its drawers' tabs aside.
+    let left = h.ui.windows.rynthai.state.dash_left;
     assert_eq!(
         h.ui.windows.rynthai.state.prefs.at,
         Some((
-            pyreal_primitives::num::to_i32(after.x.round()),
+            pyreal_primitives::num::to_i32((after.x + left).round()),
             pyreal_primitives::num::to_i32(after.y.round())
         ))
     );
@@ -378,4 +426,259 @@ fn bare_it_has_no_title_bar_is_moved_by_its_header_and_closed_by_its_x() {
     let x = control(&h, "close");
     click(&mut h, &state, x);
     assert!(!h.ui.windows.is_open(WindowId::RynthAi));
+}
+
+/// The run key's place, which is the dashboard's: it must not move by a pixel.
+fn run_at(h: &Harness) -> (f32, f32) {
+    let r = control(h, "run");
+    (r.x, r.y)
+}
+
+/// `n` frames, the dashboard where `at` says on each.
+fn still_for(h: &mut Harness, state: &GameState, n: usize, at: (f32, f32), what: &str) {
+    for i in 0..n {
+        h.frame(state);
+        assert_eq!(run_at(h), at, "the dashboard moved on frame {i} of {what}");
+    }
+}
+
+/// A click on the control `name`, the dashboard where `at` says on each of its frames.
+fn click_still(h: &mut Harness, state: &GameState, name: &str, at: (f32, f32)) {
+    let r = control(h, name);
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    still_for(h, state, 1, at, name);
+    h.press();
+    still_for(h, state, 1, at, name);
+    h.release();
+    still_for(h, state, 1, at, name);
+}
+
+/// Open the window with the dashboard left at `saved` (and `left` out on the left), and give
+/// where it stands, checked from its first frame on.
+fn open_at(
+    h: &mut Harness,
+    state: &GameState,
+    saved: Option<(i32, i32)>,
+    left: Option<pyreal_rynthai_panel::Drawer>,
+) -> (f32, f32) {
+    h.ui.windows.rynthai.state.prefs.at = saved;
+    h.ui.windows.rynthai.state.prefs.left = left;
+    h.frame(state);
+    h.ui.windows.open_by_name("rynthai");
+    h.frame(state);
+    let at = run_at(h);
+    still_for(h, state, 40, at, "opening");
+    at
+}
+
+/// Where the dashboard was left, the drawer out on its left, and what that start is.
+type Start = (
+    Option<(i32, i32)>,
+    Option<pyreal_rynthai_panel::Drawer>,
+    &'static str,
+);
+
+#[test]
+fn the_dashboard_stays_still_on_every_frame_as_drawers_open_slide_switch_and_close() {
+    let state = in_world();
+    // Where the window opens of itself, against the left and right edges of the screen, and
+    // where it was left with a drawer out.
+    let starts: [Start; 4] = [
+        (None, None, "the window's own place"),
+        (Some((0, 300)), None, "the screen's left edge"),
+        (Some((1920 - 340, 300)), None, "the screen's right edge"),
+        (
+            Some((700, 200)),
+            Some(pyreal_rynthai_panel::Drawer::Remote),
+            "a saved place with the Mini Remote out",
+        ),
+    ];
+    for (saved, left, what) in starts {
+        let mut h = harness(ColourScheme::Horizon);
+        let at = open_at(&mut h, &state, saved, left);
+        if let Some((x, y)) = saved {
+            // The run key sits inside the dashboard's padding.
+            assert!(
+                (f64::from(at.0) - f64::from(x) - 8.0).abs() < 2.0
+                    && f64::from(at.1) - f64::from(y) < 80.0,
+                "{what}: the dashboard is at {at:?}, not where it was left"
+            );
+        }
+        for (tab, frames) in [
+            ("tab ranges", 30),
+            ("tab files", 30),
+            ("tab patrol", 4),
+            ("tab remote", 30),
+            ("tab remote", 30),
+            ("tab quick", 30),
+            ("tab ranges", 30),
+            ("tab quick", 30),
+            ("tab ranges", 30),
+        ] {
+            click_still(&mut h, &state, tab, at);
+            still_for(&mut h, &state, frames, at, &format!("{what}, {tab}"));
+        }
+    }
+}
+
+/// Three routes, out of order, for the Nav row's list.
+fn with_routes(h: &mut Harness) {
+    h.ui.windows.automation.view.combat.hunt.routes = vec![
+        "Zebra loop".to_owned(),
+        "alpha run".to_owned(),
+        "Mid route".to_owned(),
+    ];
+}
+
+/// The Loaded files drawer out and the Nav row's list open over it.
+fn nav_list_open(h: &mut Harness, state: &GameState) {
+    with_routes(h);
+    open(h, state);
+    let tab = control(h, "tab files");
+    click(h, state, tab);
+    for _ in 0..30 {
+        h.frame(state);
+    }
+    let nav = control(h, "file NAV");
+    click(h, state, nav);
+    h.frame(state);
+}
+
+#[test]
+fn an_open_file_list_draws_over_the_drawers_and_takes_the_pointer_before_them() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    nav_list_open(&mut h, &state);
+    let pr =
+        h.ui.windows
+            .rynthai
+            .state
+            .popup_rect
+            .expect("the list is open");
+    // The list's ground is solid: a flat fill of full alpha over its middle. After it, nothing
+    // of the panel or its drawers is drawn over the list: what follows is cut to the list or
+    // lies inside it.
+    let quads = &h.list.quads;
+    let (cx, cy) = (pr.x + pr.w / 2.0, pr.y + pr.h / 2.0);
+    let ground = quads
+        .iter()
+        .position(|q| {
+            q.tex.is_none()
+                && q.colour >> 24 == 0xFF
+                && q.dst.contains(cx, cy)
+                && q.dst.w >= pr.w - 12.0
+                && q.dst.h >= pr.h - 12.0
+        })
+        .expect("a solid ground under the list");
+    let within = |r: &Rect| {
+        r.x >= pr.x - 1.0
+            && r.y >= pr.y - 1.0
+            && r.right() <= pr.right() + 1.0
+            && r.bottom() <= pr.bottom() + 1.0
+    };
+    for q in &quads[ground..] {
+        if q.dst.intersect(&pr).is_some() {
+            assert!(
+                within(&q.dst),
+                "{:?} is drawn over the list at {pr:?}",
+                q.dst
+            );
+            if let Some(c) = q.clip {
+                assert!(
+                    within(&c),
+                    "{:?}, cut to {c:?}, is drawn over the list",
+                    q.dst
+                );
+            }
+        }
+    }
+    // The Loot row's field lies under the list: over it, it neither lights nor shows its
+    // tooltip, and a click there is the list's.
+    let loot = control(&h, "file LOOT");
+    let under = loot
+        .intersect(&pr)
+        .expect("the Loot row lies under the list");
+    h.move_to(under.x + under.w / 2.0, under.y + under.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.tip().is_none(),
+        "a drawer's tooltip over the list: {:?}",
+        h.ui.windows.tip()
+    );
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let popup = h.ui.windows.rynthai.state.popup;
+    assert!(
+        !matches!(
+            popup,
+            Some((
+                pyreal_rynthai_panel::Popup::Pick(pyreal_rynthai_panel::FileKind::Loot),
+                _
+            ))
+        ),
+        "the click went to the Loot row under the list"
+    );
+}
+
+#[test]
+fn a_file_list_opens_on_its_search_with_the_files_in_order_and_cuts_them_as_you_type() {
+    use pyreal_horizon::ui::input::vk;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    nav_list_open(&mut h, &state);
+    // The search box is the list's top line and has the keyboard.
+    let search = control(&h, "pick search");
+    let rows: Vec<Rect> = ["pick alpha run", "pick Mid route", "pick Zebra loop"]
+        .iter()
+        .map(|n| control(&h, n))
+        .collect();
+    assert!(search.bottom() <= rows[0].y, "{search:?} over {rows:?}");
+    assert!(
+        rows[0].y < rows[1].y && rows[1].y < rows[2].y,
+        "not in alphabetical order: {rows:?}"
+    );
+    assert!(h.ui.text_focus, "the search box doesn't have the keyboard");
+    // Typing cuts the list as it goes.
+    h.input.chars = "RO".chars().collect();
+    h.frame(&state);
+    h.frame(&state);
+    let names: Vec<&String> =
+        h.ui.windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .map(|(n, _)| n)
+            .collect();
+    assert!(names.iter().any(|n| *n == "pick Mid route"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|n| *n == "pick alpha run" || *n == "pick Zebra loop"),
+        "{names:?}"
+    );
+    assert!(h.ui.text_focus, "typing let go of the box");
+    // Enter picks the first left: Mid route, the third in the list.
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.rynthai.state.popup.is_none(),
+        "Enter left the list open"
+    );
+    let asked = format!("{:?}", h.ui.windows.automation.combat_requests());
+    assert!(asked.contains("Route(2)"), "{asked}");
+    // Escape closes it, and opening it again starts the search afresh.
+    let nav = control(&h, "file NAV");
+    click(&mut h, &state, nav);
+    h.frame(&state);
+    assert!(h.ui.windows.rynthai.state.pick_search.is_empty());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.rynthai.state.popup.is_none(),
+        "Escape left the list open"
+    );
 }
