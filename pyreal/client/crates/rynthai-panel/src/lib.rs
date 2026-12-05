@@ -11,7 +11,8 @@
 //!
 //! **Depends on** `pyreal-ui-kit` (the painter, the widgets, the vector pictures) and
 //! `pyreal-primitives` (its sines). **Used by** the Horizon interface (`pyreal-horizon`), which
-//! opens it as a window.
+//! opens it as a window, and by its hot reload (`pyreal-rynthai-panel-dylib`, the panel as a
+//! library of its own, and `pyreal-rynthai-hot`, which loads it).
 //!
 //! **Must never** reach the game, the runtime, the automation or the platform: what it shows
 //! comes in a [`View`] and what it asks goes out as a [`Request`], so the interface decides what

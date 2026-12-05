@@ -18,6 +18,8 @@ wgpu = ["pyreal-scene/wgpu"]
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR.
 retail-dats = []
+# Off by default: Horizon's `hot-reload`, the RynthAi panel loaded again when it is rebuilt.
+hot-reload = ["pyreal-horizon/hot-reload"]
 
 [dependencies]
 pyreal-world-data.workspace = true

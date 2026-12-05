@@ -1,0 +1,31 @@
+[package]
+name = "pyreal-rynthai-panel-dylib"
+description = "The RynthAi panel built as a library of its own, which a client built with hot-reload loads in place of the panel it was built with."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# `cdylib` is the library a running client loads. `rlib` lets the loader (`pyreal-rynthai-hot`)
+# name the entry points' type and symbols from here, so the two sides cannot disagree on them.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyreal-rynthai-panel.workspace = true
+# The painter and the context the host hands over.
+pyreal-ui-kit.workspace = true
+# The host's logging, passed in, so the kit's events from the library reach the host's subscriber.
+tracing.workspace = true
+
+# NOT `[lints] workspace = true`, as in `pyreal-clipboard`: `forbid` cannot be lifted, and the two
+# exported names need `#[unsafe(no_mangle)]`, which the `unsafe_code` lint counts. `deny` here,
+# with one `#[allow(unsafe_code)]` on each of the two exported functions.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+cast_possible_truncation = "warn"
+undocumented_unsafe_blocks = "warn"

@@ -1,0 +1,34 @@
+[package]
+name = "pyreal-rynthai-hot"
+description = "Hot reload for the RynthAi panel: it loads the panel's library again when it is rebuilt, and keeps the one in use when the new one won't do."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+# Test targets are declared explicitly, so a stray tests/*.rs cannot become one silently.
+autotests = false
+
+[dependencies]
+pyreal-rynthai-panel.workspace = true
+# The library's entry points: their names and types.
+pyreal-rynthai-panel-dylib.workspace = true
+pyreal-ui-kit.workspace = true
+tracing.workspace = true
+# Opening a library at run time. Its calls are unsafe; they sit in `src/load.rs` alone.
+libloading.workspace = true
+
+# NOT `[lints] workspace = true`, as in `pyreal-clipboard`: `forbid` cannot be lifted, and loading
+# a library is unsafe. `deny` here, with one `#[allow(unsafe_code)]` on `mod load`.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+cast_possible_truncation = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# Builds the panel's library with cargo, loads it, rebuilds it changed, broken and mismatched.
+[[test]]
+name = "reload"
+path = "tests/reload.rs"

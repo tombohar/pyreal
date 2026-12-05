@@ -357,6 +357,13 @@ impl DrawList {
         CLIP.with(|c| c.set(self.clips.last().copied()));
     }
 
+    /// Set this thread's [`current_clip`] to this list's innermost clip again. A copy of the kit
+    /// in a library loaded at run time keeps its own [`current_clip`], so drawing to this list
+    /// from there leaves the two apart. Each side calls this when the list comes back to it.
+    pub fn resync_clip(&self) {
+        CLIP.with(|c| c.set(self.clips.last().copied()));
+    }
+
     /// How many quads are in the list so far: where something drawn between them goes.
     #[must_use]
     pub fn mark(&self) -> usize {
@@ -1001,6 +1008,22 @@ fn turned_vertices(q: &Quad, tex: (f32, f32), fb: (f32, f32)) -> Option<[Overlay
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Resyncing puts this thread's clip back to the list's innermost one, as a library drawing
+    /// to the list with its own copy of the kit leaves it.
+    #[test]
+    fn resyncing_restores_the_lists_innermost_clip() {
+        let mut l = DrawList::default();
+        let r = Rect::new(10.0, 20.0, 30.0, 40.0);
+        l.push_clip(r);
+        CLIP.with(|c| c.set(None));
+        l.resync_clip();
+        assert_eq!(current_clip(), Some(r));
+        l.pop_clip();
+        CLIP.with(|c| c.set(Some(r)));
+        l.resync_clip();
+        assert_eq!(current_clip(), None);
+    }
 
     /// Inside a clip, what lies wholly outside it is not kept, a picture or a fill; what is partly
     /// inside it is, and with no clip everything is.

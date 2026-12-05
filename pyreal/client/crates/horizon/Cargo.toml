@@ -12,6 +12,9 @@ autotests = false
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR, and those that draw on the hardware GPU.
 retail-dats = []
+# Off by default. The RynthAi window draws the panel from its library when it is rebuilt
+# (`pyreal-rynthai-hot`); without it, nothing of the loader is built.
+hot-reload = ["dep:pyreal-rynthai-hot"]
 
 [dependencies]
 pyreal-primitives.workspace = true
@@ -29,6 +32,8 @@ pyreal-input.workspace = true
 pyreal-ui-kit.workspace = true
 # RynthAi's dashboard, a window of its own beside Automation.
 pyreal-rynthai-panel.workspace = true
+# The panel's hot reload, with the `hot-reload` feature only.
+pyreal-rynthai-hot = { workspace = true, optional = true }
 # The plugins' windows, HUDs and marks, seated among the interface's own, and their declared trees.
 pyreal-plugin-ui.workspace = true
 pyreal-plugin-api.workspace = true
