@@ -2229,6 +2229,7 @@ fn popout_wakes(events: &[(u32, PopoutEvent)]) -> bool {
         matches!(
             e,
             PopoutEvent::CloseRequested
+                | PopoutEvent::Refused
                 | PopoutEvent::Button { pressed: true, .. }
                 | PopoutEvent::Wheel { .. }
         )

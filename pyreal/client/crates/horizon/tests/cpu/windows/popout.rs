@@ -1,6 +1,7 @@
 //! Panels popped out into windows of their own: docked until the player pops one out with the pip
 //! on its title bar, where the window host offers such windows; drawn on its own window with Dock
-//! under it, with its own pointer, keys and drags; its ways back; and what is kept of it.
+//! under it, with its own pointer, keys and drags; its ways back and its closing; and what is kept
+//! of it.
 
 use pyreal_client_contract::view::DropTarget;
 use pyreal_client_contract::window::PopoutEvent;
@@ -9,7 +10,7 @@ use pyreal_horizon::clients::ClientsRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{GameState, Item};
 use pyreal_horizon::ui::input::vk;
-use pyreal_horizon::ui::kit::Drop;
+use pyreal_horizon::ui::kit::{Drop, TITLE_BAR};
 use pyreal_horizon::ui::panels::popout::{self, saved, Host, Pane};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::Outcome;
@@ -393,26 +394,45 @@ fn a_popped_out_panel_takes_its_own_pointer_and_dock_puts_it_back_where_it_stood
     assert!((back.x - stood.x).abs() < 0.5 && (back.y - stood.y).abs() < 0.5);
 }
 
+/// The height of popped-out panel `id`'s title bar and the width of its window, in its pixels.
+fn title_bar(h: &mut Harness, id: WindowId) -> (f32, f32) {
+    let bar = TITLE_BAR * h.ui.layout_scale(h.screen);
+    #[allow(clippy::cast_precision_loss)]
+    let wide = pane(h, id).size.0 as f32;
+    (bar, wide)
+}
+
 #[test]
-fn closing_its_window_docks_a_panel_and_closing_the_panel_closes_its_window() {
+fn closing_a_popped_out_panel_closes_it_and_opened_again_it_is_out_where_it_was() {
     let state = in_world();
     let id = WindowId::Clients;
+    let n = popout::host_id(id).expect("poppable");
     let mut h = clients_open(true);
     popped(&mut h, &state, id);
-    assert!(pane(&mut h, id).event(PopoutEvent::CloseRequested, 0));
-    h.ui.windows.dock(id);
-    hosted_frame(&mut h, &state);
-    assert!(h.ui.popped_out().is_empty());
-    assert!(h.ui.windows.is_open(id), "docked, not closed");
+    h.ui.windows.popout_places.insert(id, (2000, 300));
+    for by_its_button in [false, true] {
+        if by_its_button {
+            let (bar, wide) = title_bar(&mut h, id);
+            let close = (wide - bar / 2.0, bar / 2.0);
+            pane_events(&mut h, &state, id, &[moved(close.0, close.1)]);
+            assert!(!pane(&mut h, id).event(left(true), 1000));
+            hosted_frame(&mut h, &state);
+        } else {
+            // The system's own way of closing it.
+            h.ui.popout_heard(n, PopoutEvent::CloseRequested, 0);
+        }
+        hosted_frame(&mut h, &state);
+        assert!(!h.ui.windows.is_open(id), "closed {by_its_button}");
+        assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+        assert!(placed(&h, id).is_none(), "not docked");
 
-    h.ui.windows.pop_out(id);
-    h.ui.windows.toggle(id, h.ui.time);
-    h.frame(&state);
-    assert!(h.ui.popped_out().is_empty(), "closed with its panel");
-    h.ui.windows.toggle(id, h.ui.time);
-    h.frame(&state);
-    assert_eq!(h.ui.popped_out(), [id], "and out again with it");
-
+        h.ui.windows.toggle(id, h.ui.time);
+        hosted_frame(&mut h, &state);
+        hosted_frame(&mut h, &state);
+        assert_eq!(h.ui.popped_out(), [id], "out again {by_its_button}");
+        assert!(placed(&h, id).is_none());
+        assert_eq!(h.ui.windows.popout_places.get(&id), Some(&(2000, 300)));
+    }
     // At character select there are none.
     let lobby = GameState {
         in_world: false,
@@ -420,6 +440,58 @@ fn closing_its_window_docks_a_panel_and_closing_the_panel_closes_its_window() {
     };
     h.frame(&lobby);
     assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+}
+
+#[test]
+fn a_window_the_system_will_not_make_puts_its_panel_back_in_the_game_s() {
+    let state = in_world();
+    let id = WindowId::Clients;
+    let mut h = clients_open(true);
+    h.ui.windows.pop_out(id);
+    h.frame(&state);
+    h.ui.popout_heard(
+        popout::host_id(id).expect("poppable"),
+        PopoutEvent::Refused,
+        0,
+    );
+    h.frame(&state);
+    assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+    assert!(placed(&h, id).is_some(), "docked, open");
+}
+
+#[test]
+fn pulling_a_popped_out_window_by_its_title_bar_asks_for_it_to_be_moved() {
+    let state = in_world();
+    let id = WindowId::Clients;
+    let mut h = clients_open(true);
+    popped(&mut h, &state, id);
+    let (bar, wide) = title_bar(&mut h, id);
+    let (x, y) = (wide / 2.0, bar / 2.0);
+    pane_events(&mut h, &state, id, &[moved(x, y), left(true)]);
+    assert!(!pane(&mut h, id).moving, "a press alone");
+    pane_events(&mut h, &state, id, &[moved(x + 1.0, y)]);
+    assert!(!pane(&mut h, id).moving, "hardly moved");
+    pane_events(&mut h, &state, id, &[moved(x + 30.0, y + 10.0)]);
+    assert!(pane(&mut h, id).moving, "pulled");
+    hosted_frame(&mut h, &state);
+    assert!(!pane(&mut h, id).moving, "asked once");
+    pane_events(&mut h, &state, id, &[left(false)]);
+    // Let go before the pull, or taken hold of under the bar, it stays.
+    pane_events(
+        &mut h,
+        &state,
+        id,
+        &[moved(x, y), left(true), left(false), moved(x + 40.0, y)],
+    );
+    assert!(!pane(&mut h, id).moving, "a click");
+    pane_events(
+        &mut h,
+        &state,
+        id,
+        &[moved(x, bar * 1.5), left(true), moved(x + 40.0, bar * 1.5)],
+    );
+    assert!(!pane(&mut h, id).moving, "under the bar");
+    assert!(h.ui.windows.is_open(id) && h.ui.popped_out() == [id]);
 }
 
 #[test]

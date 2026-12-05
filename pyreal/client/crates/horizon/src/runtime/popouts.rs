@@ -3,7 +3,7 @@
 //! windows there are to be and what they show ([`crate::ui::panels::popout`]).
 
 use pyreal_client_contract::overlay::{PopoutPicture, PreviewSpace};
-use pyreal_client_contract::window::{PopoutEvent, PopoutRequest, PopoutWindow};
+use pyreal_client_contract::window::{PopoutRequest, PopoutWindow};
 use pyreal_client_runtime::shell::Shell;
 
 use super::{Cx, HorizonFrontEnd};
@@ -30,18 +30,8 @@ impl HorizonFrontEnd {
                 self.ui.windows.dock(id);
             }
         }
-        // As is one the player closes, or the host could not make.
         for (n, event) in cx.take_popout_events() {
-            let Some(id) = popout::panel_of(n) else {
-                continue;
-            };
-            let close = match self.ui.panes.by_id.get_mut(&id) {
-                Some(pane) => pane.event(event, time_ms),
-                None => event == PopoutEvent::CloseRequested,
-            };
-            if close {
-                self.ui.windows.dock(id);
-            }
+            self.ui.popout_heard(n, event, time_ms);
         }
         let windows = cx.popouts();
         for (id, pane) in &mut self.ui.panes.by_id {
@@ -81,6 +71,7 @@ impl HorizonFrontEnd {
                 title: pane.title.clone(),
                 size: pane.size,
                 at: self.ui.windows.popout_places.get(id).copied(),
+                moving: pane.moving,
             });
             if let Some(window) = hosted(&windows, *id).filter(|_| pane.host.is_some()) {
                 let spaces: Vec<_> = doll

@@ -3,8 +3,10 @@
 //! what the player does in them is queued by popped-out window, apart from the game window's
 //! events: one of theirs, a close above all, is never read as the game's.
 //!
-//! On Windows the game's window owns them ([`owned_by`]): they have no buttons of their own on the
-//! taskbar, stand in front of it, and are put away with it.
+//! They have no frame or title bar of the system's: the interface draws its own in them, and asks
+//! for the system's move when the player takes hold of it ([`PopoutRequest::moving`]). On Windows
+//! the game's window owns them ([`owned_by`]): they have no buttons of their own on the taskbar,
+//! stand in front of it, and are put away with it.
 //!
 //! A window is made while the event loop runs, which is the only time one can be; it is made
 //! hidden and shown on a later drain, once there has been a frame to draw on it.
@@ -42,12 +44,13 @@ fn buttons(owned: bool) -> WindowButtons {
 
 /// `attributes` for a window `owner` owns: the system then gives it no button on the taskbar and no
 /// place of its own in Alt+Tab, keeps it in front of its owner, and hides it while its owner is
-/// minimized.
+/// minimized. Its corners stay square, as the frame drawn in it has them.
 #[cfg(windows)]
 fn owned_by(attributes: WindowAttributes, owner: &Window) -> WindowAttributes {
-    use winit::platform::windows::WindowAttributesExtWindows;
+    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+    let attributes = attributes.with_corner_preference(CornerPreference::DoNotRound);
     match owner.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => attributes.with_owner_window(h.hwnd.get()),
         _ => attributes,
@@ -234,6 +237,11 @@ impl Popouts {
                 o.window.set_title(&want.title);
                 o.title.clone_from(&want.title);
             }
+            if want.moving {
+                if let Err(e) = o.window.drag_window() {
+                    tracing::warn!("popped-out window {} would not move: {e}", o.id);
+                }
+            }
             let scale = o.window.scale_factor();
             let size = pixel_size(
                 want.size,
@@ -249,7 +257,7 @@ impl Popouts {
     }
 
     /// Make each window asked for and not yet there, answering those made. One the window system
-    /// refuses is answered as closed, which docks its panel.
+    /// refuses is answered as such ([`PopoutEvent::Refused`]), which docks its panel.
     pub(super) fn make(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -267,6 +275,7 @@ impl Popouts {
                 .with_title(want.title.clone())
                 .with_inner_size(PhysicalSize::new(size.0, size.1))
                 .with_resizable(false)
+                .with_decorations(false)
                 .with_enabled_buttons(buttons(OWNED))
                 .with_visible(false);
             attributes = owned_by(attributes, main);
@@ -305,7 +314,7 @@ impl Popouts {
                 Err(e) => {
                     tracing::warn!("popped-out window {} could not be made: {e}", want.id);
                     self.failed.insert(want.id);
-                    self.events.push((want.id, PopoutEvent::CloseRequested));
+                    self.events.push((want.id, PopoutEvent::Refused));
                 }
             }
         }
