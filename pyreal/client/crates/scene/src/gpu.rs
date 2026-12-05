@@ -83,6 +83,52 @@ const WHITE_KEY: u64 = u64::MAX - 2;
 /// Preview spaces' pictures in the overlay, from here up.
 const PREVIEW_KEYS: u64 = u64::MAX - 64;
 
+/// Preview space `space`'s picture `view` laid into `rect` of a frame `size` big on `overlay`.
+pub(crate) fn lay_preview(
+    overlay: &mut Overlay,
+    space: PreviewId,
+    view: wgpu::TextureView,
+    rect: Viewport,
+    size: (u32, u32),
+) {
+    let key = PREVIEW_KEYS + space as u64;
+    overlay.insert_view(key, view);
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    #[allow(clippy::cast_precision_loss)]
+    let ndc = |x: u32, y: u32| {
+        [
+            x as f32 / w as f32 * 2.0 - 1.0,
+            1.0 - y as f32 / h as f32 * 2.0,
+        ]
+    };
+    let (x0, y0) = (rect.x, rect.y);
+    let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
+    let v = |p: [f32; 2], u: f32, t: f32| Vertex {
+        position: [p[0], p[1], 0.0],
+        colour: 0xFFFF_FFFF,
+        uv: [u, t],
+    };
+    let quad = [
+        v(ndc(x0, y0), 0.0, 0.0),
+        v(ndc(x1, y0), 1.0, 0.0),
+        v(ndc(x1, y1), 1.0, 1.0),
+        v(ndc(x0, y0), 0.0, 0.0),
+        v(ndc(x1, y1), 1.0, 1.0),
+        v(ndc(x0, y1), 0.0, 1.0),
+    ];
+    overlay.push(
+        key,
+        Blend::Premultiplied,
+        Sampling {
+            point: true,
+            wrap_u: false,
+            wrap_v: false,
+        },
+        &quad,
+        None,
+    );
+}
+
 /// A failure of the presentation's device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceError(pub String);
@@ -2000,42 +2046,7 @@ impl SceneRenderer {
         ) else {
             return;
         };
-        let key = PREVIEW_KEYS + space as u64;
-        self.overlay.insert_view(key, view);
-        let (w, h) = (self.size.0.max(1), self.size.1.max(1));
-        #[allow(clippy::cast_precision_loss)]
-        let ndc = |x: u32, y: u32| {
-            [
-                x as f32 / w as f32 * 2.0 - 1.0,
-                1.0 - y as f32 / h as f32 * 2.0,
-            ]
-        };
-        let (x0, y0) = (rect.x, rect.y);
-        let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
-        let v = |p: [f32; 2], u: f32, t: f32| Vertex {
-            position: [p[0], p[1], 0.0],
-            colour: 0xFFFF_FFFF,
-            uv: [u, t],
-        };
-        let quad = [
-            v(ndc(x0, y0), 0.0, 0.0),
-            v(ndc(x1, y0), 1.0, 0.0),
-            v(ndc(x1, y1), 1.0, 1.0),
-            v(ndc(x0, y0), 0.0, 0.0),
-            v(ndc(x1, y1), 1.0, 1.0),
-            v(ndc(x0, y1), 0.0, 1.0),
-        ];
-        self.overlay.push(
-            key,
-            Blend::Premultiplied,
-            Sampling {
-                point: true,
-                wrap_u: false,
-                wrap_v: false,
-            },
-            &quad,
-            None,
-        );
+        lay_preview(&mut self.overlay, space, view, rect, self.size);
     }
 
     fn back_buffer(&mut self) -> wgpu::Texture {
@@ -2265,12 +2276,7 @@ impl SceneRenderer {
             self.present(&back);
         }
         // After the game window's picture is done with the overlay's list.
-        self.popouts.draw(
-            &self.gpu,
-            &mut self.overlay,
-            &self.overlay_keys,
-            &self.presenting,
-        );
+        self.draw_popouts();
         if let Some(t) = self.frame_started.take() {
             self.times.cpu_ms = t.elapsed().as_secs_f64() * 1e3;
         }
@@ -2839,6 +2845,43 @@ impl SceneRenderer {
         }
     }
 
+    /// Each popped-out window that is due drawn and presented, with the preview spaces they show.
+    fn draw_popouts(&mut self) {
+        let store = self.store.clone();
+        let world_fov = self.look.prefs.borrow().game_fov_rad();
+        let (generation, view_distance) = (self.generation, self.view_distance);
+        let (previews, engine, preview_pass, loader) = (
+            &mut self.previews,
+            &mut self.engine,
+            &mut self.preview_pass,
+            &mut self.loader,
+        );
+        self.popouts.draw(
+            &self.gpu,
+            &mut self.overlay,
+            &self.overlay_keys,
+            &self.presenting,
+            &mut |space, size| {
+                previews.draw(
+                    space,
+                    engine,
+                    preview_pass,
+                    loader,
+                    store.as_ref()?,
+                    generation,
+                    size,
+                    world_fov,
+                    view_distance,
+                )
+            },
+        );
+    }
+
+    /// The popped-out windows, by id, that no surface could be made for since the last call.
+    pub fn take_popout_failures(&mut self) -> Vec<u32> {
+        self.popouts.take_failures()
+    }
+
     /// What each popped-out window shows from this frame on, drawn as the frame ends
     /// ([`crate::popout`]); a window left out has its surface dropped now.
     pub fn set_popout_pictures(&mut self, pictures: Vec<PopoutPicture>) {
@@ -2882,10 +2925,10 @@ impl SceneRenderer {
             &self.gpu,
             &mut self.overlay,
             &self.overlay_keys,
-            items,
-            size,
+            (items, size),
             &mut pyreal_engine::overlay::Target::default(),
             (&view, format),
+            &mut |_, _| None,
         );
         pyreal_engine::read_texture(&self.gpu, &to, 4)
     }

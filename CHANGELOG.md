@@ -9,7 +9,7 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ### Added
 
-- On Windows, the Client Monitor and Clients windows have a Pop Out button, which moves the window out of the game into a window of its own that you can put anywhere, a second monitor included. Its Dock button or its close button puts it back. Typing in a popped-out window, and remembering where it stood the next time Pyreal starts, are not there yet.
+- On Windows, the interface's windows can be popped out of the game into windows of their own that you can put anywhere, a second monitor included: press the button with a box and an arrow on a window's title bar. Its Dock button or its close button puts it back. You can type in a popped-out window and drag items between it and the game, and Pyreal remembers for each character which windows were out and where. Every window starts docked. The chat, radar and vitals, plugin windows and the HUD Layout stay in the game's window, and some yes or no questions still appear there. It is not available on macOS or Linux yet.
 
 ## [0.5.0-preview.3] - 2026-12-04
 

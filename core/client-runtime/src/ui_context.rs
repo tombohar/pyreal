@@ -307,6 +307,19 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.window.popouts()
     }
 
+    /// The popped-out windows, by id, that could not be drawn on since the last call.
+    #[must_use]
+    pub fn take_popout_failures(&mut self) -> Vec<u32> {
+        self.app.present.take_popout_failures()
+    }
+
+    /// The top-left corner of the game window's client area on the desktop, in pixels, where the
+    /// system says.
+    #[must_use]
+    pub fn window_origin(&self) -> Option<(i32, i32)> {
+        self.app.window.client_origin()
+    }
+
     /// What the player did to the popped-out windows since the last call.
     #[must_use]
     pub fn take_popout_events(&self) -> Vec<(u32, pyreal_client_contract::window::PopoutEvent)> {

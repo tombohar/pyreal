@@ -491,9 +491,12 @@ pub struct Windows {
     pub asked_quests: Vec<pyreal_client_contract::journal::QuestTimerView>,
     pub asked_note: Option<String>,
     /// Whether the player can pop panels out into windows of their own here ([`popout`]), the
-    /// panels they have, and where each one's Pop Out or Dock button was last drawn, for tests.
+    /// panels they have, where their windows last stood and what is kept of both for the
+    /// character; and where each panel's Pop Out pip or Dock button was last drawn, for tests.
     pub popouts_offered: bool,
     pub popped: std::collections::BTreeSet<WindowId>,
+    pub popout_places: std::collections::BTreeMap<WindowId, (i32, i32)>,
+    popout_saved: popout::saved::Saved,
     pub popout_buttons: std::collections::BTreeMap<WindowId, Rect>,
     /// The windows a plugin hides ([`crate::retail_ui`]): open still, but neither drawn nor
     /// taking the pointer while it does.
@@ -919,10 +922,6 @@ impl Windows {
     /// need it this frame.
     fn geometry_of(&self, id: WindowId) -> ((f32, f32), (f32, f32)) {
         let (size, pos) = id.geometry();
-        if self.can_pop_out(id) {
-            // Room for its Pop Out button under its contents.
-            return ((size.0, size.1 + popout::FOOT), pos);
-        }
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
@@ -1391,6 +1390,7 @@ impl Windows {
                 },
                 _ => size,
             };
+            s.pop_out = self.can_pop_out(id);
             let win = kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k));
             if pinned.is_some() {
                 s.pos = left;
@@ -1430,62 +1430,71 @@ impl Windows {
                 s.open = true;
             }
             self.states.insert(id, s);
-            let (body, foot) = if self.can_pop_out(id) {
-                let (content, foot) = popout::split_foot(win.body, k);
-                (content, Some(foot))
-            } else {
-                (win.body, None)
-            };
-            self.drawing = Some(id);
-            match id {
-                WindowId::Character => self.character(p, ctx, state, body, out),
-                WindowId::Inventory => self.inventory(p, ctx, state, body, out),
-                WindowId::Actions => self.actions(p, ctx, state, body, out),
-                WindowId::Social => self.social(p, ctx, state, body, out),
-                WindowId::Allegiance => self.allegiance(p, ctx, state, body, out),
-                WindowId::Map => self.map(p, ctx, state, body, out),
-                WindowId::Options => self.options(p, ctx, state, body, out),
-                WindowId::Layout => {}
-                WindowId::Examine => self.examine(p, ctx, state, body, out),
-                WindowId::Loot => self.loot(p, ctx, state, body, out),
-                WindowId::Vendor => self.vendor(p, ctx, state, body, out),
-                WindowId::Trade => self.trade(p, ctx, state, body, out),
-                WindowId::Journal => self.journal(p, ctx, state, body, out),
-                WindowId::Book => self.book(p, ctx, state, body, out),
-                WindowId::Salvage => self.salvage(p, ctx, state, body, out),
-                WindowId::Maintenance => self.maintenance(p, ctx, state, body, out),
-                WindowId::House => self.house(p, ctx, state, body, out),
-                WindowId::GameCenter => self.chess(p, ctx, state, body, out),
-                WindowId::Barber => self.barber(p, ctx, state, body, out),
-                WindowId::SpellInfo => self.spell_info(p, ctx, state, body, out),
-                WindowId::Vitae => self.vitae(p, ctx, state, body),
-                WindowId::Burden => self.burden(p, ctx, state, body),
-                WindowId::Admin => self.admin_window(p, ctx, state, body, out),
-                WindowId::Travel => self.travel_window(p, ctx, state, body, out),
-                WindowId::BugReport => self.bug_report_window(p, ctx, body),
-                WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
-                WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
-                WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
-                WindowId::Automation => self.automation_window(p, ctx, state, body, out),
-                WindowId::ImportSettings => self.import_window(p, ctx, body),
-                WindowId::ExportSettings => self.export_window(p, ctx, body),
-                WindowId::ClientMonitor => self.client_monitor_window(p, ctx, state, body),
-                WindowId::AwayReport => self.away_report_window(p, ctx, body),
-                WindowId::Clients => self.clients_window(p, ctx, body),
-                WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
-                WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
-                WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
-            }
-            if let Some(foot) = foot.filter(|f| f.h > 0.0) {
-                let button = popout::foot_button(foot, k);
-                self.popout_buttons.insert(id, button);
-                if kit::button(p, ctx, button, "Pop Out", true) {
-                    self.pop_out(id);
+            if let Some(pip) = win.pop_out_at {
+                self.popout_buttons.insert(id, pip);
+                if ctx.input.hover(&pip) {
+                    self.tip = Some(("Pop Out".to_owned(), Vec::new()));
                 }
+            }
+            self.window_body(p, ctx, state, id, win.body, out);
+            if win.pop_out {
+                self.pop_out(id);
             }
         }
         ctx.input.occluders.clear();
         ctx.input.surface = surface::OVER_WINDOWS;
+    }
+
+    /// Window `id`'s contents in `body`, on the game's window or its own.
+    fn window_body(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        id: WindowId,
+        body: Rect,
+        out: &mut Outcome,
+    ) {
+        self.drawing = Some(id);
+        match id {
+            WindowId::Character => self.character(p, ctx, state, body, out),
+            WindowId::Inventory => self.inventory(p, ctx, state, body, out),
+            WindowId::Actions => self.actions(p, ctx, state, body, out),
+            WindowId::Social => self.social(p, ctx, state, body, out),
+            WindowId::Allegiance => self.allegiance(p, ctx, state, body, out),
+            WindowId::Map => self.map(p, ctx, state, body, out),
+            WindowId::Options => self.options(p, ctx, state, body, out),
+            WindowId::Layout => {}
+            WindowId::Examine => self.examine(p, ctx, state, body, out),
+            WindowId::Loot => self.loot(p, ctx, state, body, out),
+            WindowId::Vendor => self.vendor(p, ctx, state, body, out),
+            WindowId::Trade => self.trade(p, ctx, state, body, out),
+            WindowId::Journal => self.journal(p, ctx, state, body, out),
+            WindowId::Book => self.book(p, ctx, state, body, out),
+            WindowId::Salvage => self.salvage(p, ctx, state, body, out),
+            WindowId::Maintenance => self.maintenance(p, ctx, state, body, out),
+            WindowId::House => self.house(p, ctx, state, body, out),
+            WindowId::GameCenter => self.chess(p, ctx, state, body, out),
+            WindowId::Barber => self.barber(p, ctx, state, body, out),
+            WindowId::SpellInfo => self.spell_info(p, ctx, state, body, out),
+            WindowId::Vitae => self.vitae(p, ctx, state, body),
+            WindowId::Burden => self.burden(p, ctx, state, body),
+            WindowId::Admin => self.admin_window(p, ctx, state, body, out),
+            WindowId::Travel => self.travel_window(p, ctx, state, body, out),
+            WindowId::BugReport => self.bug_report_window(p, ctx, body),
+            WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
+            WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
+            WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
+            WindowId::Automation => self.automation_window(p, ctx, state, body, out),
+            WindowId::ImportSettings => self.import_window(p, ctx, body),
+            WindowId::ExportSettings => self.export_window(p, ctx, body),
+            WindowId::ClientMonitor => self.client_monitor_window(p, ctx, state, body),
+            WindowId::AwayReport => self.away_report_window(p, ctx, body),
+            WindowId::Clients => self.clients_window(p, ctx, body),
+            WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
+            WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
+            WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
+        }
     }
 
     /// What stands over every window: the item menu, the split box, a pack being moved and the

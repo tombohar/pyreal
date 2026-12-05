@@ -304,7 +304,7 @@ impl<H: Host> ClientShell<H> {
             input.set_character_session_input_maps(game);
             input.set_explore_input_maps(ui.exploring());
             input.set_mode_input_maps(if game { &[] } else { &[9] });
-            input.set_focused_input_maps(if ui.ui.text_focus {
+            input.set_focused_input_maps(if ui.ui.typing() {
                 &crate::input::FOCUSED_TEXT_MAP_REGISTRATIONS
             } else {
                 &[]
@@ -313,8 +313,8 @@ impl<H: Host> ClientShell<H> {
                 cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None,
             );
             input.finish_session_retirement(|released| cx.accept_actions(released));
-            if input.manager.text.text_mode != ui.ui.text_focus {
-                input.set_text_mode(ui.ui.text_focus);
+            if input.manager.text.text_mode != ui.ui.typing() {
+                input.set_text_mode(ui.ui.typing());
             }
             input.use_time(now);
             let events = input.take_events();

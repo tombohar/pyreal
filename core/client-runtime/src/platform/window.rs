@@ -283,6 +283,12 @@ pub trait WindowHost {
         false
     }
 
+    /// The top-left corner of this window's client area on the desktop, in pixels, where popped-out
+    /// windows are offered and the system says ([`PopoutWindow::origin`] is theirs).
+    fn client_origin(&self) -> Option<(i32, i32)> {
+        None
+    }
+
     /// Keep open exactly the popped-out windows `wanted` names: one no longer named is closed
     /// now, and a new one is made at the next drain. Whoever draws on a window's handles lets go
     /// of them before the window is left out.

@@ -302,6 +302,9 @@ impl Presentation for SimPresentation {
     ) {
         self.device.set_popout_pictures(pictures);
     }
+    fn take_popout_failures(&mut self) -> Vec<u32> {
+        self.device.take_popout_failures()
+    }
     fn draws_popouts(&self) -> bool {
         self.device.draws_popouts()
     }

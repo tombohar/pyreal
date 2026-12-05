@@ -4,14 +4,15 @@
 //!
 //! A window is drawn when its picture changes, and now and then besides, never faster than
 //! [`LEAST`] apart: it does not wait on its display, and a game running at hundreds of frames a
-//! second does not present it as often.
+//! second does not present it as often. One showing a preview space is drawn more often
+//! ([`MOVING`]): its list does not say when the figure in it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pyreal_client_contract::overlay::{
-    OverlayItem, OverlayMaterial, OverlayTexture, PopoutPicture,
+    OverlayItem, OverlayMaterial, OverlayTexture, PopoutPicture, PreviewSpace,
 };
 use pyreal_client_contract::window::PopoutWindow;
 use pyreal_engine::overlay::{Blend, Overlay, Sampling, Target, Vertex};
@@ -23,6 +24,13 @@ pub const LEAST: Duration = Duration::from_millis(15);
 /// A window whose picture has not changed is drawn again after this long, for a picture replaced
 /// under a key it already used and for a window the system let the old frame of go.
 pub const REFRESH: Duration = Duration::from_secs(1);
+
+/// A window showing a preview space is drawn again after this long.
+pub const MOVING: Duration = Duration::from_millis(100);
+
+/// Draws a preview space as big as asked, for a popped-out window that shows one.
+pub(crate) type Previewer<'a> =
+    dyn FnMut(PreviewSpace, (u32, u32)) -> Option<wgpu::TextureView> + 'a;
 
 /// What a window was last drawn with.
 #[derive(Debug)]
@@ -37,7 +45,15 @@ struct Drawn {
 fn due(drawn: Option<&Drawn>, items: &[OverlayItem], shown: bool, now: Instant) -> bool {
     drawn.is_none_or(|d| {
         let since = now.saturating_duration_since(d.at);
-        since >= LEAST && (since >= REFRESH || d.shown != shown || d.items != items)
+        let rest = if items
+            .iter()
+            .any(|i| matches!(i, OverlayItem::Preview { .. }))
+        {
+            MOVING
+        } else {
+            REFRESH
+        };
+        since >= LEAST && (since >= rest || d.shown != shown || d.items != items)
     })
 }
 
@@ -60,6 +76,8 @@ pub(crate) struct Popouts {
     panes: BTreeMap<u32, Pane>,
     /// Windows no surface could be made for, not tried again until they are left out.
     failed: BTreeSet<u32>,
+    /// Those not yet said ([`Popouts::take_failures`]).
+    unsaid: Vec<u32>,
 }
 
 impl Popouts {
@@ -86,9 +104,19 @@ impl Popouts {
             if self.failed.contains(&window.id) {
                 continue;
             }
-            match gpu.surface_for(window.handles.display, window.handles.window) {
-                Ok(surface) => {
+            let made = gpu
+                .surface_for(window.handles.display, window.handles.window)
+                .map_err(|e| e.to_string())
+                .and_then(|surface| {
                     let caps = surface.get_capabilities(&gpu.adapter);
+                    if caps.formats.is_empty() {
+                        Err("the graphics card cannot present to it".to_owned())
+                    } else {
+                        Ok((surface, caps))
+                    }
+                });
+            match made {
+                Ok((surface, caps)) => {
                     let format = crate::gpu::output_format(&caps, false);
                     tracing::info!(
                         "popped-out window {}: a {format:?} surface {}x{}",
@@ -112,9 +140,15 @@ impl Popouts {
                 Err(e) => {
                     tracing::warn!("popped-out window {} cannot be drawn on: {e}", window.id);
                     self.failed.insert(window.id);
+                    self.unsaid.push(window.id);
                 }
             }
         }
+    }
+
+    /// The windows no surface could be made for since the last call.
+    pub(crate) fn take_failures(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.unsaid)
     }
 
     /// Whether any window is there to be drawn on.
@@ -138,6 +172,7 @@ impl Popouts {
         overlay: &mut Overlay,
         keys: &BTreeMap<OverlayTexture, u64>,
         presenting: &Mutex<()>,
+        preview: &mut Previewer<'_>,
     ) {
         for pane in self.panes.values_mut() {
             let size = pane.window.size;
@@ -177,10 +212,10 @@ impl Popouts {
                 gpu,
                 overlay,
                 keys,
-                &pane.items,
-                size,
+                (&pane.items, size),
                 &mut pane.target,
                 (&view, pane.format),
+                preview,
             );
             gpu.queue.present(frame);
             pane.drawn = Some(Drawn {
@@ -192,29 +227,35 @@ impl Popouts {
     }
 }
 
-/// `items`, a picture `size` big drawn into `target`, laid over black on `to` (a view and its
-/// format, `size` big).
+/// `picture`, its batches and its size, drawn into `target` and laid over black on `to` (a view
+/// and its format, as big).
 pub(crate) fn draw_picture(
     gpu: &Gpu,
     overlay: &mut Overlay,
     keys: &BTreeMap<OverlayTexture, u64>,
-    items: &[OverlayItem],
-    size: (u32, u32),
+    (items, size): (&[OverlayItem], (u32, u32)),
     target: &mut Target,
     to: (&wgpu::TextureView, wgpu::TextureFormat),
+    preview: &mut Previewer<'_>,
 ) {
     overlay.begin();
     for item in items {
-        let OverlayItem::Triangles {
-            material,
-            texture,
-            sampler,
-            vertices,
-            ..
-        } = item
-        else {
-            // Preview spaces and blurred grounds are the game window's alone.
-            continue;
+        let (material, texture, sampler, vertices) = match item {
+            OverlayItem::Triangles {
+                material,
+                texture,
+                sampler,
+                vertices,
+                ..
+            } => (material, texture, sampler, vertices),
+            OverlayItem::Preview { space, rect } => {
+                if let Some(view) = preview(*space, (rect.width, rect.height)) {
+                    crate::gpu::lay_preview(overlay, *space, view, *rect, size);
+                }
+                continue;
+            }
+            // Blurred grounds are the game window's alone.
+            OverlayItem::Backdrop { .. } => continue,
         };
         let Some(&key) = keys.get(texture) else {
             continue;
@@ -255,15 +296,20 @@ mod tests {
     use pyreal_client_contract::overlay::PreviewSpace;
     use pyreal_primitives::Viewport;
 
+    fn rect(width: u32) -> Viewport {
+        Viewport {
+            x: 0,
+            y: 0,
+            width,
+            height: 1,
+        }
+    }
+
     fn items(width: u32) -> Vec<OverlayItem> {
-        vec![OverlayItem::Preview {
-            space: PreviewSpace::Tool,
-            rect: Viewport {
-                x: 0,
-                y: 0,
-                width,
-                height: 1,
-            },
+        vec![OverlayItem::Backdrop {
+            rect: rect(width),
+            strength: 1.0,
+            surface: 0,
         }]
     }
 
@@ -282,5 +328,17 @@ mod tests {
         assert!(due(Some(&drawn), &items(2), true, after(100)), "changed");
         assert!(due(Some(&drawn), &items(1), false, after(100)), "hidden");
         assert!(due(Some(&drawn), &items(1), true, after(1000)), "a while");
+        // A figure in a preview space moves without its list saying so.
+        let figure = vec![OverlayItem::Preview {
+            space: PreviewSpace::PaperDoll,
+            rect: rect(1),
+        }];
+        let drawn = Drawn {
+            items: figure.clone(),
+            shown: true,
+            at,
+        };
+        assert!(!due(Some(&drawn), &figure, true, after(50)), "not yet");
+        assert!(due(Some(&drawn), &figure, true, after(100)), "moving");
     }
 }

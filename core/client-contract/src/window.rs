@@ -27,6 +27,9 @@ pub struct PopoutRequest {
     pub title: String,
     /// The size it opens at, in the units the game's window counts its size in.
     pub size: (u32, u32),
+    /// Where it opens, as [`PopoutWindow::at`] said it stood; a host with no screen there, or
+    /// given none, chooses the place.
+    pub at: Option<(i32, i32)>,
 }
 
 /// A popped-out window as the window host has it.
@@ -44,6 +47,12 @@ pub struct PopoutWindow {
     /// Whether it is on screen yet. A window is made hidden and shown once it has had a frame to
     /// be drawn in, so its picture is drawn again when this turns true.
     pub shown: bool,
+    /// Where it stands, in the units the host keeps places in, to open it there again; `None`
+    /// while it is minimised or where the system does not say.
+    pub at: Option<(i32, i32)>,
+    /// The top-left corner of its client area on the desktop, in pixels, where the system says:
+    /// what a drag from one window to another is found by.
+    pub origin: Option<(i32, i32)>,
 }
 
 /// What the player did to a popped-out window.
@@ -59,6 +68,8 @@ pub enum PopoutEvent {
     Button { button: u8, pressed: bool },
     /// The wheel, in notches, up positive.
     Wheel { notches: f32 },
+    /// The window became the active one: what is typed from now on is typed in it.
+    Focused,
     /// The window lost the focus: a button held in it is not going to be let go of in it.
     Unfocused,
 }

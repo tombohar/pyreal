@@ -399,6 +399,9 @@ pub struct WindowState {
     pub minimize: bool,
     /// The window is rolled up to its title bar: its minimize pip shows it whole again.
     pub minimized: bool,
+    /// A window with a Pop Out pip on its frame, left of its close button (and of its minimize
+    /// pip): it can be put in a window of the desktop's.
+    pub pop_out: bool,
 }
 
 /// What a window's frame reports.
@@ -411,6 +414,10 @@ pub struct WindowOut {
     pub closed: bool,
     /// Its minimize pip was pressed: the window is to be rolled up, or, rolled up, shown whole.
     pub minimize: bool,
+    /// Its Pop Out pip was pressed.
+    pub pop_out: bool,
+    /// Where its Pop Out pip takes a press, if it has one.
+    pub pop_out_at: Option<Rect>,
 }
 
 /// The size of the window whose body is `body` (both in layout units): the frame's insets round
@@ -753,6 +760,20 @@ pub fn window(
         minimize_pip(p, minimize_at, size, color, state.minimized);
         minimize = over && ctx.input.clicked(&minimize_at);
     }
+    let pop_out_at = state.pop_out.then(|| {
+        if state.minimize {
+            minimize_rect(minimize_at, button, k)
+        } else {
+            minimize_at
+        }
+    });
+    let mut pop_out = false;
+    if let Some(at) = pop_out_at {
+        let over = ctx.over_quiet(&at);
+        let color = if over { pal.pip_lit } else { pal.pip };
+        pop_out_pip(p, at, heading.points * p.scale, color);
+        pop_out = over && ctx.input.clicked(&at);
+    }
     // The pad's cancel closes the window it has the focus in, as its close button does.
     if !state.no_close
         && ctx
@@ -768,7 +789,10 @@ pub fn window(
     // Over the window, but not a place for the pad's focus to rest: what it holds is.
     if ctx.input.hover(&rect) {
         ctx.hot = true;
-        if ctx.input.pressed[0] && header.contains(ctx.input.mouse.0, ctx.input.mouse.1) {
+        // A press on the Pop Out pip is the pip's: it takes no hold of the title bar.
+        let on_pip = pop_out_at.is_some_and(|at| at.contains(ctx.input.mouse.0, ctx.input.mouse.1));
+        if ctx.input.pressed[0] && header.contains(ctx.input.mouse.0, ctx.input.mouse.1) && !on_pip
+        {
             state.grab = Some((ctx.input.mouse.0 - x, ctx.input.mouse.1 - y));
         }
         if ctx.input.pressed[0] || ctx.input.pressed[1] {
@@ -795,6 +819,8 @@ pub fn window(
         rect,
         closed,
         minimize,
+        pop_out,
+        pop_out_at,
     }
 }
 
@@ -803,6 +829,35 @@ pub fn window(
 /// little apart from it.
 fn minimize_rect(close: Rect, button: Rect, k: f32) -> Rect {
     Rect::new(close.x - button.w - 2.0 * k, button.y, button.w, button.h)
+}
+
+/// Draw a window's Pop Out pip in the middle of `r`, bare on the title bar beside a title `size`
+/// pixels high: a frame open at its top-right corner with an arrow leaving through it, in whole
+/// pixels of `color`.
+fn pop_out_pip(p: &mut Painter<'_>, r: Rect, size: f32, color: Argb) {
+    let (long, _) = pip_size(size);
+    let side = long.max(7.0);
+    let line = (side / 8.0).round().max(1.0);
+    let x = crate::draw::whole(r.x + (r.w - side) / 2.0);
+    let y = crate::draw::whole(r.y + (r.h - side) / 2.0);
+    let low = (side * 0.25).round();
+    let mid = (side * 0.5).round();
+    // The frame: its left and bottom sides, and as much of its top and right as the arrow leaves.
+    p.fill(Rect::new(x, y + low, line, side - low), color);
+    p.fill(Rect::new(x, y + side - line, side - low, line), color);
+    p.fill(Rect::new(x, y + low, mid - low, line), color);
+    p.fill(
+        Rect::new(x + side - low - line, y + mid, line, side - mid),
+        color,
+    );
+    // The arrow: its head's two sides at the corner, and its shaft down to the middle.
+    p.fill(Rect::new(x + mid, y, side - mid, line), color);
+    p.fill(Rect::new(x + side - line, y, line, side - mid), color);
+    let mut at = line;
+    while at <= mid {
+        p.fill(Rect::new(x + side - line - at, y + at, line, line), color);
+        at += line;
+    }
 }
 
 /// Draw a window's minimize pip in the middle of `r`, bare on the title bar beside a title `size`

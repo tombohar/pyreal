@@ -339,6 +339,18 @@ impl Windows {
             ctx.time,
             out,
         );
+        self.draw_hover_details(p, ctx, state, out)
+    }
+
+    /// [`Self::draw_item_details`] without what runs once a frame: the details of the item this
+    /// window's pointer rests on.
+    pub(super) fn draw_hover_details(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) -> bool {
         let Some(h) = self.item_hover.clone().filter(|h| h.seen) else {
             self.item_hover = None;
             return false;

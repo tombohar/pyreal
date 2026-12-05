@@ -172,8 +172,6 @@ pub struct HorizonFrontEnd {
     pub frame_input: InputFrame,
     list: DrawList,
     overlay: Overlay,
-    /// The popped-out panels' own input and pictures.
-    popouts: popouts::Panes,
     /// The requests no step of the interface took, for the runtime's own owners.
     pub outbox: Outbox,
     last_time: Option<f64>,
@@ -317,7 +315,6 @@ impl HorizonFrontEnd {
             frame_input: InputFrame::default(),
             list: DrawList::default(),
             overlay: Overlay::default(),
-            popouts: popouts::Panes::default(),
             outbox: Outbox::owned(),
             last_time: None,
             preview_clock: None,
@@ -468,7 +465,7 @@ impl HorizonFrontEnd {
         self.overlay.release(cx.present_mut());
         // This frame's list names the old art's pictures: none of it is drawn from the new art.
         self.list.clear();
-        for pane in self.popouts.values_mut() {
+        for pane in self.ui.panes.by_id.values_mut() {
             pane.list.clear();
         }
         self.ui.art = art;
@@ -537,7 +534,7 @@ impl HorizonFrontEnd {
     #[must_use]
     pub fn wants_paste(&self, virtual_key: usize) -> bool {
         let f = &self.frame_input;
-        self.ui.text_focus && ((virtual_key == 0x56 && f.ctrl) || (virtual_key == 0x2D && f.shift))
+        self.ui.typing() && ((virtual_key == 0x56 && f.ctrl) || (virtual_key == 0x2D && f.shift))
     }
 
     /// The window lost the focus: Control, Shift and Alt are no longer held as far as it can tell.
@@ -548,12 +545,18 @@ impl HorizonFrontEnd {
 
     /// The clipboard's text, for this frame's paste key.
     pub fn offer_paste(&mut self, text: Option<String>) {
-        self.frame_input.paste = text;
+        match self.ui.panes.typing_pane() {
+            Some(pane) => pane.input.paste = text,
+            None => self.frame_input.paste = text,
+        }
     }
 
     /// Text copied or cut since the last call, for the host's clipboard.
     pub fn take_copied(&mut self) -> Option<String> {
-        self.frame_input.copied.take()
+        self.frame_input
+            .copied
+            .take()
+            .or_else(|| self.ui.panes.take_copied())
     }
 
     /// The destinations' labels and the floating chat windows' first titles, as the game's
@@ -716,6 +719,14 @@ impl HorizonFrontEnd {
         // While the HUD is being laid out the pointer, the wheel and the keys are the layout's:
         // nothing goes on to the game but a release, so nothing stays held.
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
+        // A key typed in a popped-out window is that window's while a text box of it has the
+        // keyboard, and Escape is always its own; the key bindings page takes any key.
+        let mut pane = match event {
+            HostEvent::KeyboardInput { key, .. } if !laying_out && !self.capturing_key() => {
+                self.ui.panes.takes_key(key.virtual_key)
+            }
+            _ => None,
+        };
         let f = &mut self.frame_input;
         let mut forward = true;
         match event {
@@ -769,9 +780,13 @@ impl HorizonFrontEnd {
                     self.player_input.pressed = true;
                 }
                 if *pressed && !switch {
-                    f.keys.push(key.virtual_key);
+                    let to = match pane.as_deref_mut() {
+                        Some(pane) => &mut pane.input,
+                        None => &mut *f,
+                    };
+                    to.keys.push(key.virtual_key);
                     if let Some(t) = text {
-                        f.chars
+                        to.chars
                             .extend(t.chars().filter(|c| crate::ui::input::is_typed(*c)));
                     }
                 }
@@ -783,7 +798,7 @@ impl HorizonFrontEnd {
                 }
                 // Keys go to the text box that has the keyboard, and never on to the world; a
                 // release is still forwarded so no action stays held.
-                if (self.ui.text_focus || laying_out) && *pressed && !switch {
+                if (self.ui.text_focus || laying_out || pane.is_some()) && *pressed && !switch {
                     forward = false;
                 }
                 // Control-C or Control-Insert copying the log's selection is the interface's: the
@@ -1204,7 +1219,6 @@ impl HorizonFrontEnd {
         let out = self
             .ui
             .frame(&mut self.list, screen_f, dt, &state, &mut self.frame_input);
-        self.popout_frames(cx, dt, &state);
         self.examine_open = self
             .ui
             .windows
@@ -1826,13 +1840,27 @@ impl HorizonFrontEnd {
         // The previews' bodies move by the time that passed, so they play at one pace at any
         // frame rate.
         let dt = preview_dt(&mut self.preview_clock, cx.now());
-        let spaces: Vec<_> = [self.creation_preview(cx, dt), self.doll_preview(cx, dt)]
+        // With the Character window popped out, the paper doll is that window's to show.
+        let lent = self
+            .ui
+            .panes
+            .doll()
+            .filter(|_| self.ui.windows.doll.is_none() && self.ui.pregame.doll.is_none());
+        if let Some((_, rect, at)) = lent {
+            self.ui.windows.doll = Some((rect, at));
+        }
+        let doll = self.doll_preview(cx, dt);
+        let (here, there) = match lent {
+            Some((id, ..)) => (None, doll.map(|d| (id, d))),
+            None => (doll, None),
+        };
+        let spaces: Vec<_> = [self.creation_preview(cx, dt), here]
             .into_iter()
             .flatten()
             .collect();
         self.overlay
             .compose(cx.present_mut(), &art, &self.list, portal, &spaces);
-        self.popout_pictures(cx);
+        self.popout_pictures(cx, there);
     }
 
     /// The ring under the selection, on the game screen: its picture uploaded once, and the

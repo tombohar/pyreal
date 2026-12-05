@@ -418,6 +418,11 @@ pub trait Presentation: std::fmt::Debug {
     ) {
         drop(pictures);
     }
+    /// The popped-out windows, by id, that no surface could be made for since the last call: what
+    /// they were to show goes back into the game's window.
+    fn take_popout_failures(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
     /// Whether a popped-out window is being drawn on, so a hidden game window does not rest the
     /// frames.
     fn draws_popouts(&self) -> bool {

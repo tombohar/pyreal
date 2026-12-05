@@ -311,11 +311,11 @@ fn draw_explore_mode_s_panel_and_map_for_a_person_to_look_at() {
     write(&dir.join("explore-map.png"), &h, &art);
 }
 
-/// The Clients window with its Pop Out button in the game's window, and popped out on its own
-/// window with Dock, into `<PYREAL_UI_SHOTS>/popout-*.png`.
+/// The Clients window with its Pop Out pip in the game's window, and panels popped out on their
+/// own windows with Dock, into `<PYREAL_UI_SHOTS>/popout-*.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
-fn draw_a_popped_out_panel_for_a_person_to_look_at() {
+fn draw_popped_out_panels_for_a_person_to_look_at() {
     let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
         return;
     };
@@ -327,15 +327,32 @@ fn draw_a_popped_out_panel_for_a_person_to_look_at() {
     let art = Arc::clone(&h.ui.art);
     settle(&mut h, &state);
     write(&dir.join("popout-docked.png"), &h, &art);
-    let id = WindowId::Clients;
-    h.ui.windows.pop_out(id);
-    let mut pane = pyreal_horizon::ui::panels::popout::Pane::default();
-    for _ in 0..30 {
-        panes::popout::pane_frame(&mut h, &mut pane, id, &state);
+    let game = h.screen;
+    for (id, name) in [
+        (WindowId::Clients, "clients"),
+        (WindowId::Inventory, "inventory"),
+        (WindowId::Character, "character"),
+        (WindowId::Map, "map"),
+        (WindowId::Options, "settings"),
+        (WindowId::Automation, "automation"),
+        (WindowId::Actions, "spellbook"),
+        (WindowId::Journal, "journal"),
+    ] {
+        h.screen = game;
+        panes::popout::popped(&mut h, &state, id);
+        for _ in 0..30 {
+            panes::popout::hosted_frame(&mut h, &state);
+        }
+        let pane = panes::popout::pane(&mut h, id);
+        let (w, ht) = pane.size;
+        let list = std::mem::take(&mut pane.list);
+        #[allow(clippy::cast_precision_loss)]
+        let size = (w as f32, ht as f32);
+        (h.screen, h.list) = (size, list);
+        write(&dir.join(format!("popout-{name}.png")), &h, &art);
+        h.ui.windows.close(id);
+        h.ui.windows.dock(id);
     }
-    h.screen = panes::popout::pane_size(&h, id);
-    h.list = pane.list;
-    write(&dir.join("popout-window.png"), &h, &art);
 }
 
 /// Frames enough for the window to fade in and a scroll to land.

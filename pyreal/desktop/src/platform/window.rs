@@ -1535,9 +1535,21 @@ impl winit::application::ApplicationHandler for Drain<'_> {
         window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
-        // A popped-out window's events are its panel's, never the game window's.
+        // A popped-out window's events are its panel's, never the game window's; but for what
+        // is typed in it, which goes the game window's way.
         if window_id != self.shared.window.id() {
-            self.shared.popouts.borrow_mut().event(window_id, &event);
+            if !self.shared.popouts.borrow_mut().event(window_id, &event) {
+                return;
+            }
+            route_window_event(
+                &self.shared.window,
+                self.shared.units,
+                self.held,
+                self.pins_size_limits,
+                self.presentation,
+                self.queue,
+                event,
+            );
             return;
         }
         match self.shared.held(&event) {
@@ -1776,6 +1788,10 @@ impl WindowHost for WinitWindow {
     /// On Windows; the other window systems have not been tried.
     fn offers_popouts(&self) -> bool {
         super::popout::OFFERED
+    }
+
+    fn client_origin(&self) -> Option<(i32, i32)> {
+        super::popout::client_origin(&self.shared.window).filter(|_| super::popout::OFFERED)
     }
 
     fn set_popouts(&self, wanted: &[PopoutRequest]) {

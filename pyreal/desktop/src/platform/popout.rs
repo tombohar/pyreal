@@ -8,7 +8,7 @@
 //!
 //! [`WindowHost::set_popouts`]: pyreal_client_runtime::platform::window::WindowHost::set_popouts
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use pyreal_client_contract::window::{PopoutEvent, PopoutRequest, PopoutWindow};
 use pyreal_input::host::HostEvent;
@@ -28,10 +28,46 @@ pub(super) const OFFERED: bool = cfg!(windows);
 /// in points; in pixels elsewhere ([`kept_from_physical`]).
 const PLACES_IN_POINTS: bool = cfg!(target_os = "macos");
 
-/// How far down and right of the game window's corner the first window opens, in the units places
-/// are kept in, and how much further each next panel's does.
+/// How far down and right of the game window's corner a window with no place opens, in the units
+/// places are kept in, and how much further each next one open does.
 const OFFSET: i32 = 80;
 const STEP: i32 = 40;
+
+/// The point of a window's title bar that must be on a screen for it to be put back where it
+/// was: this far right of and below its corner.
+const GRIP: (i32, i32) = (60, 12);
+
+/// A screen's corner and size.
+type Screen = ((i32, i32), (u32, u32));
+
+/// Whether a window put at `at` would have its title bar on one of `screens`, in the same units.
+fn on_a_screen(at: (i32, i32), screens: &[Screen]) -> bool {
+    let (x, y) = (i64::from(at.0 + GRIP.0), i64::from(at.1 + GRIP.1));
+    screens.iter().any(|((left, top), (w, h))| {
+        let (left, top) = (i64::from(*left), i64::from(*top));
+        x >= left && y >= top && x < left + i64::from(*w) && y < top + i64::from(*h)
+    })
+}
+
+/// The screens `window` can see, in the units places are kept in.
+fn screens(window: &Window) -> Vec<Screen> {
+    window
+        .available_monitors()
+        .map(|m| {
+            let (at, size) = (m.position(), m.size());
+            let corner = kept_from_physical((at.x, at.y), m.scale_factor(), PLACES_IN_POINTS);
+            let far = kept_from_physical(
+                (
+                    at.x.saturating_add_unsigned(size.width),
+                    at.y.saturating_add_unsigned(size.height),
+                ),
+                m.scale_factor(),
+                PLACES_IN_POINTS,
+            );
+            (corner, (far.0.abs_diff(corner.0), far.1.abs_diff(corner.1)))
+        })
+        .collect()
+}
 
 /// The window pixels one of the game window's units takes on a popped-out window: that window's
 /// monitor's scale over the game window's, times the game window's own pixels to its unit.
@@ -55,7 +91,8 @@ fn pixel_size(size: (u32, u32), per_unit: f64) -> (u32, u32) {
     (pixels(size.0), pixels(size.1))
 }
 
-/// What a popped-out window's host event says to its panel, if anything. Keys are not passed on.
+/// What a popped-out window's host event says to its panel, if anything. Keys are not among them:
+/// they go the game window's way ([`Popouts::event`]).
 fn popout_event(event: &HostEvent) -> Option<PopoutEvent> {
     Some(match *event {
         HostEvent::CloseRequested => PopoutEvent::CloseRequested,
@@ -71,6 +108,7 @@ fn popout_event(event: &HostEvent) -> Option<PopoutEvent> {
             pressed,
         },
         HostEvent::MouseWheel { notches } => PopoutEvent::Wheel { notches },
+        HostEvent::Focused(true) => PopoutEvent::Focused,
         HostEvent::Focused(false) => PopoutEvent::Unfocused,
         _ => return None,
     })
@@ -101,6 +139,12 @@ fn kept_place(window: &Window) -> Option<(i32, i32)> {
     ))
 }
 
+/// The top-left corner of `window`'s client area on the desktop, in pixels.
+pub(super) fn client_origin(window: &Window) -> Option<(i32, i32)> {
+    let at = window.inner_position().ok()?;
+    Some((at.x, at.y))
+}
+
 /// A window made.
 #[derive(Debug)]
 struct Open {
@@ -120,8 +164,6 @@ pub(super) struct Popouts {
     open: Vec<Open>,
     /// Asked for and refused by the window system: not tried again until no longer asked for.
     failed: BTreeSet<u32>,
-    /// Where each was last left, for this run ([`PLACES_IN_POINTS`]).
-    places: BTreeMap<u32, (i32, i32)>,
     events: Vec<(u32, PopoutEvent)>,
     /// Whether there has been a popped-out window this run.
     used: bool,
@@ -142,16 +184,7 @@ impl Popouts {
         let asked = |id: u32| wanted.iter().any(|w| w.id == id);
         self.failed.retain(|id| asked(*id));
         self.events.retain(|(id, _)| asked(*id));
-        let places = &mut self.places;
-        self.open.retain(|o| {
-            let keep = asked(o.id);
-            if !keep && o.window.is_minimized() != Some(true) {
-                if let Some(at) = kept_place(&o.window) {
-                    places.insert(o.id, at);
-                }
-            }
-            keep
-        });
+        self.open.retain(|o| asked(o.id));
         for o in &mut self.open {
             let Some(want) = wanted.iter().find(|w| w.id == o.id) else {
                 continue;
@@ -195,9 +228,11 @@ impl Popouts {
                 .with_resizable(false)
                 .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE)
                 .with_visible(false);
-            let place = self.places.get(&want.id).copied().or_else(|| {
+            // Where it was left, if a screen is still there; else by the game window's corner.
+            let screens = screens(main);
+            let place = want.at.filter(|at| on_a_screen(*at, &screens)).or_else(|| {
                 let at = kept_place(main)?;
-                let offset = OFFSET + STEP * i32::try_from(want.id).unwrap_or(0);
+                let offset = OFFSET + STEP * i32::try_from(self.open.len() % 8).unwrap_or(0);
                 Some((at.0 + offset, at.1 + offset))
             });
             if let Some(place) = place {
@@ -253,7 +288,8 @@ impl Popouts {
                     .map_err(|e| tracing::warn!("popped-out window {}: {e}", o.id))
                     .ok()?;
                 // A minimised window has nothing to draw; a Mac goes on saying its size.
-                let size = if o.window.is_minimized() == Some(true) {
+                let minimized = o.window.is_minimized() == Some(true);
+                let size = if minimized {
                     PhysicalSize::new(0, 0)
                 } else {
                     o.window.inner_size()
@@ -268,27 +304,30 @@ impl Popouts {
                         per_unit,
                     ),
                     shown: o.shown,
+                    at: kept_place(&o.window).filter(|_| !minimized),
+                    origin: client_origin(&o.window).filter(|_| !minimized),
                 })
             })
             .collect()
     }
 
     /// An event of a window that is not the game's: queued for its panel if it is one of these.
-    pub(super) fn event(&mut self, window: winit::window::WindowId, event: &WindowEvent) {
+    /// `true` for a key or the modifiers typed in one, which go on as the game window's do: the
+    /// interface says which window a key is for.
+    pub(super) fn event(&mut self, window: winit::window::WindowId, event: &WindowEvent) -> bool {
         let Some(id) = self
             .open
             .iter()
             .find(|o| o.window.id() == window)
             .map(|o| o.id)
         else {
-            return;
+            return false;
         };
-        // Keys are left alone: translating one for the game keeps state of the game window's.
         if matches!(
             event,
             WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_)
         ) {
-            return;
+            return true;
         }
         if let Some(event) = super::window::host_event(event)
             .as_ref()
@@ -296,6 +335,7 @@ impl Popouts {
         {
             queue_event(&mut self.events, id, event);
         }
+        false
     }
 
     /// What the player did to the windows since last asked.
@@ -364,7 +404,10 @@ mod tests {
             popout_event(&HostEvent::Focused(false)),
             Some(PopoutEvent::Unfocused)
         );
-        assert_eq!(popout_event(&HostEvent::Focused(true)), None);
+        assert_eq!(
+            popout_event(&HostEvent::Focused(true)),
+            Some(PopoutEvent::Focused)
+        );
         assert_eq!(popout_event(&HostEvent::Destroyed), None);
         assert_eq!(
             popout_event(&HostEvent::Resized {
@@ -373,6 +416,18 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn a_window_goes_back_where_it_was_only_while_a_screen_is_there() {
+        // Two screens: one at the origin, one to its left.
+        let screens = [((0, 0), (1920, 1080)), ((-2560, 0), (2560, 1440))];
+        assert!(on_a_screen((100, 100), &screens));
+        assert!(on_a_screen((-2500, 1300), &screens), "on the left one");
+        assert!(on_a_screen((-50, 0), &screens), "across the two");
+        assert!(!on_a_screen((3000, 100), &screens), "a screen taken away");
+        assert!(!on_a_screen((100, -200), &screens), "above them all");
+        assert!(!on_a_screen((100, 100), &[]), "no screens known");
     }
 
     #[test]

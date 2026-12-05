@@ -1,10 +1,44 @@
 # Panels in windows of their own
 
-A panel of the interface can be popped out of the game's window into a window of the desktop's,
-on this monitor or another, and docked back. This is a first prototype: two panels (Client
-Monitor and Clients) pop out, take the mouse, and dock. It has been built for Windows 11, and
-Pop Out is offered on Windows only until the other window systems have been tried
+A window of the interface can be popped out of the game's window into a window of the desktop's,
+on this monitor or another, and docked back. Every one is docked until the player pops it out. It
+has been built for Windows 11, and is offered on Windows only
 ([Elsewhere than Windows](#elsewhere-than-windows)).
+
+## Using it
+
+The button on a window's title bar, a box with an arrow, pops it out. The Dock button under its
+contents, or the popped-out window's close button, puts it back where it stood. Closing it by its
+key closes its window, and opening it again opens the window again.
+
+Every window of the client's can be popped out but the HUD Layout, which arranges the game's
+window. Plugins' windows, and what is part of the HUD (chat, radar, vitals and the like), stay in
+the game's window. A window added to the interface later is poppable: `kept_name` names every
+`WindowId`, so the compiler asks for its name.
+
+## Docked unless the player says otherwise
+
+Which windows are out, and where each stood, is kept for each character in
+`horizon-popouts-<server>-<character>.txt` beside the other interface files, one line a window:
+
+```text
+window	<name>	<out|docked>	<open|shut>	[<x>	<y>]
+```
+
+A window is docked on a first run, with settings from before there was this file, when the file or
+its line cannot be read, and when the system will not make a window or the graphics card cannot
+draw on one. A player who pops nothing out gets no file. Lines a build cannot read are written
+back as they were. The file is written at most once a second, and as the interface is let go of.
+
+A host that offers no popped-out windows (every system but Windows, and the headless tests' window
+unless it says otherwise) gets no title bar button, and the file is neither read nor written, so
+nothing in it is lost.
+
+At login, a window that was left out and open is opened again if it is one the player opens at any
+time (the list is `reopens`). One the game opens on something, a corpse or a shop, waits for the
+game and then opens in a window of its own. A window goes back to its place while some screen still
+holds its title bar, and otherwise opens by the game window. Popped-out windows exist only in the
+world; at the character screen they are closed.
 
 ## How it stands
 
@@ -12,13 +46,13 @@ Pop Out is offered on Windows only until the other window systems have been trie
 |---|---|
 | The window host's half: opening, closing and listing popped-out windows, and their input | `core/client-contract/src/window.rs`, `core/client-runtime/src/platform/window.rs` (`WindowHost`), `pyreal/desktop/src/platform/popout.rs` and `window.rs` |
 | A surface and a picture for each | `pyreal/client/crates/scene/src/popout.rs` |
-| Which panels pop out, their buttons, their input and what they draw | `pyreal/client/crates/horizon/src/ui/panels/popout.rs`, `horizon/src/runtime/popouts.rs` |
+| Which windows pop out, their input, what they draw and what passes between them | `pyreal/client/crates/horizon/src/ui/panels/popout.rs`, `horizon/src/runtime/popouts.rs` |
+| What is kept of them | `pyreal/client/crates/horizon/src/ui/panels/popout/saved.rs` |
+| The title bar button | `pyreal/client/crates/ui-kit/src/widgets.rs` |
 
 The interface says each frame which windows it wants and what each shows
 (`UiContext::set_popouts`). The presentation hears first, so a window left out has its surface
-dropped before the window itself is closed; the host then opens and closes windows to match. A
-host that offers no popped-out windows (the default, and the headless tests' window) gets no Pop
-Out button, so nothing in it moves.
+dropped before the window itself is closed; the host then opens and closes windows to match.
 
 ## A second surface on the same device
 
@@ -32,55 +66,54 @@ target kept for that window (`Overlay::swap_target`): the game window's interfac
 its compositor and the portal's presenting thread read, is not touched. Each surface call holds
 the same `presenting` lock the game window's does.
 
-A popped-out window is drawn when its picture changes and once a second besides, never more than
-once in 15 ms, and presented without waiting for its display (Mailbox where offered). It cannot
-hold the game's frame rate to a second monitor's refresh. While one is open, a hidden or minimized
-game window still draws frames, so the panel stays live.
+A popped-out window is drawn when its picture changes and once a second besides (ten times a second
+while it shows the paper doll), never more than once in 15 ms, and presented without waiting for
+its display (Mailbox where offered). It cannot hold the game's frame rate to a second monitor's
+refresh. While one is open, a hidden or minimized game window still draws frames, so the window
+stays live. The blurred ground behind a panel belongs to the game window's picture and is not drawn
+in a popped-out one.
 
-The blurred ground behind a panel and the 3D previews belong to the game window's picture and are
-not drawn in a popped-out one. That is why only panels made of flat widgets are poppable.
+## Input
 
-## Input, per window
+Each popped-out window has its own `InputFrame` and `DrawList`. A click, a drag or the wheel there
+reaches only its panel, and nothing in it moves the character. What a panel opens on itself, from
+tooltips and item details to right-click menus and the rename and split boxes, opens in its window.
+In the desktop host its pointer events are queued by popped-out window, apart from the game
+window's: a popped-out window's close button must never be read as the game's.
 
-The game window's input path is as it was. Events for any other window are taken apart from it in
-the desktop host and queued by popped-out window, not as host events: a popped-out window's close
-button must never be read as the game's. Each has its own `InputFrame` and `DrawList`, so a click
-or a wheel there reaches only its panel, and nothing in it moves the character.
+Keys go the other way: a popped-out window's key events take the game window's route, so the game's
+bindings work whichever window is active. The interface takes two things for the active popped-out
+window: every key while one of its text boxes has the keyboard, and Escape, which closes what is
+open on the panel and then the panel.
+
+An item can be dragged between windows: from a popped-out pack into the world or a slot of the
+game's, and back. `Panes::carry` hands the drag to the window it is let go over, by where each
+window stands on the desktop.
 
 The application counts as focused while any of its windows is. Leaving the game window still lets
 go of held keys; moving to a popped-out window does not slow the game as an inactive one is.
 
-Keys typed in a popped-out window are not passed on yet (see below).
-
 ## Size and DPI
 
-A window opens at its panel's size at the game window's layout scale. The host reports each
-window's size in pixels and `pixels_per_unit`: its monitor's scale over the game window's, so a
-panel on a 200% monitor beside a 100% game window is drawn twice as many pixels wide and stands the
-same size to the eye. Windows are not resizable.
+A window opens at its panel's size at the game window's layout scale, and follows when the panel's
+size changes. The host reports each window's size in pixels and `pixels_per_unit`: its monitor's
+scale over the game window's, so a panel on a 200% monitor beside a 100% game window is drawn twice
+as many pixels wide and stands the same size to the eye. The player cannot resize them.
 
-## Closing and docking
+## What it does not do
 
-The close button and the panel's own Dock button do the same: the panel goes back into the game's
-window, still open, where it stood. Closing the panel by its key closes its window, and opening it
-again opens the window again. Popped-out windows exist only in the world; at the character screen
-they are closed, and logging out forgets which panels were out. A window the system will not make
-docks its panel again.
-
-## Not done yet
-
-- A popped-out window shows the system's pointer, not the game's.
-- Asking for a panel that is already out (its button on another panel) does not bring its window
-  forward.
-- In Low-Power Mode a popped-out panel is drawn with the card, once a second. Taking the focus,
-  a click, the wheel or a close in it ends the mode, as in the game window.
-- Typing in a popped-out window. Its keys need their own route into that window's `InputFrame`,
-  with the game's own bindings kept out while a field there has the keyboard.
-- Remembering a window's place and which panels were out, across runs. A window reopens where it
-  was left within one run only.
-- Tooltips, lists, menus and boxes that stand outside their panel, drag and drop between windows,
-  and any panel with a 3D preview. Each needs its own answer before more panels can be poppable.
-- Gamepad and Steam Deck.
+- The yes or no boxes a panel raises (training a skill, forgetting a spell, deleting a journal
+  page, abandoning a contract, Keep, Junk and grouping) and the key layout and key capture boxes
+  appear in the game's window.
+- A mouse button cannot be bound from a popped-out Settings: that window's pointer does not reach
+  the input manager.
+- A gamepad does not reach popped-out windows.
+- They show the system's pointer, not the game's.
+- Asking for a window that is already out (its button on another panel) does not bring it forward.
+- Windows reopened at login may take the focus from the game.
+- A drag between windows cannot tell which window is on top where two overlap.
+- In Low-Power Mode a popped-out window is drawn with the card, once a second. Taking the focus, a
+  key, a click, the wheel or a close in it ends the mode, as in the game window.
 
 ## On Windows
 
@@ -90,22 +123,29 @@ same monitor once the game is clicked.
 
 ## Elsewhere than Windows
 
-Pop Out is not offered there, and the client behaves as it did. Phones and the browser have no
-windows to give.
+Nothing is offered there and the client behaves as it did. Phones and the browser have no windows
+to give.
 
-### Taking it to another system
+### Handing over to macOS
 
-`OFFERED` in `desktop/src/platform/popout.rs` is the one switch. The rest of that module, the
-surfaces in `scene` and the interface's half are written against winit and wgpu alone, and type-check
-for `aarch64-apple-darwin`; none of it has run anywhere but Windows. Before turning it on:
+`OFFERED` in `pyreal/desktop/src/platform/popout.rs` is the one switch. Everything else is written
+against winit and wgpu and type-checks for `aarch64-apple-darwin`; none of it has been linked or run
+on a Mac. Before turning it on, from reading the code:
 
-- **macOS:** read from the code, not tried. A window's place is already kept in points, as the game
-  window's is. Metal has no Mailbox, so these windows present without display sync. Look at what a
-  new window does when the game window is full screen, and keep it from opening as a tab
-  (`set_allows_automatic_window_tabbing`). Only the active window is told of pointer moves, so hover
-  in the others will lag a click behind. With every window covered, the client goes on pacing itself
-  as if one could be seen.
-- **Linux, X11:** expected to work as written.
-- **Linux, Wayland:** a client cannot place its windows or learn where they are. A surface is not
-  shown until something is presented to it, so opening hidden and showing after the first frame does
-  nothing there.
+- **Drags between windows** take `PopoutWindow::origin`, `WindowHost::client_origin` and window
+  sizes to be pixels of one desktop. A Mac's screens of different scales share a desktop only in
+  points, so these need converting there. Kept places are in points already.
+- **Keys** from a popped-out window are routed as the game window's (`route_window_event` in
+  `window.rs`). Check that nothing on that route assumes the game window has them.
+- **Presenting:** Metal has no Mailbox, so these windows present without display sync.
+- **Window behaviour:** look at what a new window does when the game window is full screen, and
+  keep it from opening as a tab (`set_allows_automatic_window_tabbing`).
+- **Hover:** only the active window is told of pointer moves, so hover in the others may lag.
+- **Pacing:** with every window covered, the client goes on pacing itself as if one could be seen.
+
+### Linux
+
+X11 is expected to work as written, once offered. Under Wayland a client cannot place its windows
+or learn where they are, so places would not be kept and nothing could be dragged between windows;
+and a surface is not shown until something is presented to it, so opening hidden and showing after
+the first frame does nothing there.

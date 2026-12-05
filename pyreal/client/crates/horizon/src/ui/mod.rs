@@ -209,6 +209,8 @@ pub struct HorizonUi {
     pub windows: panels::Windows,
     /// Whether the window host can show panels in windows of their own ([`panels::popout`]).
     pub popouts_offered: bool,
+    /// The popped-out windows' own shares of the interface.
+    pub panes: panels::popout::Panes,
     /// Low-Power Mode's card: the last tells and the rows the running feature adds.
     pub low_power: low_power::CardMemory,
     /// Seconds since the interface came up.
@@ -404,6 +406,7 @@ impl HorizonUi {
             hud,
             windows,
             popouts_offered: false,
+            panes: panels::popout::Panes::default(),
             low_power: low_power::CardMemory::default(),
             time: 0.0,
             wants_escape: false,
@@ -542,13 +545,18 @@ impl HorizonUi {
                 .follow_automation(dir, &state.address, &state.name, scale, down);
             self.windows
                 .follow_command_buttons(dir, &state.address, &state.name);
+            // Only where windows can be popped out: elsewhere the file is left as it is.
+            if self.popouts_offered {
+                self.windows
+                    .follow_popouts(dir, &state.address, &state.name, self.time);
+            }
             let server: Vec<_> = state
                 .shortcuts
                 .iter()
                 .filter_map(|s| s.object.map(|o| (s.index, o)))
                 .collect();
             self.windows.command_buttons.follow_shortcuts(&server);
-            let dragging = self.drag.is_some();
+            let dragging = self.drag.is_some() || self.panes.dragging();
             self.windows
                 .follow_sort(state, self.time, settled, dragging, &mut out);
         } else {
@@ -575,6 +583,8 @@ impl HorizonUi {
         } else {
             self.in_world_since = None;
         }
+        // What is dragged from one window of the client's to another goes with the pointer.
+        let ghost = self.panes.carry(input, &mut self.drag, screen);
         let mut ctx = kit::Ctx {
             kit: pyreal_ui_kit::widgets::Ctx {
                 time: self.time,
@@ -1020,6 +1030,29 @@ impl HorizonUi {
                 ctx.input.occluders.clear();
                 self.windows.plugins.ui.top(&mut p, &mut ctx.kit);
                 self.hud.pad_menu(&mut p, &mut ctx, &mut self.windows);
+                // The popped-out panels, each on its own window; what they ask joins what the
+                // game window's did.
+                if let Some(ghost) = &ghost {
+                    ghost.draw_on_game(&mut p);
+                }
+                panels::popout::draw(
+                    &mut self.panes,
+                    &mut self.windows,
+                    &p,
+                    &panels::popout::Frame {
+                        time: self.time,
+                        dt,
+                        art: &art,
+                        colours: &self.colours,
+                        airborne: self.airborne,
+                        pad_family: self.pad_family,
+                        held: modal,
+                        modifiers: (ctx.input.shift, ctx.input.ctrl, ctx.input.alt),
+                        ghost: ghost.as_ref(),
+                    },
+                    state,
+                    &mut out,
+                );
                 if let Some(text) = out.chat_prefill.take() {
                     self.hud.open_chat(text);
                 }
@@ -1111,6 +1144,10 @@ impl HorizonUi {
                         .push_input(pyreal_plugin_ui::Input::Command { plugin, verb });
                 }
             }
+        }
+        // Windows are popped out in the world only.
+        if self.screen != Screen::Game {
+            self.panes.by_id.clear();
         }
         if let Some(since) = self.hidden {
             hide::draw_notice(&mut p, state.key_bindings.as_ref(), since, self.time);

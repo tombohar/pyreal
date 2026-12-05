@@ -599,9 +599,10 @@ impl Overlay {
         sink: &mut S,
         art: &Art,
         list: &DrawList,
+        spaces: &[(PreviewSpace, Rect, usize)],
     ) -> Vec<OverlayItem> {
         let kept = std::mem::take(&mut self.items);
-        self.batch(sink, art, list, None, &[]);
+        self.batch(sink, art, list, None, spaces);
         std::mem::replace(&mut self.items, kept)
     }
 
@@ -1267,12 +1268,16 @@ mod tests {
         let mut sink = Sink::default();
         let mut overlay = Overlay::new(0x1100_0000_0000_0000);
         for _ in 0..2 {
-            assert!(!overlay.compose_aside(&mut sink, &art, &second).is_empty());
+            assert!(!overlay
+                .compose_aside(&mut sink, &art, &second, &[])
+                .is_empty());
         }
         for _ in 0..2 {
             overlay.compose(&mut sink, &art, &frame, None, &[]);
             let kept = overlay.items().to_vec();
-            assert!(!overlay.compose_aside(&mut sink, &art, &second).is_empty());
+            assert!(!overlay
+                .compose_aside(&mut sink, &art, &second, &[])
+                .is_empty());
             assert_eq!(overlay.items(), kept);
         }
         assert!(sink.uploads.iter().any(|d| (d.width, d.height) == (9, 9)));

@@ -745,7 +745,7 @@ pub(super) fn plugin_hotkey<H: Host>(
         .horizon
         .ui
         .as_ref()
-        .is_some_and(|ui| ui.ui.text_focus || ui.host_question().is_some())
+        .is_some_and(|ui| ui.ui.typing() || ui.host_question().is_some())
     {
         return false;
     }

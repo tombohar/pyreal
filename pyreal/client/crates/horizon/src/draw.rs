@@ -84,17 +84,19 @@ impl Overlay {
         self.0.compose(&mut Sink(present), art, list, under, spaces);
     }
 
-    /// This frame's picture for a popped-out window `size` big, drawn in `list`, composed after
-    /// [`Self::compose`]: its batches, with every picture they name uploaded.
+    /// This frame's picture for a popped-out window `size` big, drawn in `list` with the preview
+    /// `spaces` in it, composed after [`Self::compose`]: its batches, with every picture they
+    /// name uploaded.
     pub fn compose_popout<P: Presentation + ?Sized>(
         &mut self,
         present: &mut P,
         art: &Art,
         list: &DrawList,
         size: (u32, u32),
+        spaces: &[(PreviewSpace, Rect, usize)],
     ) -> Vec<OverlayItem> {
         self.0
-            .compose_aside(&mut SizedSink(present, size), art, list)
+            .compose_aside(&mut SizedSink(present, size), art, list, spaces)
     }
 
     /// Let go of every picture uploaded, as a new set of art (the files read again) replaces

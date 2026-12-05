@@ -547,6 +547,17 @@ impl Windows {
         if !self.is_open(WindowId::Inventory) {
             self.sort_menu = None;
         }
+        self.item_boxes(p, ctx, state, out);
+    }
+
+    /// The item menu, the Sort Into list, the Rename box and the split box, each while open.
+    pub(super) fn item_boxes(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
         self.item_menu_box(p, ctx, state, out);
         self.sort_menu_box(p, ctx, state, out);
         self.rename_box(p, ctx, state);
