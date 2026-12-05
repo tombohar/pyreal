@@ -7,9 +7,11 @@ has been built for Windows 11, and is offered on Windows only
 
 ## Using it
 
-The button on a window's title bar, a box with an arrow, pops it out. The Dock button under its
-contents, or the popped-out window's close button, puts it back where it stood. Closing it by its
-key closes its window, and opening it again opens the window again.
+The button on a window's title bar, a box with an arrow, pops it out. A popped-out window keeps the
+interface's frame and title bar, has none of the system's, and is moved by dragging the title bar.
+The Dock button under its contents puts it back where it stood. Closing it, by the title bar's
+button, its key or Alt+F4, does not dock it: opened again, it opens in a window of its own where it
+was.
 
 A popped-out window belongs to the game window. It has no button of its own on the taskbar or place
 in Alt+Tab, stands in front of the game window, and is minimized and brought back with it.
@@ -29,8 +31,8 @@ window	<name>	<out|docked>	<open|shut>	[<x>	<y>]
 ```
 
 A window is docked on a first run, with settings from before there was this file, when the file or
-its line cannot be read, and when the system will not make a window or the graphics card cannot
-draw on one. A player who pops nothing out gets no file. Lines a build cannot read are written
+its line cannot be read, and when the system will not make a window (`PopoutEvent::Refused`) or the
+graphics card cannot draw on one. A player who pops nothing out gets no file. Lines a build cannot read are written
 back as they were. The file is written at most once a second, and as the interface is let go of.
 
 A host that offers no popped-out windows (every system but Windows, and the headless tests' window
@@ -98,8 +100,9 @@ go of held keys; moving to a popped-out window does not slow the game as an inac
 
 ## Size and DPI
 
-A window opens at its panel's size at the game window's layout scale, and follows when the panel's
-size changes. The host reports each window's size in pixels and `pixels_per_unit`: its monitor's
+A window opens at the size of the docked window, title bar included, with room under its contents
+for the Dock button, at the game window's layout scale, and follows when that size changes. The host
+reports each window's size in pixels and `pixels_per_unit`: its monitor's
 scale over the game window's, so a panel on a 200% monitor beside a 100% game window is drawn twice
 as many pixels wide and stands the same size to the eye. The player cannot resize them.
 
@@ -124,8 +127,11 @@ The game window owns each popped-out one (`owned_by` in `desktop/src/platform/po
 is what keeps them off the taskbar, in front of the game window, a full-screen one included, and
 minimized with it. Having no taskbar button to come back from, they have no minimize button.
 
-Dragging any window's title bar runs the system's own loop, and frames stop until it lets go, as
-they do for the game window.
+A popped-out window is made without the system's title bar and border, and with square corners to
+fit the interface's frame. Once the title bar the interface draws is pulled more than a few units,
+the interface says so (`PopoutRequest::moving`) and the host has the system move the window
+(`drag_window`). That runs the system's own loop, and frames stop until it lets go, as they do
+while the game window is dragged.
 
 ## Elsewhere than Windows
 
@@ -141,6 +147,8 @@ on a Mac. Before turning it on, from reading the code:
 - **Drags between windows** take `PopoutWindow::origin`, `WindowHost::client_origin` and window
   sizes to be pixels of one desktop. A Mac's screens of different scales share a desktop only in
   points, so these need converting there. Kept places are in points already.
+- **The title bar** is the interface's own, on a window without decorations. Check that such a
+  window takes the keyboard, how it looks, and that `drag_window` moves it.
 - **Keys** from a popped-out window are routed as the game window's (`route_window_event` in
   `window.rs`). Check that nothing on that route assumes the game window has them.
 - **Presenting:** Metal has no Mailbox, so these windows present without display sync.

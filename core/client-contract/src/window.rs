@@ -30,6 +30,9 @@ pub struct PopoutRequest {
     /// Where it opens, as [`PopoutWindow::at`] said it stood; a host with no screen there, or
     /// given none, chooses the place.
     pub at: Option<(i32, i32)>,
+    /// The player took hold of the title bar the interface draws in it, in this frame: the
+    /// window system is to move the window with the pointer until the button comes up.
+    pub moving: bool,
 }
 
 /// A popped-out window as the window host has it.
@@ -58,8 +61,10 @@ pub struct PopoutWindow {
 /// What the player did to a popped-out window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PopoutEvent {
-    /// Its close button, or Alt+F4: also what a window that could not be made answers.
+    /// The window system's own way of closing it, such as Alt+F4.
     CloseRequested,
+    /// The window system would not make the window.
+    Refused,
     /// The pointer moved to this point, in the window's pixels.
     PointerMoved { x: f64, y: f64 },
     /// The pointer left the window.

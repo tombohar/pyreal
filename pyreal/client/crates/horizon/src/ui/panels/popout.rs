@@ -4,10 +4,11 @@
 //! ([`crate::runtime`]) carries between the two.
 //!
 //! Every panel is docked until the player pops it out with the pip on its title bar. A popped-out
-//! panel stays open: it is drawn on its own window instead of the game's, takes the pointer there
-//! and none here, and goes back where it stood when its window closes or its Dock button is
-//! pressed. What it asks of the game goes the way a docked panel's does. Which panels were out,
-//! and where, is kept for each character ([`saved`]).
+//! panel stays open: it is drawn on its own window instead of the game's, in the frame it has
+//! there, takes the pointer there and none here, and goes back where it stood in the game's window
+//! when its Dock button is pressed. Its close button closes it, and opened again it is in its own
+//! window, where that stood. What it asks of the game goes the way a docked panel's does. Which
+//! panels were out, and where, is kept for each character ([`saved`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,6 +32,10 @@ pub const FOOT: f32 = 40.0;
 
 /// Where a pointer that is not over a popped-out window stands.
 const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
+
+/// How far a pointer holding a popped-out window's title bar goes, in layout units, before the
+/// window is moved with it: a press that stays put is a click, on the close button among others.
+const HOLD: f32 = 4.0;
 
 /// The name panel `id` is kept by, if it is one that can be popped out. Every window of the
 /// client's own is but the HUD Layout, which arranges the game's window; a plugin's windows are
@@ -249,14 +254,12 @@ impl Windows {
     }
 
     /// The size of popped-out panel `id`'s window, in the pixels `p` draws the game's window in:
-    /// its panel's body there, the skin's panel round it and the room for Dock.
+    /// its window as it stands there, title bar and all, and the room for Dock.
     fn popped_size(&self, p: &Painter<'_>, id: WindowId) -> (u32, u32) {
         let ((w, h), _) = self.geometry_of(id);
         let k = p.scale;
-        let inset = pyreal_ui_kit::widgets::window_body_inset(p);
-        let (l, t, r, b) = kit::panel_inset(p);
-        let wide = (w - inset[0] - inset[2]) * k + l + r;
-        let tall = (h - inset[1] - inset[3] + FOOT) * k + t + b;
+        let wide = w * k;
+        let tall = (h + FOOT) * k;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // LINT-OK: a panel's size in pixels, positive and small.
         let size = (wide.round().max(1.0) as u32, tall.round().max(1.0) as u32);
@@ -275,9 +278,12 @@ impl Windows {
         std::mem::swap(&mut self.tip, &mut over.tip);
     }
 
-    /// Popped-out panel `id` on its own window, which is the painter's whole screen: the skin's
-    /// panel behind, its contents, Dock under them, and over them what a panel opens on itself.
-    /// `typing` when one of its text boxes had the keyboard as it was last drawn.
+    /// Popped-out panel `id` on its own window, which is the painter's whole screen: the frame it
+    /// has in the game's window, its contents, Dock under them, and over them what a panel opens
+    /// on itself. Its close button closes the panel, which stays popped out. `typing` when one of
+    /// its text boxes had the keyboard as it was last drawn; `held` where the pointer took hold of
+    /// the title bar. Whether the window is now to be moved with the pointer.
+    #[allow(clippy::too_many_arguments)]
     fn popped_window(
         &mut self,
         p: &mut Painter<'_>,
@@ -285,8 +291,9 @@ impl Windows {
         state: &GameState,
         id: WindowId,
         typing: bool,
+        held: &mut Option<(f32, f32)>,
         out: &mut Outcome,
-    ) {
+    ) -> bool {
         let k = p.scale;
         let all = Rect::new(0.0, 0.0, p.screen.0, p.screen.1);
         self.tip = None;
@@ -319,10 +326,27 @@ impl Windows {
         ctx.input.surface = surface::window(id, 0);
         ctx.input.occluders.clear();
         ctx.input.occluders.extend(self.pad_box);
-        kit::panel(p, all, 1.0);
-        let (l, t, r, b) = kit::panel_inset(p);
-        let body = Rect::new(l, t, (all.w - l - r).max(0.0), (all.h - t - b).max(0.0));
-        let (content, foot) = split_foot(body, k);
+        // The frame it has in the game's window, filling a desktop window that has none of the
+        // system's.
+        let ((w, _), _) = self.geometry_of(id);
+        let title = Self::window_title(p, state, id, w * k).to_string();
+        let mut frame = kit::WindowState {
+            open: true,
+            pos: Some((0.0, 0.0)),
+            // Open long since: the desktop's window is not faded in.
+            opened_at: ctx.time - 1.0,
+            ..kit::WindowState::default()
+        };
+        let win = kit::window(
+            p,
+            ctx,
+            &mut frame,
+            &title,
+            (all.w / k, all.h / k),
+            (0.0, 0.0),
+        );
+        ctx.input.nav.rename(id.title());
+        let (content, foot) = split_foot(win.body, k);
         self.window_body(p, ctx, state, id, content, out);
         let button = foot_button(foot, k);
         self.popout_buttons.insert(id, button);
@@ -337,10 +361,47 @@ impl Windows {
                 kit::tooltip(p, ctx, title, lines);
             }
         }
+        if win.closed {
+            self.close(id);
+        }
+        if frame.grab.is_some() {
+            *held = Some(ctx.input.mouse);
+        }
+        if !ctx.input.down[0] {
+            *held = None;
+        }
+        let moved = held.is_some_and(|from| {
+            let (x, y) = (ctx.input.mouse.0 - from.0, ctx.input.mouse.1 - from.1);
+            x * x + y * y > (HOLD * k) * (HOLD * k)
+        });
+        if moved {
+            *held = None;
+        }
+        moved
     }
 }
 
 impl HorizonUi {
+    /// What the player, or the window system, did to the popped-out window the host knows as `n`,
+    /// at `time_ms`. One closed closes its panel, which stays popped out; one the system would
+    /// not make puts its panel back in the game's window.
+    pub fn popout_heard(&mut self, n: u32, event: PopoutEvent, time_ms: u32) {
+        let Some(id) = panel_of(n) else {
+            return;
+        };
+        if event == PopoutEvent::Refused {
+            self.windows.dock(id);
+            return;
+        }
+        let close = match self.panes.by_id.get_mut(&id) {
+            Some(pane) => pane.event(event, time_ms),
+            None => event == PopoutEvent::CloseRequested,
+        };
+        if close {
+            self.windows.close(id);
+        }
+    }
+
     /// The panels to be shown in windows of their own now: in the world only.
     #[must_use]
     pub fn popped_out(&self) -> Vec<WindowId> {
@@ -388,6 +449,10 @@ pub struct Pane {
     blur: bool,
     /// What is in hand in this window.
     pub drag: Option<Drag>,
+    /// The player took hold of its title bar and pulled, in the frame last drawn.
+    pub moving: bool,
+    /// Where the pointer took hold of its title bar, while it has not yet pulled.
+    held: Option<(f32, f32)>,
     /// Where it shows the paper doll, and how many quads of its list are under it.
     pub doll: Option<(Rect, usize)>,
     /// Where a drag could land in it as last drawn.
@@ -410,6 +475,8 @@ impl Default for Pane {
             typing: false,
             blur: false,
             drag: None,
+            moving: false,
+            held: None,
             doll: None,
             drops: Vec::new(),
             over: Over::default(),
@@ -419,11 +486,13 @@ impl Default for Pane {
 
 impl Pane {
     /// What the player did to the window, at `time_ms`, into the next frame's input. `true` when
-    /// the window was asked to close.
+    /// the window system asked for it to close.
     pub fn event(&mut self, event: PopoutEvent, time_ms: u32) -> bool {
         let f = &mut self.input;
         match event {
             PopoutEvent::CloseRequested => return true,
+            // The front end's to hear: the panel goes back into the game's window.
+            PopoutEvent::Refused => {}
             PopoutEvent::PointerMoved { x, y } => {
                 #[allow(clippy::cast_possible_truncation)]
                 // LINT-OK: a point in a window, a few thousand pixels at most.
@@ -701,6 +770,7 @@ pub fn draw(
         );
         pane.list.clear();
         pane.doll = None;
+        pane.moving = false;
         let Some(host) = pane.host.filter(|h| h.size.0 > 0 && h.size.1 > 0) else {
             continue;
         };
@@ -749,7 +819,15 @@ pub fn draw(
         };
         let mut doll = windows.doll.take();
         windows.swap_over(&mut pane.over);
-        windows.popped_window(&mut paint, &mut ctx, state, id, pane.typing, out);
+        pane.moving = windows.popped_window(
+            &mut paint,
+            &mut ctx,
+            state,
+            id,
+            pane.typing,
+            &mut pane.held,
+            out,
+        );
         if let Some(ghost) = frame.ghost.filter(|g| g.over == At::Pane(id)) {
             ghost.draw(&mut paint);
         }
