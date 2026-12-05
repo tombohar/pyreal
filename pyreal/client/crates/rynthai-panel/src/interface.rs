@@ -352,6 +352,8 @@ pub struct Prefs {
     pub moved: Vec<Drawer>,
     /// The settings pinned to My settings, in order.
     pub pinned: Vec<Setting>,
+    /// Where the host last left the dashboard, in screen pixels.
+    pub at: Option<(i32, i32)>,
 }
 
 impl Default for Prefs {
@@ -368,6 +370,7 @@ impl Default for Prefs {
             right: None,
             moved: Vec::new(),
             pinned: Vec::new(),
+            at: None,
         }
     }
 }
@@ -429,6 +432,11 @@ impl Prefs {
                 "pinned",
                 list(self.pinned.iter().map(|s| s.key()).collect()),
             ),
+            (
+                "at",
+                self.at
+                    .map_or_else(String::new, |(x, y)| format!("{x},{y}")),
+            ),
         ];
         lines.iter().map(|(k, v)| format!("{k} = {v}\n")).collect()
     }
@@ -466,6 +474,11 @@ impl Prefs {
                 "right" => p.right = drawer(v),
                 "moved" => p.moved = v.split(',').filter_map(drawer).collect(),
                 "pinned" => p.pinned = v.split(',').filter_map(setting).collect(),
+                "at" => {
+                    p.at = v
+                        .split_once(',')
+                        .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+                }
                 _ => {}
             }
         }
@@ -515,6 +528,9 @@ pub struct State {
     pub body: Option<(f32, f32)>,
     /// The left edge of the panel itself (its drawers aside), from the body's, last frame.
     pub dash_left: f32,
+    /// Where each side's tabs were cut to this frame (screen pixels): nothing of them is drawn
+    /// past it, over the panel.
+    pub tab_areas: [Option<pyreal_ui_kit::draw::Rect>; 2],
     /// Where the run's light sits this frame (screen pixels).
     pub led_at: (f32, f32),
     /// Where the open popup stood last frame, its list's scroll, and the popup a press outside
@@ -540,6 +556,11 @@ pub struct Output {
     /// The window is to move this many screen pixels right (a drawer opening on the left keeps
     /// the panel where it was).
     pub shift: f32,
+    /// The player took hold of the dashboard by its header this frame: the host moves it with
+    /// the pointer until the button comes up.
+    pub drag: bool,
+    /// The player closed the dashboard.
+    pub close: bool,
 }
 
 #[cfg(test)]
@@ -560,6 +581,7 @@ mod tests {
             right: None,
             moved: vec![Drawer::Remote, Drawer::Pinned],
             pinned: vec![Setting::Blast, Setting::NavReach],
+            at: Some((412, -3)),
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);
     }

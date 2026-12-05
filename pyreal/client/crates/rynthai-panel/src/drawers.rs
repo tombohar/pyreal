@@ -277,7 +277,11 @@ fn tabs(
         );
         y += th + gap;
     }
-    let area = Rect::new(x - r - 1.0, top, tw + 2.0 * r + 2.0, y - top + 1.0);
+    // Cut to the strip of tabs: each tab's frame reaches past its inner edge by its rounding,
+    // so that edge is open where it meets the panel and nothing is drawn over the panel (as
+    // RynthAi's tabs window cuts it).
+    let area = Rect::new(x, top, tw, (y - gap - top).max(1.0));
+    state.tab_areas[index(side)] = Some(area);
     show(ui, state, slot::TABS[index(side)], &c.ops, area);
     y - gap - dash.y
 }
@@ -1008,6 +1012,8 @@ fn patrol(
 
 // ── Mini Remote ───────────────────────────────────────────────────────
 
+/// The Mini Remote's label column, wide enough for TARGET in its spaced capitals.
+const REMOTE_LABEL_W: f32 = 60.0;
 const REMOTE_STATS: [&str; 6] = ["Time", "XP/h", "Lum/h", "Lum 5m", "Pass-up", "Kills/h"];
 
 fn remote_height(ui: &Ui<'_, '_, '_>, _view: &View) -> f32 {
@@ -1081,8 +1087,13 @@ fn remote(
     );
     let df = ui.style(Face::Dash9, t.dim, 0.0);
     let dw = ui.measure(&df, &dist);
-    let clip = Rect::new(x0 + ui.px(48.0), y, (w - ui.px(52.0) - dw).max(1.0), rh);
-    ui.text_clipped(nf, x0 + ui.px(48.0), y, rh, &name, clip);
+    let clip = Rect::new(
+        x0 + ui.px(REMOTE_LABEL_W),
+        y,
+        (w - ui.px(REMOTE_LABEL_W + 4.0) - dw).max(1.0),
+        rh,
+    );
+    ui.text_clipped(nf, x0 + ui.px(REMOTE_LABEL_W), y, rh, &name, clip);
     ui.text(df, x0 + w - dw, y, rh, &dist);
     y += rh;
     ui.text(lf, x0, y, rh, "PET");
@@ -1096,7 +1107,7 @@ fn remote(
         },
         0.0,
     );
-    ui.text(pf, x0 + ui.px(48.0), y, rh, pet);
+    ui.text(pf, x0 + ui.px(REMOTE_LABEL_W), y, rh, pet);
     y += rh + ui.px(6.0);
 
     // Reset the numbers, and the report.
@@ -1128,7 +1139,7 @@ fn remote(
         .and_then(|i| row.items.get(i))
         .map_or("(none)", String::as_str);
     ui.text(lf, x0, y, bh, "LOOT");
-    let field = Rect::new(x0 + ui.px(48.0), y, w - ui.px(48.0), bh);
+    let field = Rect::new(x0 + ui.px(REMOTE_LABEL_W), y, w - ui.px(REMOTE_LABEL_W), bh);
     let hit = ui.hit("remote loot", field, row.not.is_none());
     if hit.over {
         ui.tip("Loot profile", &[current, "Click: pick another."]);

@@ -40,6 +40,12 @@ pub struct RynthAiWindow {
     path: Option<std::path::PathBuf>,
 }
 
+/// Whether the dashboard stands in the interface's own window frame, with its title bar. It
+/// doesn't: it is RynthAi's compact panel on its own ground, moved by its header, closed by its
+/// X, as RynthAi draws it. Set this to `true` for the standard frame round it; nothing else needs
+/// to change.
+pub const FRAMED: bool = false;
+
 /// The panel's file in the settings folder.
 pub const FILE: &str = "rynthai-panel.txt";
 
@@ -140,6 +146,57 @@ const ACTIVITIES: [(BotFeature, &str); 8] = [
     (BotFeature::VendorTrip, "auto-sell"),
 ];
 
+/// The dashboard's own window, bare: no frame and no title bar, only its place on the screen. It
+/// moves while its grab holds (taken by the panel's header), stays on the screen, fades in as
+/// the interface's windows do, and is a surface and a layer of the pad's focus as they are.
+pub(super) fn bare_window(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    s: &mut pyreal_ui_kit::widgets::WindowState,
+    size: (f32, f32),
+    default_pos: (f32, f32),
+    saved: Option<(i32, i32)>,
+) -> pyreal_ui_kit::widgets::WindowOut {
+    p.surface();
+    let k = p.scale;
+    let (w, h) = (size.0 * k, size.1 * k);
+    #[allow(clippy::cast_precision_loss)]
+    // LINT-OK: a place on the screen.
+    let saved = saved.map(|(x, y)| (x as f32, y as f32));
+    let (mut x, mut y) = s.pos.or(saved).unwrap_or(default_pos);
+    if let Some((gx, gy)) = s.grab {
+        if ctx.input.down[0] {
+            x = ctx.input.mouse.0 - gx;
+            y = ctx.input.mouse.1 - gy;
+            ctx.input.captured = true;
+        } else {
+            s.grab = None;
+        }
+    }
+    // Whatever the scale, it stays on the screen.
+    x = if w < p.screen.0 {
+        x.clamp(0.0, p.screen.0 - w)
+    } else {
+        0.0
+    };
+    y = if h < p.screen.1 {
+        y.clamp(0.0, p.screen.1 - h)
+    } else {
+        0.0
+    };
+    s.pos = Some((x, y));
+    let rect = Rect::new(x, y, w, h);
+    ctx.input
+        .nav
+        .layer(rect, "RynthAi", pyreal_ui_kit::nav::PanelKind::Window);
+    pyreal_ui_kit::widgets::WindowOut {
+        body: rect,
+        rect,
+        closed: false,
+        minimize: false,
+    }
+}
+
 impl Windows {
     /// What the panel is shown this frame.
     fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
@@ -157,13 +214,13 @@ impl Windows {
                 not: if g.is_refused() {
                     g.sentence()
                         .or_else(|| Some("This world doesn't allow it.".to_owned()))
-                } else if let Some(h) = held {
-                    Some(format!(
-                        "{} runs it: it is held until that lets go.",
-                        h.unwrap_or_else(|| "A plugin".to_owned())
-                    ))
                 } else {
-                    None
+                    held.map(|h| {
+                        format!(
+                            "{} runs it: it is held until that lets go.",
+                            h.unwrap_or_else(|| "A plugin".to_owned())
+                        )
+                    })
                 },
             }
         };
@@ -363,11 +420,16 @@ impl Windows {
         let o = panel::frame(p, ctx, body, &view, &mut self.rynthai.state);
         self.rynthai.view = view;
         if let Some((w, h)) = self.rynthai.state.body {
-            self.rynthai.size = Some(pyreal_ui_kit::widgets::window_size_for(p, (w, h)));
+            self.rynthai.size = Some(if FRAMED {
+                pyreal_ui_kit::widgets::window_size_for(p, (w, h))
+            } else {
+                (w, h)
+            });
         }
+        let mut save = o.prefs_changed;
         if let Some(s) = self.states.get_mut(&WindowId::RynthAi) {
-            // Locked, its title bar doesn't move it; a drawer opening on the left moves it left,
-            // so the dashboard itself stays where it was.
+            // Locked, nothing moves it; a drawer opening on the left moves it left, so the
+            // dashboard itself stays where it was.
             if self.rynthai.state.prefs.locked {
                 s.grab = None;
             }
@@ -376,11 +438,31 @@ impl Windows {
                     pos.0 += o.shift;
                 }
             }
+            // Bare, it is held by its header: the grab is where in it the pointer took hold.
+            if o.drag && !FRAMED {
+                if let Some((x, y)) = s.pos {
+                    s.grab = Some((ctx.input.mouse.0 - x, ctx.input.mouse.1 - y));
+                }
+            }
+            if o.close {
+                s.open = false;
+            }
+            // Where it was left, kept with its prefs once it is let go.
+            let at = s.pos.map(|(x, y)| {
+                (
+                    pyreal_primitives::num::to_i32(x.round()),
+                    pyreal_primitives::num::to_i32(y.round()),
+                )
+            });
+            if s.grab.is_none() && at.is_some() && at != self.rynthai.state.prefs.at {
+                self.rynthai.state.prefs.at = at;
+                save = true;
+            }
         }
         if self.tip.is_none() {
             self.tip = o.tip;
         }
-        if o.prefs_changed {
+        if save {
             self.rynthai.save();
         }
         for r in o.requests {

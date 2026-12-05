@@ -93,9 +93,7 @@ fn draw(id: &str, now: f64, c: &mut Canvas) -> bool {
                 #[allow(clippy::cast_possible_truncation)]
                 // LINT-OK: a frame count under 300.
                 let i = ((now - 720.0) * 30.0).round() as i32;
-                #[allow(clippy::cast_precision_loss)]
-                // LINT-OK: as above.
-                let t = (f64::from(i) / 30.0) as f32;
+                let t = pyreal_ui_kit::narrow(f64::from(i) / 30.0);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 // LINT-OK: 0..3.
                 let n = (t / 2.4) as usize;

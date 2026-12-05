@@ -59,6 +59,13 @@ pub struct Hit {
     pub right: bool,
 }
 
+/// What a frame leaves: its controls by name, its lines, and its tooltip.
+pub type Finished = (
+    Vec<(String, Rect)>,
+    Vec<String>,
+    Option<(String, Vec<String>)>,
+);
+
 /// One frame's drawing state.
 #[derive(Debug)]
 pub struct Ui<'x, 'p, 'a> {
@@ -205,13 +212,7 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
     }
 
     /// The controls, the lines and the tooltip of the frame.
-    pub fn finish(
-        self,
-    ) -> (
-        Vec<(String, Rect)>,
-        Vec<String>,
-        Option<(String, Vec<String>)>,
-    ) {
+    pub fn finish(self) -> Finished {
         (self.controls, self.texts, self.tip)
     }
 

@@ -366,7 +366,7 @@ fn meta_flash(state: &State, now: f64) -> f32 {
 
 // ── Header ────────────────────────────────────────────────────────────
 
-const DRAG_TIP: &str = "Drag the window's title bar to move the dashboard.\nRight-click: options.";
+const DRAG_TIP: &str = "Drag to move the dashboard.\nRight-click: options.";
 
 #[allow(clippy::too_many_arguments)]
 fn header(
@@ -382,7 +382,7 @@ fn header(
     let row_h = ui.px(ROW_H);
     let chip = ui.px(CHIP);
     let chip_gap = ui.px(CHIP_GAP);
-    let chips = 3.0;
+    let chips = 4.0;
     let chips_w = chips * chip + (chips - 1.0) * chip_gap;
     let t = ui.t;
 
@@ -398,6 +398,10 @@ fn header(
     }
     if hit.right {
         state.popup = Some((Popup::Options, ui.ctx.input.mouse));
+    }
+    // A press on it takes hold of the dashboard, unless it is locked: the host moves it.
+    if hit.click && !state.prefs.locked {
+        out.drag = true;
     }
 
     // RYNTH: the R in the accent, the rest in the text colour, spaced out.
@@ -417,9 +421,8 @@ fn header(
         row_h,
         if run { "RUNNING" } else { "STOPPED" },
     );
-    let _ = out;
 
-    // The buttons: lock, options, minimize.
+    // The buttons: lock, options, minimize, close.
     let mut cx = x0 + w - chips_w;
     let cy = y + (row_h - chip) * 0.5;
     let locked = state.prefs.locked;
@@ -476,6 +479,19 @@ fn header(
     ) {
         state.prefs.minimized = !min;
         out.prefs_changed = true;
+    }
+    cx += chip + chip_gap;
+    if chip_button(
+        ui,
+        c,
+        "close",
+        Glyph::X,
+        (cx, cy),
+        t.faint,
+        "Close the dashboard.\nThe Character menu's RynthAi opens it again.",
+        false,
+    ) {
+        out.close = true;
     }
     // Where the light goes, for its picture.
     state.led_at = (x + ui.px(3.0), y + row_h * 0.5);

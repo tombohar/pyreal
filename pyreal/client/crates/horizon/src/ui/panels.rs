@@ -1378,7 +1378,12 @@ impl Windows {
                 },
                 _ => size,
             };
-            let win = kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k));
+            let win = if id == WindowId::RynthAi && !rynthai::FRAMED {
+                let saved = self.rynthai.state.prefs.at;
+                rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved)
+            } else {
+                kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k))
+            };
             if pinned.is_some() {
                 s.pos = left;
             }

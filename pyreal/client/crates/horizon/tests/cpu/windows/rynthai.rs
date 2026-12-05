@@ -110,6 +110,7 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
         "lock",
         "options",
         "minimize",
+        "close",
         "activity",
         "run",
         "key Combat",
@@ -270,4 +271,111 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
         }
         crate::ui_shots::write(&dir.join(format!("rynthai-{name}-beside.png")), &h, &art);
     }
+}
+
+/// The panel's own rect: its run key's left less its padding, to the report key's right.
+fn dash(h: &Harness) -> Rect {
+    let run = control(h, "run");
+    let report = control(h, "report");
+    Rect::new(
+        run.x,
+        run.y,
+        report.right() - run.x,
+        report.bottom() - run.y,
+    )
+}
+
+#[test]
+fn the_drawer_tabs_are_cut_at_the_panels_edge_and_draw_nothing_over_it() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let d = dash(&h);
+    let areas = h.ui.windows.rynthai.state.tab_areas;
+    let left = areas[0].expect("tabs on the left");
+    let right = areas[1].expect("tabs on the right");
+    // The panel's edges are its padding (8 px) out from its controls.
+    assert!(
+        left.right() <= d.x - 8.0 + 0.5,
+        "{left:?} reaches over {d:?}"
+    );
+    assert!(
+        right.x >= d.right() + 8.0 - 0.5,
+        "{right:?} reaches over {d:?}"
+    );
+    // While a drawer slides out too.
+    let tab = control(&h, "tab ranges");
+    click(&mut h, &state, tab);
+    h.frame(&state);
+    let d = dash(&h);
+    let left = h.ui.windows.rynthai.state.tab_areas[0].expect("tabs on the left");
+    assert!(
+        left.right() <= d.x - 8.0 + 0.5,
+        "{left:?} reaches over {d:?}"
+    );
+}
+
+#[test]
+fn bare_it_has_no_title_bar_is_moved_by_its_header_and_closed_by_its_x() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let rect = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::RynthAi)
+            .map(|(_, r)| r)
+            .expect("open")
+    };
+    // The window is the panel and its tabs: nothing over the header.
+    let header = control(&h, "header");
+    let before = rect(&h);
+    assert!(
+        header.y - before.y < 12.0,
+        "a title bar over {header:?} in {before:?}"
+    );
+    // Dragged by the header.
+    h.move_to(header.x + 20.0, header.y + 8.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(header.x + 120.0, header.y + 68.0);
+    h.frame(&state);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let after = rect(&h);
+    assert!(
+        (after.x - before.x - 100.0).abs() < 2.0,
+        "{before:?} then {after:?}"
+    );
+    assert!(
+        (after.y - before.y - 60.0).abs() < 2.0,
+        "{before:?} then {after:?}"
+    );
+    assert_eq!(
+        h.ui.windows.rynthai.state.prefs.at,
+        Some((
+            pyreal_primitives::num::to_i32(after.x.round()),
+            pyreal_primitives::num::to_i32(after.y.round())
+        ))
+    );
+    // Locked, the header holds it still.
+    let lock = control(&h, "lock");
+    click(&mut h, &state, lock);
+    let header = control(&h, "header");
+    h.move_to(header.x + 20.0, header.y + 8.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(header.x + 220.0, header.y + 8.0);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert!((rect(&h).x - after.x).abs() < 0.5);
+    // Closed by its X, and opened again from the menu's entry.
+    let x = control(&h, "close");
+    click(&mut h, &state, x);
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi));
 }

@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Added
+
+- In the Horizon interface, the Character menu has a RynthAi entry that opens RynthAi's dashboard, an ordinary window that opens docked. Its keys switch Auto-Combat, Auto-Buff, the route, Auto-Loot, roaming, the Meta and Loot Sorting. RUN pauses and resumes automation. Its buttons open Pyreal's own windows. Its drawers hold Ranges, Loaded files, Patrol, a Mini Remote and My settings. Drag it by its header, lock it with the lock chip and close it with the X. It opens where you last left it. Controls that Pyreal can't do yet are greyed, and their tooltip says "Not in Pyreal yet".
+
 ## [0.5.0-preview.3] - 2026-12-04
 
 ### Changed
