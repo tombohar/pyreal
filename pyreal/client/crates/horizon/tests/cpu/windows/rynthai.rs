@@ -682,3 +682,40 @@ fn a_file_list_opens_on_its_search_with_the_files_in_order_and_cuts_them_as_you_
         "Escape left the list open"
     );
 }
+
+#[test]
+fn every_drawers_labels_end_before_their_fields_in_both_schemes() {
+    let state = in_world();
+    for scheme in [ColourScheme::Horizon, ColourScheme::ThroneOfDestiny] {
+        let (mut h, _art) = harness_and_art(scheme);
+        running(&mut h);
+        open(&mut h, &state);
+        for tab in [
+            "tab ranges",
+            "tab files",
+            "tab patrol",
+            "tab remote",
+            "tab quick",
+        ] {
+            let r = control(&h, tab);
+            click(&mut h, &state, r);
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+            let controls = &h.ui.windows.rynthai.state.controls;
+            let mut checked = 0;
+            for (name, label) in controls {
+                let Some(what) = name.strip_prefix("label ") else {
+                    continue;
+                };
+                let field = control(&h, &format!("field {what}"));
+                assert!(
+                    label.right() <= field.x + 0.5,
+                    "{scheme:?}, {tab}: the label {what} at {label:?} runs into its field at {field:?}"
+                );
+                checked += 1;
+            }
+            assert!(checked > 0, "{scheme:?}, {tab}: no labels drawn");
+        }
+    }
+}

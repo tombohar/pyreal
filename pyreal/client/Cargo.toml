@@ -37,6 +37,10 @@ dlss = ["pyreal-scene/dlss"]
 # Tier switch only: no code is gated on it. It selects the `dat` and `gpu` test binaries,
 # whose modules read the retail dats under $PYREAL_TEST_DAT_DIR.
 retail-dats = []
+# Off by default, for working on the RynthAi panel: the running client loads the panel's library
+# again each time it is rebuilt (`cargo build -p pyreal-rynthai-panel-dylib`). See
+# `pyreal/client/crates/rynthai-hot/README.md`.
+hot-reload = ["pyreal-client-shell/hot-reload"]
 
 # The product composes the desktop host and application shell. Tests additionally exercise
 # their shared subsystems directly.

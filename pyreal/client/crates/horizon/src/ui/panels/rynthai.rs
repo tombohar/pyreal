@@ -38,6 +38,10 @@ pub struct RynthAiWindow {
     pub view: View,
     /// The panel's file, once read: [`RynthAiWindow::load_from`].
     path: Option<std::path::PathBuf>,
+    /// The panel's hot reload: the watch on its library and the library in use, once looked
+    /// for. Only with the `hot-reload` feature.
+    #[cfg(feature = "hot-reload")]
+    hot: Option<Option<pyreal_rynthai_hot::HotPanel>>,
 }
 
 /// Whether the dashboard stands in the interface's own window frame, with its title bar. It
@@ -153,6 +157,19 @@ const ACTIVITIES: [(BotFeature, &str); 8] = [
 pub fn keep(state: &panel::State) -> Option<(f32, f32, f32, f32)> {
     let (w, h) = state.dash_size;
     (w > 0.0 && h > 0.0).then_some((state.dash_left, 0.0, w, h))
+}
+
+/// What a look at the rebuilt panel came to, said in the chat as a line of the client's own.
+#[cfg(feature = "hot-reload")]
+fn hot_note(message: Option<&str>, out: &mut Outcome) {
+    if let Some(m) = message {
+        out.requests
+            .push(pyreal_client_contract::UiRequest::DisplayChatText {
+                feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                channel: pyreal_client_model::chat::text_type::DEFAULT,
+                text: format!("RynthAi: {m}"),
+            });
+    }
 }
 
 /// The dashboard's own window, bare: no frame and no title bar, only its place on the screen. It
@@ -435,6 +452,23 @@ impl Windows {
         out: &mut Outcome,
     ) {
         let view = self.rynthai_view(state, ctx.time);
+        #[cfg(feature = "hot-reload")]
+        let o = {
+            let w = &mut self.rynthai;
+            let hot = w
+                .hot
+                .get_or_insert_with(pyreal_rynthai_hot::HotPanel::from_env);
+            match hot {
+                Some(hot) => {
+                    if hot.poll(ctx.time).is_some() {
+                        hot_note(hot.message(), out);
+                    }
+                    hot.frame(p, ctx, body, &view, &mut w.state)
+                }
+                None => panel::frame(p, ctx, body, &view, &mut w.state),
+            }
+        };
+        #[cfg(not(feature = "hot-reload"))]
         let o = panel::frame(p, ctx, body, &view, &mut self.rynthai.state);
         self.rynthai.view = view;
         if let Some((w, h)) = self.rynthai.state.body {

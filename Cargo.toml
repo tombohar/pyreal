@@ -56,6 +56,10 @@ members = [
     "pyreal/client/crates/plugin-ui",
     "pyreal/client/crates/ui-kit",
     "pyreal/client/crates/rynthai-panel",
+    # Hot reload of the RynthAi panel, used only with horizon's `hot-reload` feature: the panel
+    # as a library of its own, and the loader that swaps it in.
+    "pyreal/client/crates/rynthai-panel-dylib",
+    "pyreal/client/crates/rynthai-hot",
     # What the client knows before it connects: worlds, accounts, data sets and the launch plan.
     "pyreal/client/crates/launch",
     # Test support only: the behaviour scenarios. Nothing in any crate's `src/` or in `tools/`
@@ -130,6 +134,8 @@ pyreal-transport = { path = "core/transport" }
 pyreal-wire1999 = { path = "core/wire1999" }
 pyreal-ui-kit = { path = "pyreal/client/crates/ui-kit" }
 pyreal-rynthai-panel = { path = "pyreal/client/crates/rynthai-panel" }
+pyreal-rynthai-panel-dylib = { path = "pyreal/client/crates/rynthai-panel-dylib" }
+pyreal-rynthai-hot = { path = "pyreal/client/crates/rynthai-hot" }
 pyreal-ui-logic = { path = "pyreal/client/crates/ui-logic" }
 pyreal-horizon = { path = "pyreal/client/crates/horizon" }
 pyreal-world-data = { path = "core/world-data" }
@@ -142,6 +148,8 @@ thiserror = "2"
 # is a binary's dependency only -- no library crate may name it.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "registry", "smallvec", "tracing-log"] }
+# Opening a library at run time: the RynthAi panel's hot reload only (`pyreal-rynthai-hot`).
+libloading = "0.8"
 
 # Shared versions; platform, optional and feature choices remain on each consumer.
 serde = { version = "1", features = ["derive"] }

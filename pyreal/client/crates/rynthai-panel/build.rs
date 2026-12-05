@@ -1,6 +1,6 @@
 //! Writes the panel's stamp: what a panel built apart must share with its host to be loaded in
 //! its place (the compiler, the target, the build's settings, and the text of the kit, the
-//! overlay contract, the primitives and the panel's interface).
+//! overlay contract, the primitives and the panel's interface, and the versions in `Cargo.lock`).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,15 @@ fn main() {
     if let Ok(out) = std::process::Command::new(rustc).arg("-vV").output() {
         stamp.push_str(&String::from_utf8_lossy(&out.stdout));
     }
-    for var in ["TARGET", "PROFILE", "OPT_LEVEL", "DEBUG", "CARGO_CFG_PANIC"] {
+    for var in [
+        "TARGET",
+        "PROFILE",
+        "OPT_LEVEL",
+        "DEBUG",
+        "CARGO_CFG_PANIC",
+        "CARGO_CFG_DEBUG_ASSERTIONS",
+        "CARGO_CFG_OVERFLOW_CHECKS",
+    ] {
         let _ = writeln!(stamp, "{var}={}", std::env::var(var).unwrap_or_default());
     }
     let sources = [
@@ -48,6 +56,10 @@ fn main() {
             feed(&std::fs::read(&f).unwrap_or_default());
         }
     }
+    // The versions of every crate both sides are built from.
+    let lock = root.join("Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock.display());
+    feed(&std::fs::read(&lock).unwrap_or_default());
     let interface = manifest.join("src").join("interface.rs");
     println!("cargo:rerun-if-changed={}", interface.display());
     feed(&std::fs::read(&interface).unwrap_or_default());

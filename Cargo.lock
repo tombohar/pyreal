@@ -2999,6 +2999,7 @@ dependencies = [
  "pyreal-primitives",
  "pyreal-protocol",
  "pyreal-rules",
+ "pyreal-rynthai-hot",
  "pyreal-rynthai-panel",
  "pyreal-scene",
  "pyreal-text",
@@ -3185,12 +3186,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "pyreal-rynthai-hot"
+version = "0.5.0-preview.3"
+dependencies = [
+ "libloading",
+ "pyreal-rynthai-panel",
+ "pyreal-rynthai-panel-dylib",
+ "pyreal-ui-kit",
+ "tracing",
+]
+
+[[package]]
 name = "pyreal-rynthai-panel"
 version = "0.5.0-preview.3"
 dependencies = [
  "pyreal-primitives",
  "pyreal-ui-kit",
  "serde_json",
+]
+
+[[package]]
+name = "pyreal-rynthai-panel-dylib"
+version = "0.5.0-preview.3"
+dependencies = [
+ "pyreal-rynthai-panel",
+ "pyreal-ui-kit",
+ "tracing",
 ]
 
 [[package]]

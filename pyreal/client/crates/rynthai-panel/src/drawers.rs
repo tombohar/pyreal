@@ -592,11 +592,17 @@ fn setting_row(
     let (label, kind, tip) = spec(s);
     let value = view.setting(s);
     let usable = value.is_some();
-    let lw = (w * 0.46).round();
     let lf = ui.style(Face::Narrow11, if usable { t.dim } else { t.faint }, 0.0);
-    ui.text(lf, x0, y, h, label);
+    // One column for every setting's label, wide enough for the longest.
+    let longest = Setting::ALL
+        .iter()
+        .map(|s| ui.measure(&lf, spec(*s).0))
+        .fold(0.0_f32, f32::max);
+    let lw = (w * 0.46).max(longest + ui.px(8.0)).round();
+    let tw = ui.text(lf, x0, y, h, label);
     let row = Rect::new(x0, y, w, h);
     let control = Rect::new(x0 + lw, y + ui.px(2.0), w - lw, h - ui.px(4.0));
+    labelled(ui, label, Rect::new(x0, y, tw, h), control);
     let Some(v) = value else {
         // Greyed: the row says what it would be, and that it isn't here.
         let hit = ui.hit(&format!("setting {label}"), row, false);
@@ -734,14 +740,20 @@ fn files(
 ) {
     let t = ui.t;
     let h = ui.px(22.0);
-    let lw = ui.px(44.0);
     let r = ui.px(3.0);
     let gap = ui.px(4.0);
+    // The labels' column, wide enough for the longest.
+    let lf = ui.style(Face::Narrow9, t.faint, 0.14);
+    let lw = FILE_ROWS
+        .iter()
+        .map(|(_, l)| ui.measure(&lf, l))
+        .fold(0.0_f32, f32::max)
+        .ceil()
+        + ui.px(8.0);
     for (kind, label) in FILE_ROWS {
         let row = view.file(kind).cloned().unwrap_or_default();
         let usable = row.not.is_none();
-        let lf = ui.style(Face::Narrow9, t.faint, 0.14);
-        ui.text(lf, x0, y, h, label);
+        let tw = ui.text(lf, x0, y, h, label);
         let extra = match kind {
             FileKind::Loot => 2.0,
             FileKind::Buffs => 1.0,
@@ -750,6 +762,7 @@ fn files(
         let fx = x0 + lw;
         let fw = w - lw - extra * (h + gap) - (h + gap);
         let field = Rect::new(fx, y, fw, h);
+        labelled(ui, label, Rect::new(x0, y, tw, h), field);
         let hit = ui.hit(&format!("file {label}"), field, usable);
         let current = row
             .chosen
@@ -1014,6 +1027,22 @@ fn patrol(
 
 /// The Mini Remote's label column, wide enough for TARGET in its spaced capitals.
 const REMOTE_LABEL_W: f32 = 60.0;
+
+/// The Mini Remote's label column in screen pixels: [`REMOTE_LABEL_W`], or the widest of its
+/// labels and a gap where that is wider.
+fn remote_label_w(ui: &Ui<'_, '_, '_>) -> f32 {
+    let lf = ui.style(Face::Narrow9, ui.t.faint, 0.14);
+    ["TARGET", "PET", "LOOT"]
+        .iter()
+        .map(|l| ui.measure(&lf, l).ceil() + ui.px(8.0))
+        .fold(ui.px(REMOTE_LABEL_W), f32::max)
+}
+
+/// Notes a row's label and the field it labels, for tests: the label must end before the field.
+fn labelled(ui: &mut Ui<'_, '_, '_>, name: &str, label: Rect, field: Rect) {
+    ui.note(&format!("label {name}"), label);
+    ui.note(&format!("field {name}"), field);
+}
 const REMOTE_STATS: [&str; 6] = ["Time", "XP/h", "Lum/h", "Lum 5m", "Pass-up", "Kills/h"];
 
 fn remote_height(ui: &Ui<'_, '_, '_>, _view: &View) -> f32 {
@@ -1065,13 +1094,25 @@ fn remote(
         let vw = ui.measure(&vf, value);
         let vx = (cx + cell - ui.px(8.0) - vw).max(cx + lw + ui.px(4.0));
         ui.text(vf, vx, cy, sh, value);
+        labelled(
+            ui,
+            name,
+            Rect::new(cx, cy, lw, sh),
+            Rect::new(vx, cy, vw, sh),
+        );
     }
     y += 3.0 * sh + ui.px(6.0);
 
     // The target, by name and distance (no health bar: the panel shows none), and the pet.
     let lf = ui.style(Face::Narrow9, t.faint, 0.14);
     let rh = ui.px(20.0);
-    ui.text(lf, x0, y, rh, "TARGET");
+    let tw = ui.text(lf, x0, y, rh, "TARGET");
+    labelled(
+        ui,
+        "TARGET",
+        Rect::new(x0, y, tw, rh),
+        Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), rh),
+    );
     let (name, dist) = view.remote.target.clone().map_or_else(
         || ("None".to_owned(), String::new()),
         |(n, d)| (n, d.map_or_else(String::new, |d| format!("{d:.1} yd"))),
@@ -1088,15 +1129,21 @@ fn remote(
     let df = ui.style(Face::Dash9, t.dim, 0.0);
     let dw = ui.measure(&df, &dist);
     let clip = Rect::new(
-        x0 + ui.px(REMOTE_LABEL_W),
+        x0 + remote_label_w(ui),
         y,
-        (w - ui.px(REMOTE_LABEL_W + 4.0) - dw).max(1.0),
+        (w - (remote_label_w(ui) + ui.px(4.0)) - dw).max(1.0),
         rh,
     );
-    ui.text_clipped(nf, x0 + ui.px(REMOTE_LABEL_W), y, rh, &name, clip);
+    ui.text_clipped(nf, x0 + remote_label_w(ui), y, rh, &name, clip);
     ui.text(df, x0 + w - dw, y, rh, &dist);
     y += rh;
-    ui.text(lf, x0, y, rh, "PET");
+    let tw = ui.text(lf, x0, y, rh, "PET");
+    labelled(
+        ui,
+        "PET",
+        Rect::new(x0, y, tw, rh),
+        Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), rh),
+    );
     let pet = view.remote.pet.as_deref().unwrap_or("None");
     let pf = ui.style(
         Face::Narrow11,
@@ -1107,7 +1154,7 @@ fn remote(
         },
         0.0,
     );
-    ui.text(pf, x0 + ui.px(REMOTE_LABEL_W), y, rh, pet);
+    ui.text(pf, x0 + remote_label_w(ui), y, rh, pet);
     y += rh + ui.px(6.0);
 
     // Reset the numbers, and the report.
@@ -1138,8 +1185,14 @@ fn remote(
         .chosen
         .and_then(|i| row.items.get(i))
         .map_or("(none)", String::as_str);
-    ui.text(lf, x0, y, bh, "LOOT");
-    let field = Rect::new(x0 + ui.px(REMOTE_LABEL_W), y, w - ui.px(REMOTE_LABEL_W), bh);
+    let tw = ui.text(lf, x0, y, bh, "LOOT");
+    labelled(
+        ui,
+        "LOOT",
+        Rect::new(x0, y, tw, bh),
+        Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), bh),
+    );
+    let field = Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), bh);
     let hit = ui.hit("remote loot", field, row.not.is_none());
     if hit.over {
         ui.tip("Loot profile", &[current, "Click: pick another."]);
