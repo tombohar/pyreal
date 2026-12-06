@@ -272,12 +272,8 @@ fn the_post_and_the_switch_are_kept_over_a_relog_and_it_walks_back_to_its_post()
         .set_automation_option(BotFeature::BuffBot, "line_max", "5");
     run.advance(1.0);
     // Kept in the character's own file, under its world's folder.
-    let kept = std::fs::read_dir(f.join("automation"))
-        .expect("the automation folder")
-        .flatten()
-        .map(|e| e.path().join("Aldric.toml"))
-        .find(|p| p.exists())
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    let kept = std::fs::read_to_string(super::suite::file(&f, "Character/Aldric.toml"))
+        .ok()
         .expect("kept for the character");
     let doc: toml::Table = kept.parse().expect("toml");
     let k = &doc["kept"]["buff_others"];

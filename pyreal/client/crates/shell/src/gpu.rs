@@ -365,6 +365,10 @@ mod imp {
             self.device.set_waypoint_ring(ring);
         }
 
+        fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+            self.device.set_nav_marks(marks);
+        }
+
         fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
             self.device.set_tele_aim(at);
         }

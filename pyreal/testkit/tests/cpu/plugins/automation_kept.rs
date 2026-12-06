@@ -1,12 +1,14 @@
 //! What the player sets in the Automation window, kept over a relog through the real client: every
 //! switch, the rows' toggles and the pause, the window's options, a feature the world refuses at
 //! the next login, an older file, Stop All and Panic, the watchdog's stops coming back paused, Test
-//! Mode, and each character on each world with its own file.
+//! Mode, each character on each world with its own file, and a named settings profile switched to
+//! while running.
 
 use pyreal_automation::ai::Model;
 use pyreal_automation::{MonsterRule, MonsterRules, Phase};
 use pyreal_plugin_api::{BotFeature, BotRule, WorldPolicy};
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
+use pyreal_plugin_host::automation::files::named::{Act, Kind};
 use pyreal_plugin_host::automation::hunt::WhereToHunt;
 use pyreal_plugin_host::automation::Ask;
 use pyreal_rules::weenie::item_type;
@@ -102,8 +104,9 @@ fn held(run: &mut PluginRun) -> Vec<bool> {
 fn file(dir: &pyreal_dat::testing::ScratchDir, world: &str, name: &str) -> toml::Table {
     let p = dir
         .path()
-        .join("automation")
+        .join("RynthSuite")
         .join(world)
+        .join("Character")
         .join(format!("{name}.toml"));
     std::fs::read_to_string(&p)
         .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
@@ -191,8 +194,9 @@ fn the_windows_options_come_back_after_a_relog_with_the_files_own_settings() {
     // Settings only a file or an import sets: Auto-Buff's profile and rebuff time, the loot profile.
     let own = dir
         .path()
-        .join("automation")
+        .join("RynthSuite")
         .join("Conformance")
+        .join("Character")
         .join("Alba.toml");
     std::fs::write(
         &own,
@@ -338,8 +342,9 @@ fn an_older_file_without_the_new_keys_loads_as_before() {
     let (mut run, mut dir) = rig("kept-older");
     let own = dir
         .path()
-        .join("automation")
+        .join("RynthSuite")
         .join("Conformance")
+        .join("Character")
         .join("Bryn.toml");
     let older = "format = 1\n\n[auto_heal]\nhealth_below = 50\n\n[kept.buff_others]\non = false\n";
     std::fs::write(&own, older).expect("an older file");
@@ -517,5 +522,100 @@ fn each_character_on_each_world_keeps_its_own() {
     relog(&mut run, "Bryn");
     assert_eq!(on(&mut run), [BotFeature::SelfBuff]);
     assert_eq!(kept_on(&file(&dir, "Elsewhere", "Alba")), ["combat"]);
+    dir.cleanup().expect("cleaned up");
+}
+
+/// Auto-Heal's health line in the character's settings as the engine has them.
+fn health_below(run: &mut PluginRun) -> Option<i64> {
+    run.host()
+        .automation()
+        .expect("an engine")
+        .doc()
+        .section("auto_heal")
+        .get("health_below")
+        .and_then(toml::Value::as_integer)
+}
+
+fn profile_in_use(run: &mut PluginRun) -> Option<String> {
+    run.host().named_list(Kind::Profile).and_then(|(_, c)| c)
+}
+
+#[test]
+fn a_named_profile_switch_changes_the_settings_while_running_and_survives_a_relog() {
+    let (mut run, mut dir) = rig("kept-named-profile");
+    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
+    run.host().set_automation_heal("health_below", "70");
+    run.advance(0.2);
+    let save_as = |name: &str| Act::SaveAs {
+        name: name.into(),
+        replace: false,
+    };
+    run.host().named_file(Kind::Profile, save_as("Main"), None);
+    run.host().set_automation_heal("health_below", "40");
+    run.advance(0.2);
+    run.host().named_file(Kind::Profile, save_as("Tank"), None);
+    run.advance(0.2);
+    assert_eq!(profile_in_use(&mut run).as_deref(), Some("Tank"));
+    assert_eq!(health_below(&mut run), Some(40));
+    // Main loaded while Auto-Heal runs: its settings in force, the switch still on.
+    run.host()
+        .named_file(Kind::Profile, Act::Choose("Main".into()), None);
+    run.advance(0.5);
+    assert_eq!(health_below(&mut run), Some(70));
+    assert_eq!(profile_in_use(&mut run).as_deref(), Some("Main"));
+    assert!(on(&mut run).contains(&BotFeature::Vitals), "still on");
+    // The profile files start with their format and keep what each was saved with.
+    let tank = dir
+        .path()
+        .join("RynthSuite")
+        .join("Conformance")
+        .join("Character")
+        .join("Profiles")
+        .join("Tank.toml");
+    let text = std::fs::read_to_string(&tank).expect("Tank's file");
+    assert!(text.starts_with("format = 1"), "{text}");
+    let t: toml::Table = text.parse().expect("toml");
+    assert_eq!(t["auto_heal"]["health_below"].as_integer(), Some(40));
+    // At the next login the character is still on Main, with Main's settings.
+    relog(&mut run, "Alba");
+    assert_eq!(profile_in_use(&mut run).as_deref(), Some("Main"));
+    assert_eq!(health_below(&mut run), Some(70));
+    assert!(on(&mut run).contains(&BotFeature::Vitals));
+    // Bryn has no profile in use, and sees the same profiles to choose from.
+    relog(&mut run, "Bryn");
+    assert_eq!(profile_in_use(&mut run), None);
+    let (names, _) = run.host().named_list(Kind::Profile).expect("a list");
+    assert_eq!(names, ["Main", "Tank"]);
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn hunt_on_login_turns_on_auto_combat_and_hunting_an_area_at_the_next_login() {
+    let (mut run, mut dir) = rig("kept-hunt-on-login");
+    run.host().set_where_to_hunt(WhereToHunt {
+        on_login: true,
+        ..WhereToHunt::default()
+    });
+    run.advance(0.5);
+    assert!(on(&mut run).is_empty(), "nothing goes on until the login");
+    relog(&mut run, "Alba");
+    let now = on(&mut run);
+    assert!(
+        now.contains(&BotFeature::Combat) && now.contains(&BotFeature::CombatRoam),
+        "{now:?}: {:?}",
+        log(&mut run)
+    );
+    // Off again: the next login keeps what was on when the character left, as before.
+    run.host().set_where_to_hunt(WhereToHunt::default());
+    ask(&mut run, Ask::Switch(BotFeature::CombatRoam, false));
+    relog(&mut run, "Alba");
+    let now = on(&mut run);
+    assert!(
+        now.contains(&BotFeature::Combat) && !now.contains(&BotFeature::CombatRoam),
+        "{now:?}"
+    );
+    // Bryn has a file of its own, with Hunt On Login off.
+    relog(&mut run, "Bryn");
+    assert!(on(&mut run).is_empty());
     dir.cleanup().expect("cleaned up");
 }

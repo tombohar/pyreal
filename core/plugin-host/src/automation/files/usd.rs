@@ -584,9 +584,10 @@ pub const EXVULN_NONE: i64 = 98;
 pub const PET_AUTO: i64 = 101;
 
 /// The kinds of AssistItems, by VTank's number.
-pub const ASSIST_KINDS: [(i64, &str); 5] = [
+pub const ASSIST_KINDS: [(i64, &str); 6] = [
     (0, "kit"),
     (1, "health"),
+    (2, "mana"),
     (3, "stamina"),
     (6, "charge"),
     (8, "stone"),
@@ -793,7 +794,7 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
     };
     note(rings, "Ring", "Auto-Combat doesn't cast rings yet");
     note(streaks, "Streak", "Auto-Combat doesn't cast streaks yet");
-    note(pets, "PetDamageType", "Auto-Combat doesn't summon pets yet");
+    note(pets, "PetDamageType", "A rule's pet element is read from RynthAi files only");
     note(
         offhands,
         "SecondaryEquip",

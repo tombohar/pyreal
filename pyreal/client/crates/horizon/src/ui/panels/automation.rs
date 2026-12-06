@@ -34,7 +34,8 @@ use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
 pub use combat::{
-    CombatPage, CombatRequest, HuntAsk, HuntView, RuleView, SafeChoice, SafeView, WeaponPick,
+    CombatPage, CombatRequest, HuntAsk, HuntView, PetsAsk, ReachAsk, ReachView, RuleView,
+    SafeChoice, SafeView, WeaponPick,
 };
 pub use loot::{LootAsk, LootView, RuleLine, SellAsk, SellView};
 pub use metas::{MetaRequest, MetaRule, MetaState, MetasView};
@@ -288,8 +289,16 @@ pub struct AutomationView {
     pub loot: Option<LootView>,
     /// Auto-Sell's settings, under its row.
     pub sell: Option<SellView>,
+    /// Auto-Heal's lines, for the RynthAi panel's Recharge drawer.
+    pub recharge: Option<RechargeView>,
+    /// Auto-Buff's profiles, for the RynthAi panel's Loaded files drawer.
+    pub buffs: Option<BuffsView>,
     /// The Metas tab's content, while a character is in the world.
     pub metas: Option<MetasView>,
+    /// The character's named settings profiles, while it has a settings folder.
+    pub profiles: Option<NamedRow>,
+    /// The named layouts, while the character has a settings folder.
+    pub layouts: Option<NamedRow>,
 }
 
 /// What the player asked of the run controller.
@@ -324,6 +333,96 @@ pub enum AutomationRequest {
     Sell(SellAsk),
     /// A control on the Metas tab.
     Meta(MetaRequest),
+    /// A setting of Auto-Heal's.
+    Recharge(RechargeAsk),
+    /// Cast every buff again now, or stop doing so.
+    Rebuff(bool),
+    /// Cast the buffs of this profile.
+    BuffProfile(String),
+    /// A file menu or list of the RynthAi panel's Loaded files drawer.
+    Named(NamedKind, NamedAct),
+    /// A change in the Items window's lists.
+    Items(super::item_rules::ItemsAsk),
+}
+
+/// A row of the RynthAi panel's Loaded files drawer, whose files have a file menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedKind {
+    /// The character's whole settings, by name.
+    Profile,
+    /// The routes.
+    Nav,
+    /// The loot profiles.
+    Loot,
+    /// The metas.
+    Meta,
+    /// The buff profiles.
+    Buffs,
+    /// The HUD's and the panel's layout, by name.
+    Layout,
+}
+
+/// What a Loaded files row's menu or list asks for its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamedAct {
+    /// Use the file of this name (profiles and layouts; the others have their own asks).
+    Choose(String),
+    /// Write the one in use to its file.
+    Save,
+    /// Save the one in use under another name, replacing a file of that name when `replace`.
+    SaveAs { name: String, replace: bool },
+    /// Start a new one of this name.
+    New(String),
+    /// Rename the one in use.
+    Rename(String),
+    /// Move the one in use to the Deleted folder beside it.
+    Delete,
+    /// Read the one in use again from its file.
+    Reload,
+    /// Open the row's folder in the system's file window.
+    OpenFolder,
+}
+
+/// The named files of a Loaded files row the host keeps (profiles, layouts), and the one in use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedRow {
+    pub items: Vec<String>,
+    pub chosen: Option<String>,
+}
+
+/// Auto-Heal's settings as they are in force.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RechargeView {
+    /// Each line in percent (`recovery_retry_ms` in milliseconds), by its name in the character's
+    /// file.
+    pub lines: Vec<(&'static str, u32)>,
+    /// With the failsafe, Lifestone Recall is cast too.
+    pub failsafe_recall: bool,
+    /// No recharge for now: health, stamina and mana.
+    pub held: [bool; 3],
+}
+
+/// The vitals No recharge for now holds, as [`RechargeAsk::Hold`] names them.
+pub const RECHARGE_VITALS: [&str; 3] = ["health", "stamina", "mana"];
+
+/// What the Recharge drawer asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RechargeAsk {
+    /// The line of this name in the character's file, in percent (`recovery_retry_ms` in
+    /// milliseconds).
+    Line(&'static str, u32),
+    FailsafeRecall(bool),
+    /// No recharge for now (true) for `health`, `stamina`, `mana` or `all`, or recharge again.
+    Hold(&'static str, bool),
+}
+
+/// Auto-Buff's buff profiles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuffsView {
+    /// The names to choose from.
+    pub profiles: Vec<String>,
+    /// The one in use.
+    pub chosen: String,
 }
 
 /// What the Buff Others page asks.
@@ -374,6 +473,8 @@ pub struct Automation {
     pub editing: bool,
     /// The rule chosen in the editor.
     pub rule_at: usize,
+    /// The editor shows the chosen rule's second page, how it is fought.
+    pub rule_more: bool,
     /// Each row's name this frame, the colour it was drawn in and whether its switch was greyed,
     /// for tests.
     pub rows_drawn: Vec<(String, u32, bool)>,
@@ -387,6 +488,8 @@ pub struct Automation {
     pub loot_rules_shown: bool,
     /// The ware's name typed on Auto-Sell's row, to add to its restock list.
     pub restock_name: String,
+    /// The area's radius as typed in Where to Hunt, while its box has the keyboard.
+    pub radius_typed: Option<String>,
     /// How far the Buff Others page's profile box is scrolled.
     pub profiles_scroll: f32,
     /// The advert's words as typed on the Buff Others page, while its box has the keyboard.
@@ -493,8 +596,10 @@ impl Automation {
             .unwrap_or(rules.len());
         rules.insert(at, rule.clone());
         self.rule_at = at;
-        self.combat_requests
-            .push(CombatRequest::SetRule { at: None, rule });
+        self.combat_requests.push(CombatRequest::SetRule {
+            at: None,
+            rule: Box::new(rule),
+        });
     }
 
     /// Read the window's place for character `name` on the world at `address`, once per

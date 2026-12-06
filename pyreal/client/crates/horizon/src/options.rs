@@ -94,6 +94,8 @@ pub struct HorizonOptions {
     pub status_style: crate::ui::hud::StatusStyle,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether a route's points are marked on the ground, and how far from the character.
+    pub nav_marks: crate::nav_marks::Settings,
     /// The radar's rings, markers and land.
     pub awareness: crate::ui::awareness::Settings,
     /// How the chat input line works: Modern or the original game's Classic.
@@ -152,6 +154,7 @@ impl Default for HorizonOptions {
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
+            nav_marks: crate::nav_marks::Settings::default(),
             awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
@@ -311,6 +314,7 @@ impl HorizonOptions {
                 }
                 key if o.combat_numbers.set(key, value) => {}
                 key if o.awareness.set(key, value) => {}
+                key if o.nav_marks.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         o.low_health = at;
@@ -466,6 +470,7 @@ key-layout={}
         );
         text.push_str(&self.combat_numbers.to_text());
         text.push_str(&self.awareness.to_text());
+        text.push_str(&self.nav_marks.to_text());
         let _ = writeln!(text, "{VERSION_KEY}={VERSION}");
         for (key, value) in self.chat_look.entries() {
             let _ = writeln!(text, "{key}={value}");
@@ -556,7 +561,7 @@ pub const VERSION: u32 = 2;
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 17] = [
+pub const INTERFACE_KEYS: [&str; 19] = [
     "scale",
     "colour-scheme",
     "assess-on-hover",
@@ -574,6 +579,8 @@ pub const INTERFACE_KEYS: [&str; 17] = [
     "automation-menu",
     "status-bar-style",
     "waypoints",
+    crate::nav_marks::ON_KEY,
+    crate::nav_marks::REACH_KEY,
 ];
 
 /// A spell bar row count from the settings, held to the rows the spell bar offers.

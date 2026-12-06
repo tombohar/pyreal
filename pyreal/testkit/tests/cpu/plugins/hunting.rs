@@ -578,11 +578,73 @@ fn a_recorded_route_is_kept_as_a_file_chosen_and_followed() {
     let route = n.hunt.route().expect("chosen and read");
     assert_eq!(route.kind, pyreal_automation::RouteKind::Circular);
     assert!(route.points.len() >= 4, "{route:?}");
-    let file = dir.path().join("automation/routes/Recorded 1.nav");
+    let file = dir.path().join("RynthSuite/Conformance/Nav/Recorded 1.nav");
     let text = std::fs::read_to_string(&file).expect("the file");
     assert!(text.starts_with("uTank2 NAV 1.2"));
     switch(&mut run, BotFeature::CombatRoute, true);
     run.advance(30.0);
     assert!(has(&mut run, "Following Recorded 1 from point"));
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_route_recorded_and_edited_in_the_navigation_window_is_followed_as_edited() {
+    use pyreal_plugin_host::automation::route_edit::{At, End, NavAsk, NewStep};
+    let (mut run, mut dir) = rig("hunt-nav-window", &[], vec![]);
+    // Recorded by walking a square: A, B to the east, C to the north-east, D to the north.
+    let corners = [
+        (0.0, 0.0),
+        (0.0, STEP),
+        (STEP, STEP),
+        (STEP, 0.0),
+    ];
+    run.host().nav_ask(NavAsk::Record(true));
+    for (ns, ew) in corners {
+        run.place_player(HERE.0 + ns, HERE.1 + ew);
+        run.advance(0.5);
+    }
+    run.host().nav_ask(NavAsk::Record(false));
+    let ids = {
+        let n = run.host().automation().expect("an engine");
+        assert_eq!(n.route_edit.points().len(), 4, "{:?}", n.route_edit.value());
+        n.route_edit.ids().to_vec()
+    };
+    // C taken out, a wait after B, walked once, saved under a name.
+    run.host().nav_ask(NavAsk::Remove(vec![ids[2]]));
+    run.host()
+        .nav_ask(NavAsk::Add(NewStep::Pause(1000), At::After(ids[1])));
+    run.host().nav_ask(NavAsk::End(End::Once));
+    run.host().nav_ask(NavAsk::SaveAs("Edited".into()));
+    let n = run.host().automation().expect("an engine");
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Edited.nav"));
+    let route = n.hunt.route().expect("followed");
+    assert_eq!(route.kind, pyreal_automation::RouteKind::Once);
+    assert_eq!(route.points.len(), 4, "A, B, the wait and D: {route:?}");
+    let text = std::fs::read_to_string(dir.path().join("RynthSuite/Conformance/Nav/Edited.nav"))
+        .expect("the file");
+    assert!(text.starts_with("uTank2 NAV 1.2\r\n4\r\n4\r\n"), "{text}");
+    // Started at A and sent straight on to D: it walks there, past neither B nor C.
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    run.host().nav_ask(NavAsk::GoTo(ids[3]));
+    assert_eq!(
+        run.host().automation().and_then(|n| n.hunt.next_point()),
+        Some(3)
+    );
+    switch(&mut run, BotFeature::CombatRoute, true);
+    let (trail, _) = hunt_for(&mut run, 40, &mut Vec::new());
+    let d = (HERE.0 + STEP, HERE.1);
+    assert!(
+        trail.iter().any(|t| metres(*t, d) <= 4.0),
+        "D never reached: {:#?}",
+        log(&mut run)
+    );
+    for (what, p) in [("B", (HERE.0, HERE.1 + STEP)), ("C", (HERE.0 + STEP, HERE.1 + STEP))] {
+        assert!(
+            !trail.iter().any(|t| metres(*t, p) <= 6.0),
+            "{what} was walked to: {:#?}",
+            log(&mut run)
+        );
+    }
     dir.cleanup().expect("cleaned up");
 }

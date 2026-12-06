@@ -15,7 +15,10 @@ mod automation;
 mod automation_files;
 mod horizon;
 mod horizon_keys;
+mod navigation;
+mod loot_editor;
 pub mod low_power;
+mod nav_marks;
 mod plugins;
 mod scripted_run;
 
@@ -30,6 +33,8 @@ pub struct ClientShell<H: Host> {
     pub(crate) plugins: plugins::PluginSurface,
     /// The Automation window's and the Automation tab's view of the engine.
     pub(crate) automation: automation::AutomationSurface,
+    /// The navigation marks' route, last read.
+    pub(crate) nav_marks: nav_marks::NavMarksSurface,
     /// Whether the interface was asked for at start-up: it comes up once its art is in.
     ui_started: bool,
 }
@@ -110,6 +115,7 @@ impl<H: Host> ClientShell<H> {
             horizon: horizon::HorizonFace::default(),
             plugins: plugins::PluginSurface::default(),
             automation: automation::AutomationSurface::default(),
+            nav_marks: nav_marks::NavMarksSurface::default(),
             ui_started: false,
         }
     }
@@ -719,6 +725,7 @@ impl<H: Host> Shell for ClientShell<H> {
             horizon::compose(ui, cx);
         }
         Self::plugin_world_marks(cx);
+        self.follow_nav_marks(cx);
     }
 
     /// The interface's overlay, then the host's own controls over the whole window.

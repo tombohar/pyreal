@@ -30,7 +30,8 @@ const EARLIER_SHIFT: u32 = 1;
 ///
 /// Movement: W forward, S back, A and D turn (camera-based movement makes them step sideways),
 /// Q and E step sideways, Space jumps, R runs on, Shift held walks (either Shift, as in the original
-/// game), X stops. The arrows turn and tilt the camera, the keypad's `.` goes to the character's eyes
+/// game), X stops. The arrows turn and tilt the camera (Up looks up, and Left and Right turn it as
+/// the Classic layout's keypad 4 and 6 do), the keypad's `.` goes to the character's eyes
 /// and back, and the keypad's 0 puts the camera back behind them. Windows: C character, I or B inventory,
 /// M map, J or L journal, K settings, `;` allegiance, P spellbook, and for an administrator
 /// Ctrl+Shift+A the Admin window. Tab and Shift-Tab pick the next
@@ -54,10 +55,10 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x13, 0, "MovementRunLock"),
     (0x2A, 0, "MovementWalkMode"),
     (0x2D, 0, "MovementStop"),
-    (0xCB, 0, "CameraRotateLeft"),
-    (0xCD, 0, "CameraRotateRight"),
-    (0xC8, 0, "CameraRotateUp"),
-    (0xD0, 0, "CameraRotateDown"),
+    (0xCB, 0, "CameraRotateRight"),
+    (0xCD, 0, "CameraRotateLeft"),
+    (0xC8, 0, "CameraRotateDown"),
+    (0xD0, 0, "CameraRotateUp"),
     (0x53, 0, "CameraViewFirstPerson"),
     (0x52, 0, "CameraViewDefault"),
     (0x21, 0, "USE"),
@@ -216,8 +217,14 @@ pub const HORIZON_OWN_KEYS: &[u16] = &[0x14, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40,
 /// The keys the Classic layout lays over the game's own: the original windows' F-keys on the
 /// windows the interface has (F4 the fellowship's Social window, F8 and F9 the Character window,
 /// F10 the map, F7 the journal), Tab for the chat line, and the interface's own actions on keys the
-/// game left free. Ctrl+0, `-` and `=` are the tenth to twelfth shortcuts, as in Modern.
+/// game left free. Ctrl+0, `-` and `=` are the tenth to twelfth shortcuts, as in Modern. The
+/// keypad's 4 and 6 turn the camera, and its 8 and 2 tilt it, the opposite ways to the
+/// original's.
 pub const CLASSIC_KEYS: &[(u16, u32, &str)] = &[
+    (0x4B, 0, "CameraRotateRight"),
+    (0x4D, 0, "CameraRotateLeft"),
+    (0x48, 0, "CameraRotateDown"),
+    (0x50, 0, "CameraRotateUp"),
     (0x3E, 0, "ToggleSocialPanel"),
     (0x41, 0, "ToggleJournalPanel"),
     (0x42, 0, "ToggleCharacterInfoPanel"),
@@ -849,6 +856,36 @@ mod tests {
             kept,
             ["SelectionNextCompassItem", "SelectionPreviousCompassItem"]
         );
+    }
+
+    #[test]
+    fn the_modern_arrows_turn_and_tilt_the_camera_as_the_classic_keypad_does() {
+        let on = |table: &[(u16, u32, &'static str)], scan| {
+            table
+                .iter()
+                .filter(|(s, m, _)| (*s, *m) == (scan, 0))
+                .map(|(_, _, name)| *name)
+                .collect::<Vec<_>>()
+        };
+        // Left, Right, Up and Down beside the keypad's 4, 6, 8 and 2.
+        for (arrow, keypad) in [(0xCB, 0x4B), (0xCD, 0x4D), (0xC8, 0x48), (0xD0, 0x50)] {
+            assert_eq!(on(HORIZON_KEYS, arrow), on(CLASSIC_KEYS, keypad), "{arrow:#x}");
+        }
+    }
+
+    #[test]
+    fn the_classic_keypad_turns_and_tilts_the_camera_the_other_ways() {
+        let on = |scan| {
+            CLASSIC_KEYS
+                .iter()
+                .filter(|(s, m, _)| (*s, *m) == (scan, 0))
+                .map(|(_, _, name)| *name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on(0x4B), ["CameraRotateRight"]);
+        assert_eq!(on(0x4D), ["CameraRotateLeft"]);
+        assert_eq!(on(0x48), ["CameraRotateDown"]);
+        assert_eq!(on(0x50), ["CameraRotateUp"]);
     }
 
     #[test]

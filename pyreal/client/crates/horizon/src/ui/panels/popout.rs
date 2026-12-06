@@ -79,6 +79,11 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::ImportSettings => "import-settings",
         WindowId::ExportSettings => "export-settings",
         WindowId::PlayerShop => "player-shop",
+        WindowId::Monsters => "monsters",
+        WindowId::Navigation => "navigation",
+        WindowId::Items => "items",
+        WindowId::LootEditor => "loot-editor",
+        WindowId::RynthSettings => "rynth-settings",
         WindowId::Layout | WindowId::RynthAi | WindowId::Plugin(_) => return None,
     })
 }
@@ -102,6 +107,11 @@ const fn reopens(id: WindowId) -> bool {
             | WindowId::LootSorting
             | WindowId::Enlightenment
             | WindowId::Automation
+            | WindowId::Monsters
+            | WindowId::Navigation
+            | WindowId::Items
+            | WindowId::LootEditor
+            | WindowId::RynthSettings
             | WindowId::ClientMonitor
             | WindowId::Clients
     )

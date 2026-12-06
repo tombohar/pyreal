@@ -28,6 +28,28 @@ fn rules(run: &mut PluginRun) -> Vec<(String, i32)> {
         .collect()
 }
 
+/// How many files are in the settings folder's `automation` (the logs) and the RynthSuite folder
+/// beside it, whatever their folders.
+fn files_written(settings: &std::path::Path) -> usize {
+    fn count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| {
+                        let p = e.path();
+                        if p.is_dir() {
+                            count(&p)
+                        } else {
+                            1
+                        }
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+    count(&settings.join("automation")) + count(&settings.join("RynthSuite"))
+}
+
 #[test]
 fn a_profile_from_the_import_folder_is_reported_imported_undone_and_exported() {
     let mut dir = pyreal_dat::testing::ScratchDir::new("players-files").expect("a scratch folder");
@@ -55,9 +77,7 @@ fn a_profile_from_the_import_folder_is_reported_imported_undone_and_exported() {
     assert_eq!(v.files, ["mira-hunting.usd"]);
     let into = v.into.clone().expect("the character");
     assert!(into.starts_with("Alba on "), "{into}");
-    let before = std::fs::read_dir(dir.path().join("automation"))
-        .map(|d| d.count())
-        .unwrap_or(0);
+    let before = files_written(dir.path());
     run.host()
         .files_ask(FilesAsk::Pick("mira-hunting.usd".into()));
     let v = run.host().import_view();
@@ -83,9 +103,7 @@ fn a_profile_from_the_import_folder_is_reported_imported_undone_and_exported() {
     );
     assert!(report.left_out.iter().any(|l| l.name == "SplitPeas"));
     assert_eq!(
-        std::fs::read_dir(dir.path().join("automation"))
-            .map(|d| d.count())
-            .unwrap_or(0),
+        files_written(dir.path()),
         before,
         "reading the report wrote nothing"
     );

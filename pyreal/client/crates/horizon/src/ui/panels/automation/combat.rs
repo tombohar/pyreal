@@ -7,7 +7,7 @@
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::kit::{self, Ctx};
-use crate::ui::paint::{Painter, TextStyle};
+use crate::ui::paint::{Align, Painter, TextStyle};
 
 use super::super::Windows;
 
@@ -27,6 +27,8 @@ pub enum WeaponPick {
 pub struct RuleView {
     /// The monster's name; empty for the rule for anything else.
     pub name: String,
+    /// It covers every monster whose name holds `name`; off, the one monster of that name.
+    pub part: bool,
     /// Higher is fought first; -1 leaves it alone.
     pub priority: i32,
     pub attack: bool,
@@ -35,6 +37,29 @@ pub struct RuleView {
     pub weapon: WeaponPick,
     /// The debuffs' keys, in the order they are cast.
     pub debuffs: Vec<String>,
+    /// How it is fought, by key ("melee", "war"); empty as its weapon fights.
+    pub style: String,
+    /// The attack height's key; `None` as the fight says.
+    pub height: Option<String>,
+    /// A power mode's key ("reckless") or a percent; empty as the fight says.
+    pub power: String,
+    /// The second vulnerability's damage type key; `None` casts none.
+    pub second_vulnerability: Option<String>,
+    /// The off hand's key; `None` as the fight says.
+    pub off_hand: Option<String>,
+    /// The spell shapes it may be fought with, by key; empty for any.
+    pub shapes: Vec<String>,
+    /// The item it holds in the off hand, by name, over `off_hand`; `None` names none.
+    pub off_hand_item: Option<String>,
+    /// A match expression (VTank's, as RynthAi reads it) the monster must also meet; empty
+    /// matches by name alone.
+    pub expression: String,
+    /// Pull it away before fighting it; `None` as the rule for anything else says.
+    pub kite: Option<bool>,
+    /// The element of the pet summoned against it, by key; `None` as the fight says.
+    pub pet_damage: Option<String>,
+    /// Debuffs the player typed in, by spell name or base name.
+    pub custom_debuffs: Vec<String>,
     /// What the rule says to do, in a sentence.
     pub sentence: String,
 }
@@ -43,11 +68,23 @@ impl Default for RuleView {
     fn default() -> Self {
         Self {
             name: String::new(),
+            part: false,
             priority: 1,
             attack: true,
             damage: None,
             weapon: WeaponPick::Default,
             debuffs: Vec::new(),
+            style: String::new(),
+            height: None,
+            power: String::new(),
+            second_vulnerability: None,
+            off_hand: None,
+            shapes: Vec::new(),
+            off_hand_item: None,
+            expression: String::new(),
+            kite: None,
+            pet_damage: None,
+            custom_debuffs: Vec::new(),
             sentence: String::new(),
         }
     }
@@ -83,6 +120,31 @@ pub struct CombatPage {
     pub safe: SafeView,
     /// Where to hunt: the route, the area and the rooms.
     pub hunt: HuntView,
+    /// The ranges the RynthAi window sets, while a character is in the world.
+    pub reach: Option<ReachView>,
+}
+
+/// The ranges as the engine holds them, in whole metres but the nav reach.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReachView {
+    /// How far off a monster is fought.
+    pub monster: u32,
+    /// How near monsters stand for a ring; 0 casts none.
+    pub ring: u32,
+    /// How far out a blast counts monsters; 0 sets no limit of its own.
+    pub blast: u32,
+    /// How near a nav point counts as reached, in tenths of a metre.
+    pub nav_tenths: u32,
+}
+
+/// A range the player changed, in [`ReachView`]'s units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachAsk {
+    Monster(u32),
+    Ring(u32),
+    Blast(u32),
+    /// Tenths of a metre.
+    Nav(u32),
 }
 
 /// The Where to Hunt section as the run controller fills it.
@@ -96,8 +158,16 @@ pub struct HuntView {
     pub route_line: String,
     /// Points taken so far, while a route is being recorded.
     pub recording: Option<usize>,
-    /// The area's radius, metres.
+    /// The area's radius, metres; 0 for anywhere.
     pub radius: u32,
+    /// How far a hunt outdoors goes for its next monster, metres (RynthAi's Hunt Range).
+    pub range: u32,
+    /// With no monster in range it roams the area; off, it waits where it is.
+    pub roam: bool,
+    /// Which monster it goes for: nearest, biggest pack or most XP, by place.
+    pub pick: usize,
+    /// Hunting an area, with Auto-Combat, goes on at login (RynthAi's Hunt On Login).
+    pub on_login: bool,
     /// Where the area's middle is, in words.
     pub centre: String,
     /// How long a dungeon's room waits to be visited again, minutes.
@@ -118,6 +188,10 @@ impl Default for HuntView {
             route_line: NO_ROUTES.into(),
             recording: None,
             radius: 60,
+            range: 175,
+            roam: true,
+            pick: 0,
+            on_login: false,
             centre: "where you stand when it starts".into(),
             revisit: 10,
             progress: String::new(),
@@ -130,15 +204,24 @@ impl Default for HuntView {
 /// What the route line says with no route files.
 pub const NO_ROUTES: &str = "There are no routes yet. Record one, or import a route file.";
 
-/// The radii the area offers, metres.
-pub const RADII: [u32; 6] = [30, 45, 60, 80, 100, 150];
+/// The radii the area's stepper offers, metres, as RynthAi's Hunt Radius goes: 0 is anywhere.
+/// Any other, to [`RADIUS_MOST`], is typed in the box beside it.
+pub const RADII: [u32; 12] = [0, 30, 45, 60, 80, 100, 150, 200, 300, 500, 1000, 2000];
+/// The most the area's radius can be, metres (RynthAi's Hunt Radius).
+pub const RADIUS_MOST: u32 = 2000;
+/// The area radius box's keyboard id.
+pub const RADIUS_FIELD: u32 = 0x0C4A_7710;
 /// The waits before a room is visited again, minutes.
 pub const REVISITS: [u32; 6] = [2, 5, 10, 15, 20, 30];
 
 /// A radius as the stepper names it.
 #[must_use]
 pub fn radius_words(r: u32) -> String {
-    format!("Within {r} metres")
+    if r == 0 {
+        "Anywhere".to_owned()
+    } else {
+        format!("Within {r} metres")
+    }
 }
 
 /// A revisit wait as the stepper names it.
@@ -163,6 +246,14 @@ pub enum HuntAsk {
     Revisit(u32),
     /// Start or stop Test Mode.
     TestMode(bool),
+    /// How far a hunt outdoors goes for its next monster, metres.
+    Range(u32),
+    /// Roam the area with no monster in range, or wait.
+    Roam(bool),
+    /// Which monster it goes for, by place: nearest, biggest pack, most XP.
+    Pick(usize),
+    /// Hunting an area, with Auto-Combat, on at login or not.
+    OnLogin(bool),
 }
 
 /// The Staying Safe section's choices.
@@ -267,7 +358,7 @@ pub enum CombatRequest {
     /// Change rule `at`, or add one before the rule for anything else.
     SetRule {
         at: Option<usize>,
-        rule: RuleView,
+        rule: Box<RuleView>,
     },
     RemoveRule(usize),
     /// Say what the rules would do with the monster of this id.
@@ -280,6 +371,30 @@ pub enum CombatRequest {
     Hunt(HuntAsk),
     /// The Drain Health line changed, in percent of health.
     DrainUnder(u32),
+    /// One of the RynthAi window's ranges changed.
+    Reach(ReachAsk),
+    /// A summoning or pull-away setting changed, from the Monsters window.
+    Pets(PetsAsk),
+    /// A change to the route open in the Navigation window.
+    Nav(crate::ui::panels::navigation::NavRequest),
+}
+
+/// A summoning or pull-away setting the player changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PetsAsk {
+    Summon(bool),
+    /// How near the monsters stand for a pet, metres.
+    Range(u32),
+    /// How many monsters must be near.
+    Monsters(u32),
+    /// Refill an empty essence with an Encapsulated Spirit.
+    Refill(bool),
+    /// The element preferred where a rule names none, by key; `None` by the monster's weakness.
+    Element(Option<String>),
+    /// How far a pull-away drags a monster, metres.
+    KiteMetres(u32),
+    /// Land a hit before fleeing.
+    KiteTagFirst(bool),
 }
 
 /// The damage types a rule can name, by key and name; the first picks.
@@ -303,6 +418,57 @@ pub const DEBUFFS: [(&str, &str); 6] = [
     ("fester", "Fester"),
     ("broadside", "Broadside of a Barn"),
     ("corruption", "Corruption"),
+];
+
+/// How a rule fights, by key and name.
+pub const STYLES: [(&str, &str); 6] = [
+    ("", "As its weapon does"),
+    ("melee", "Melee"),
+    ("missile", "Missile"),
+    ("war", "War Magic"),
+    ("void", "Void Magic"),
+    ("drain", "Drain and Harm"),
+];
+
+/// A rule's attack height, by key and name.
+const HEIGHTS: [(&str, &str); 4] = [
+    ("", "As the fight says"),
+    ("high", "High"),
+    ("medium", "Medium"),
+    ("low", "Low"),
+];
+
+/// A rule's attack power, by key and name.
+const POWERS: [(&str, &str); 10] = [
+    ("", "As the fight says"),
+    ("high", "Full"),
+    ("reckless", "Reckless"),
+    ("variable", "Varied"),
+    ("reckless-variable", "Reckless, varied"),
+    ("20", "20 percent"),
+    ("40", "40 percent"),
+    ("60", "60 percent"),
+    ("80", "80 percent"),
+    ("100", "100 percent"),
+];
+
+/// A rule's off hand, by key and name.
+const OFF_HANDS: [(&str, &str); 5] = [
+    ("", "As the fight says"),
+    ("auto", "Put back what was there"),
+    ("shield", "A shield"),
+    ("weapon", "A second weapon"),
+    ("none", "Left alone"),
+];
+
+/// The spell shapes a rule may be kept to, by key and name.
+pub const SHAPES: [(&str, &str); 6] = [
+    ("bolt", "Bolt"),
+    ("streak", "Streak"),
+    ("arc", "Arc"),
+    ("ring", "Ring"),
+    ("blast", "Blast"),
+    ("wall", "Wall"),
 ];
 
 /// The priorities the editor steps through.
@@ -506,7 +672,7 @@ impl Windows {
             if ctx.input.hover(&r) {
                 self.automation_tip(
                     "Route",
-                    vec!["The route Hunting a route follows, from the routes in your automation folder.".into()],
+                    vec!["The route Hunting a route follows, from the routes in your RynthSuite Nav folder.".into()],
                 );
             }
         }
@@ -540,12 +706,16 @@ impl Windows {
         // The area: its radius and middle, and a dungeon's rooms.
         p.text(&small, x + 12.0 * k, at + 4.0 * k, "Area");
         self.said("Area");
-        let radii: Vec<String> = RADII.iter().map(|r| radius_words(*r)).collect();
-        let radii_ref: Vec<&str> = radii.iter().map(String::as_str).collect();
-        let rw = fits(p, &radii_ref);
+        let mut radii: Vec<String> = RADII.iter().map(|r| radius_words(*r)).collect();
+        let rw = fits(p, &radii.iter().map(String::as_str).collect::<Vec<_>>());
         let r = Rect::new(x + label_w, at, rw, 22.0 * k);
         self.automation.controls.push(("Radius".into(), r));
         let ri = place_of(&RADII, hunt.radius);
+        // A radius typed between two of the stepper's says itself.
+        if RADII[ri] != hunt.radius {
+            radii[ri] = radius_words(hunt.radius);
+        }
+        let radii_ref: Vec<&str> = radii.iter().map(String::as_str).collect();
         self.said(radii_ref[ri]);
         if let Some(n) = kit::stepper(p, ctx, r, &radii_ref, ri) {
             asks.push(HuntAsk::Radius(RADII[n]));
@@ -553,12 +723,54 @@ impl Windows {
         if ctx.input.hover(&r) {
             self.automation_tip(
                 "Radius",
-                vec!["How far from its middle Hunting an area roams and fights outdoors.".into()],
+                vec![
+                    "How far from its middle Hunting an area roams and picks monsters to walk to \
+                     outdoors (Auto-Combat fights what comes within its own range). Anywhere: no \
+                     limit."
+                        .into(),
+                ],
+            );
+        }
+        // Any radius typed: the metres, Enter.
+        let br = Rect::new(r.right() + 6.0 * k, at, 64.0 * k, 22.0 * k);
+        self.automation.controls.push(("Radius metres".into(), br));
+        let was = self.typing_field == RADIUS_FIELD;
+        let mut text = match (&self.automation.radius_typed, was) {
+            (Some(t), true) => t.clone(),
+            _ => hunt.radius.to_string(),
+        };
+        let entered = kit::text_box_aligned(
+            p,
+            ctx,
+            br,
+            &mut text,
+            &mut self.typing_field,
+            RADIUS_FIELD,
+            Align::Right,
+        );
+        let typing = self.typing_field == RADIUS_FIELD;
+        // Taken up afresh: the number is typed in place of the one shown.
+        if typing && !was {
+            text.clear();
+        }
+        if entered {
+            if let Ok(m) = text.trim().parse::<u32>() {
+                asks.push(HuntAsk::Radius(m.min(RADIUS_MOST)));
+            }
+            self.typing_field = 0;
+        }
+        self.automation.radius_typed = (typing && !entered).then_some(text);
+        if ctx.input.hover(&br) {
+            self.automation_tip(
+                "Radius",
+                vec![format!(
+                    "Type any radius, 0 (anywhere) to {RADIUS_MOST} metres, then press Enter."
+                )],
             );
         }
         let here = "Centre Here";
         let cr = Rect::new(
-            r.right() + 8.0 * k,
+            br.right() + 8.0 * k,
             at,
             kit::button_label_width(p, here) + 24.0 * k,
             22.0 * k,
@@ -873,140 +1085,170 @@ impl Windows {
         let fw = page.right() - fx - 8.0 * k;
         let mut fy = list.y;
         let title = rule.title().to_owned();
-        p.text(&text, fx, fy, &title);
+        // The rule's fields are on two pages: what is done, and how it is fought.
+        let page_name = if self.automation.rule_more {
+            "Back"
+        } else {
+            "How It Fights"
+        };
+        let more_w = kit::button_label_width(p, page_name) + 24.0 * k;
+        let more_r = Rect::new(fx + fw - more_w, fy - 4.0 * k, more_w, 22.0 * k);
+        let shown = p.fit(&text, &title, fw - more_w - 8.0 * k);
+        p.text(&text, fx, fy, &shown);
+        self.said(&title);
+        self.automation.controls.push((page_name.into(), more_r));
+        self.said(page_name);
+        let turn_page = kit::button(p, ctx, more_r, page_name, true);
         fy += 22.0 * k;
         let label_w = 70.0 * k;
         let field = |fy: f32| Rect::new(fx + label_w, fy, (fw - label_w).min(240.0 * k), 24.0 * k);
         let mut changed: Option<RuleView> = None;
-        // Priority.
-        p.text(&small, fx, fy + 5.0 * k, "Priority");
-        self.said("Priority");
-        let pi = usize::try_from((rule.priority + 1).clamp(0, 5)).unwrap_or(2);
-        let pr = field(fy);
-        self.automation.controls.push(("Priority".into(), pr));
-        self.said(PRIORITIES[pi]);
-        if let Some(n) = kit::stepper(p, ctx, pr, &PRIORITIES, pi) {
-            let mut r = rule.clone();
-            r.priority = i32::try_from(n).unwrap_or(2) - 1;
-            changed = Some(r);
-        }
-        if ctx.input.hover(&pr) {
-            self.automation_tip(
+        if self.automation.rule_more {
+            fy = self.rule_manner(p, ctx, &rule, Rect::new(fx, fy, fw, 0.0), &mut changed);
+        } else {
+            // Priority.
+            p.text(&small, fx, fy + 5.0 * k, "Priority");
+            self.said("Priority");
+            // A priority past the editor's steps (typed in the Monsters window) is shown as it
+            // is, one step past them.
+            let higher = rule.priority.to_string();
+            let mut steps = PRIORITIES.to_vec();
+            if rule.priority > 4 {
+                steps.push(&higher);
+            }
+            let pi = usize::try_from(rule.priority + 1)
+                .unwrap_or(0)
+                .min(steps.len() - 1);
+            let pr = field(fy);
+            self.automation.controls.push(("Priority".into(), pr));
+            self.said(steps[pi]);
+            if let Some(n) = kit::stepper(p, ctx, pr, &steps, pi) {
+                let mut r = rule.clone();
+                r.priority = if n < PRIORITIES.len() {
+                    i32::try_from(n).unwrap_or(2) - 1
+                } else {
+                    rule.priority
+                };
+                changed = Some(r);
+            }
+            if ctx.input.hover(&pr) {
+                self.automation_tip(
                 "Priority",
                 vec!["A monster of a higher priority is fought first. Leave it alone and it is never fought.".into()],
             );
-        }
-        fy += 30.0 * k;
-        // Attack, or only debuff.
-        let ar = Rect::new(fx, fy, fw, 22.0 * k);
-        let ar_hit = Rect::new(fx, fy, 28.0 * k + p.measure(&text, "Attack it"), ar.h);
-        self.automation.controls.push(("Attack it".into(), ar_hit));
-        self.said("Attack it");
-        if let Some(on) = kit::check_row(p, ctx, ar, rule.attack, &text, "Attack it") {
-            let mut r = changed.clone().unwrap_or_else(|| rule.clone());
-            r.attack = on;
-            changed = Some(r);
-        }
-        if ctx.input.hover(&ar_hit) {
-            self.automation_tip("Attack it", vec!["Off, it is only debuffed.".into()]);
-        }
-        fy += 28.0 * k;
-        // Damage.
-        p.text(&small, fx, fy + 5.0 * k, "Damage");
-        self.said("Damage");
-        let di = DAMAGES
-            .iter()
-            .position(|(key, _)| rule.damage.as_deref().unwrap_or("") == *key)
-            .unwrap_or(0);
-        let names: Vec<&str> = DAMAGES.iter().map(|(_, n)| *n).collect();
-        let dr = field(fy);
-        self.automation.controls.push(("Damage".into(), dr));
-        self.said(names[di]);
-        if let Some(n) = kit::stepper(p, ctx, dr, &names, di) {
-            let mut r = changed.clone().unwrap_or_else(|| rule.clone());
-            r.damage = (n > 0).then(|| DAMAGES[n].0.to_owned());
-            changed = Some(r);
-        }
-        if ctx.input.hover(&dr) {
-            self.automation_tip(
+            }
+            fy += 30.0 * k;
+            // Attack, or only debuff.
+            let ar = Rect::new(fx, fy, fw, 22.0 * k);
+            let ar_hit = Rect::new(fx, fy, 28.0 * k + p.measure(&text, "Attack it"), ar.h);
+            self.automation.controls.push(("Attack it".into(), ar_hit));
+            self.said("Attack it");
+            if let Some(on) = kit::check_row(p, ctx, ar, rule.attack, &text, "Attack it") {
+                let mut r = changed.clone().unwrap_or_else(|| rule.clone());
+                r.attack = on;
+                changed = Some(r);
+            }
+            if ctx.input.hover(&ar_hit) {
+                self.automation_tip("Attack it", vec!["Off, it is only debuffed.".into()]);
+            }
+            fy += 28.0 * k;
+            // Damage.
+            p.text(&small, fx, fy + 5.0 * k, "Damage");
+            self.said("Damage");
+            let di = DAMAGES
+                .iter()
+                .position(|(key, _)| rule.damage.as_deref().unwrap_or("") == *key)
+                .unwrap_or(0);
+            let names: Vec<&str> = DAMAGES.iter().map(|(_, n)| *n).collect();
+            let dr = field(fy);
+            self.automation.controls.push(("Damage".into(), dr));
+            self.said(names[di]);
+            if let Some(n) = kit::stepper(p, ctx, dr, &names, di) {
+                let mut r = changed.clone().unwrap_or_else(|| rule.clone());
+                r.damage = (n > 0).then(|| DAMAGES[n].0.to_owned());
+                changed = Some(r);
+            }
+            if ctx.input.hover(&dr) {
+                self.automation_tip(
                 "Damage",
                 vec!["The damage type it is fought with. Picked for it takes the first one you can strike with.".into()],
             );
-        }
-        fy += 30.0 * k;
-        // Weapon.
-        p.text(&small, fx, fy + 5.0 * k, "Weapon");
-        self.said("Weapon");
-        let mut wnames: Vec<String> =
-            vec!["As the fight says".into(), "The best of my weapons".into()];
-        wnames.extend(view.weapons.iter().cloned());
-        if let WeaponPick::Named(n) = &rule.weapon {
-            if !wnames.iter().any(|w| w.eq_ignore_ascii_case(n)) {
-                wnames.push(n.clone());
             }
-        }
-        let wi = match &rule.weapon {
-            WeaponPick::Default => 0,
-            WeaponPick::Auto => 1,
-            WeaponPick::Named(n) => wnames
-                .iter()
-                .position(|w| w.eq_ignore_ascii_case(n))
-                .unwrap_or(0),
-        };
-        let wrefs: Vec<&str> = wnames.iter().map(String::as_str).collect();
-        let wr = field(fy);
-        self.automation.controls.push(("Weapon".into(), wr));
-        self.said(wrefs[wi]);
-        if let Some(n) = kit::stepper(p, ctx, wr, &wrefs, wi) {
-            let mut r = changed.clone().unwrap_or_else(|| rule.clone());
-            r.weapon = match n {
-                0 => WeaponPick::Default,
-                1 => WeaponPick::Auto,
-                n => WeaponPick::Named(wnames[n].clone()),
-            };
-            changed = Some(r);
-        }
-        if ctx.input.hover(&wr) {
-            self.automation_tip(
-                "Weapon",
-                vec![
-                    "The weapon taken up to fight it. As the fight says keeps what you hold."
-                        .into(),
-                ],
-            );
-        }
-        fy += 32.0 * k;
-        // Debuffs, cast first.
-        p.text(&small, fx, fy, "Debuffs cast first");
-        self.said("Debuffs cast first");
-        fy += 18.0 * k;
-        let col_w = fw / 2.0;
-        let label = small.colour(ctx.colours.text());
-        for (i, (key, name)) in DEBUFFS.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let r = Rect::new(
-                fx + col_w * (i % 2) as f32,
-                fy + 24.0 * k * (i / 2) as f32,
-                col_w,
-                22.0 * k,
-            );
-            let on = rule.debuffs.iter().any(|d| d == key);
-            let hit = Rect::new(r.x, r.y, 28.0 * k + p.measure(&label, name), r.h);
-            self.automation
-                .controls
-                .push((format!("debuff {name}"), hit));
-            self.said(name);
-            if let Some(now) = kit::check_row(p, ctx, r, on, &label, name) {
-                let mut rr = changed.clone().unwrap_or_else(|| rule.clone());
-                if now {
-                    rr.debuffs.push((*key).to_owned());
-                } else {
-                    rr.debuffs.retain(|d| d != key);
+            fy += 30.0 * k;
+            // Weapon.
+            p.text(&small, fx, fy + 5.0 * k, "Weapon");
+            self.said("Weapon");
+            let mut wnames: Vec<String> =
+                vec!["As the fight says".into(), "The best of my weapons".into()];
+            wnames.extend(view.weapons.iter().cloned());
+            if let WeaponPick::Named(n) = &rule.weapon {
+                if !wnames.iter().any(|w| w.eq_ignore_ascii_case(n)) {
+                    wnames.push(n.clone());
                 }
-                changed = Some(rr);
             }
+            let wi = match &rule.weapon {
+                WeaponPick::Default => 0,
+                WeaponPick::Auto => 1,
+                WeaponPick::Named(n) => wnames
+                    .iter()
+                    .position(|w| w.eq_ignore_ascii_case(n))
+                    .unwrap_or(0),
+            };
+            let wrefs: Vec<&str> = wnames.iter().map(String::as_str).collect();
+            let wr = field(fy);
+            self.automation.controls.push(("Weapon".into(), wr));
+            self.said(wrefs[wi]);
+            if let Some(n) = kit::stepper(p, ctx, wr, &wrefs, wi) {
+                let mut r = changed.clone().unwrap_or_else(|| rule.clone());
+                r.weapon = match n {
+                    0 => WeaponPick::Default,
+                    1 => WeaponPick::Auto,
+                    n => WeaponPick::Named(wnames[n].clone()),
+                };
+                changed = Some(r);
+            }
+            if ctx.input.hover(&wr) {
+                self.automation_tip(
+                    "Weapon",
+                    vec![
+                        "The weapon taken up to fight it. As the fight says keeps what you hold."
+                            .into(),
+                    ],
+                );
+            }
+            fy += 32.0 * k;
+            // Debuffs, cast first.
+            p.text(&small, fx, fy, "Debuffs cast first");
+            self.said("Debuffs cast first");
+            fy += 18.0 * k;
+            let col_w = fw / 2.0;
+            let label = small.colour(ctx.colours.text());
+            for (i, (key, name)) in DEBUFFS.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let r = Rect::new(
+                    fx + col_w * (i % 2) as f32,
+                    fy + 24.0 * k * (i / 2) as f32,
+                    col_w,
+                    22.0 * k,
+                );
+                let on = rule.debuffs.iter().any(|d| d == key);
+                let hit = Rect::new(r.x, r.y, 28.0 * k + p.measure(&label, name), r.h);
+                self.automation
+                    .controls
+                    .push((format!("debuff {name}"), hit));
+                self.said(name);
+                if let Some(now) = kit::check_row(p, ctx, r, on, &label, name) {
+                    let mut rr = changed.clone().unwrap_or_else(|| rule.clone());
+                    if now {
+                        rr.debuffs.push((*key).to_owned());
+                    } else {
+                        rr.debuffs.retain(|d| d != key);
+                    }
+                    changed = Some(rr);
+                }
+            }
+            fy += 24.0 * k * 3.0 + 6.0 * k;
         }
-        fy += 24.0 * k * 3.0 + 6.0 * k;
         for l in p.wrap(&small, &rule.sentence, fw) {
             p.text(&small, fx, fy, &l);
             fy += 16.0 * k;
@@ -1062,6 +1304,9 @@ impl Windows {
             }
             self.said(l);
         }
+        if turn_page {
+            self.automation.rule_more = !self.automation.rule_more;
+        }
         if let Some(r) = changed {
             let at = self.automation.rule_at;
             if let Some(slot) = self.automation.view.combat.rules.get_mut(at) {
@@ -1071,9 +1316,133 @@ impl Windows {
                 .combat_requests
                 .push(CombatRequest::SetRule {
                     at: Some(at),
-                    rule: r,
+                    rule: Box::new(r),
                 });
         }
+    }
+}
+
+impl Windows {
+    /// The editor's second page: how the chosen rule's monster is fought, from `at` down; where
+    /// it ends.
+    fn rule_manner(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        rule: &RuleView,
+        at: Rect,
+        changed: &mut Option<RuleView>,
+    ) -> f32 {
+        let k = p.scale;
+        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let (fx, fw) = (at.x, at.w);
+        let mut fy = at.y;
+        let label_w = 70.0 * k;
+        let damages: Vec<(&str, &str)> = std::iter::once(("", "None"))
+            .chain(
+                DAMAGES
+                    .iter()
+                    .copied()
+                    .filter(|(k, _)| !k.is_empty() && *k != "nether"),
+            )
+            .collect();
+        type Set = fn(&mut RuleView, &str);
+        // A stepper's label, what it offers, what the rule has, how to set it and its tip.
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], String, Set, &'a str);
+        let rows: [Row<'_>; 5] = [
+            (
+                "Style",
+                &STYLES,
+                rule.style.clone(),
+                |r, v| v.clone_into(&mut r.style),
+                "The kind of weapon or magic it is fought with.",
+            ),
+            (
+                "Height",
+                &HEIGHTS,
+                rule.height.clone().unwrap_or_default(),
+                |r, v| r.height = (!v.is_empty()).then(|| v.to_owned()),
+                "Where swings and shots at it are aimed.",
+            ),
+            (
+                "Power",
+                &POWERS,
+                rule.power.clone(),
+                |r, v| v.clone_into(&mut r.power),
+                "The power or accuracy of swings and shots at it.",
+            ),
+            (
+                "Vuln. too",
+                &damages,
+                rule.second_vulnerability.clone().unwrap_or_default(),
+                |r, v| r.second_vulnerability = (!v.is_empty()).then(|| v.to_owned()),
+                "A second vulnerability, cast after the first.",
+            ),
+            (
+                "Off hand",
+                &OFF_HANDS,
+                rule.off_hand.clone().unwrap_or_default(),
+                |r, v| r.off_hand = (!v.is_empty()).then(|| v.to_owned()),
+                "What is held beside a one-handed weapon while fighting it.",
+            ),
+        ];
+        for (label, choices, now, set, tip) in rows {
+            p.text(&small, fx, fy + 5.0 * k, label);
+            self.said(label);
+            let mut names: Vec<String> = choices.iter().map(|(_, n)| (*n).to_owned()).collect();
+            let found = choices.iter().position(|(key, _)| *key == now);
+            // A value only the file can give, such as 85 percent, stays on offer.
+            if found.is_none() {
+                names.push(format!("{now} percent"));
+            }
+            let i = found.unwrap_or(names.len() - 1);
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let r = Rect::new(fx + label_w, fy, (fw - label_w).min(240.0 * k), 24.0 * k);
+            self.automation.controls.push((label.into(), r));
+            self.said(refs[i]);
+            if let Some(n) = kit::stepper(p, ctx, r, &refs, i) {
+                if let Some((key, _)) = choices.get(n) {
+                    let mut next = changed.clone().unwrap_or_else(|| rule.clone());
+                    set(&mut next, key);
+                    *changed = Some(next);
+                }
+            }
+            if ctx.input.hover(&r) {
+                self.automation_tip(label, vec![tip.into()]);
+            }
+            fy += 29.0 * k;
+        }
+        let shapes = "Spell shapes (none ticked: any)";
+        p.text(&small, fx, fy, shapes);
+        self.said(shapes);
+        fy += 18.0 * k;
+        let col_w = fw / 3.0;
+        let label = small.colour(ctx.colours.text());
+        for (i, (key, name)) in SHAPES.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let r = Rect::new(
+                fx + col_w * (i % 3) as f32,
+                fy + 24.0 * k * (i / 3) as f32,
+                col_w,
+                22.0 * k,
+            );
+            let on = rule.shapes.iter().any(|s| s == key);
+            let hit = Rect::new(r.x, r.y, 28.0 * k + p.measure(&label, name), r.h);
+            self.automation
+                .controls
+                .push((format!("shape {name}"), hit));
+            self.said(name);
+            if let Some(ticked) = kit::check_row(p, ctx, r, on, &label, name) {
+                let mut next = changed.clone().unwrap_or_else(|| rule.clone());
+                if ticked {
+                    next.shapes.push((*key).to_owned());
+                } else {
+                    next.shapes.retain(|s| s != key);
+                }
+                *changed = Some(next);
+            }
+        }
+        fy + 24.0 * k * 2.0 + 6.0 * k
     }
 }
 

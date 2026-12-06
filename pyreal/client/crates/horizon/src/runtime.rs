@@ -1742,6 +1742,7 @@ impl HorizonFrontEnd {
                 }
                 key if options.combat_numbers.set(key, value) => {}
                 key if options.awareness.set(key, value) => {}
+                key if options.nav_marks.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         options.low_health = at;
@@ -2249,6 +2250,20 @@ impl HorizonFrontEnd {
         self.ui.windows.set_monster_weakness(name, words);
     }
 
+    /// How the navigation marks are drawn this frame: the player's settings while they are on, on
+    /// the game screen with the interface shown (as the selection's ring is); `None` otherwise.
+    #[must_use]
+    pub fn nav_marks_shown(&self) -> Option<crate::nav_marks::Settings> {
+        let s = self.ui.options.nav_marks;
+        (s.on && self.in_gameplay() && self.ui.hidden.is_none()).then_some(s)
+    }
+
+    /// Turn the navigation marks on or off, kept with the interface's settings: what a switch for
+    /// them outside the Settings window (a dashboard's) calls.
+    pub fn set_nav_markers(&mut self, on: bool) {
+        self.apply_settings(&[crate::nav_marks::setting(on)]);
+    }
+
     /// What the run controller says for the Automation window and the status strip this frame.
     pub fn set_automation(&mut self, view: crate::ui::panels::automation::AutomationView) {
         self.ui.windows.automation.view = view;
@@ -2315,6 +2330,58 @@ impl HorizonFrontEnd {
         self.ui.windows.automation.take_requests()
     }
 
+    /// The HUD's placements (`[dx, dy, scale]` by element) and the RynthAi panel's prefs (by
+    /// their names in its file) as they are: what a named layout keeps.
+    #[must_use]
+    pub fn layout_now(
+        &self,
+    ) -> (
+        std::collections::BTreeMap<String, [f32; 3]>,
+        std::collections::BTreeMap<String, String>,
+    ) {
+        let hud = self
+            .ui
+            .hud
+            .layout
+            .placements
+            .iter()
+            .filter(|(_, p)| !p.is_default())
+            .map(|(n, p)| (n.clone(), [p.dx, p.dy, p.scale]))
+            .collect();
+        (hud, self.ui.windows.rynthai.prefs_lines())
+    }
+
+    /// Put a named layout in force: the HUD's placements (an element it doesn't name goes back
+    /// where it starts) and the RynthAi panel's prefs it names, each kept in its own file.
+    pub fn set_layout(
+        &mut self,
+        hud: &std::collections::BTreeMap<String, [f32; 3]>,
+        panel: &std::collections::BTreeMap<String, String>,
+    ) {
+        let layout = &mut self.ui.hud.layout;
+        layout.placements = hud
+            .iter()
+            .map(|(n, [dx, dy, scale])| {
+                let scale = scale.clamp(
+                    crate::ui::layout::SCALE_RANGE.0,
+                    crate::ui::layout::SCALE_RANGE.1,
+                );
+                (
+                    n.clone(),
+                    crate::ui::layout::Placement {
+                        dx: *dx,
+                        dy: *dy,
+                        scale,
+                    },
+                )
+            })
+            .collect();
+        if let Err(e) = layout.save() {
+            tracing::warn!("the HUD layout loaded was not kept: {e}");
+        }
+        self.ui.windows.rynthai.set_prefs_lines(panel);
+    }
+
     /// What the Connect Claude window asked since the last call.
     pub fn take_connect_requests(
         &mut self,
@@ -2365,14 +2432,76 @@ impl HorizonFrontEnd {
         self.ui.windows.automation.take_combat_requests()
     }
 
-    /// Whether the Automation window is open on its Auto-Combat tab.
+    /// Whether the Automation window is open on its Auto-Combat tab, or the Monsters or Items
+    /// window is open: each shows the weapons carried.
     #[must_use]
     pub fn automation_combat_shown(&self) -> bool {
-        self.ui.windows.automation.tab == crate::ui::panels::automation::Tab::AutoCombat
-            && self
-                .ui
-                .windows
-                .is_open(crate::ui::panels::WindowId::Automation)
+        let windows = &self.ui.windows;
+        (windows.automation.tab == crate::ui::panels::automation::Tab::AutoCombat
+            && windows.is_open(crate::ui::panels::WindowId::Automation))
+            || windows.is_open(crate::ui::panels::WindowId::Monsters)
+            || windows.is_open(crate::ui::panels::WindowId::Items)
+    }
+
+    /// Whether the Items window wants the lists now, while it is open.
+    pub fn items_wanted(&mut self) -> bool {
+        let windows = &mut self.ui.windows;
+        windows.is_open(crate::ui::panels::WindowId::Items) && windows.item_rules.view_wanted()
+    }
+
+    /// The Items window's lists as the client has them.
+    pub fn set_items_view(&mut self, view: crate::ui::panels::item_rules::ItemsView) {
+        self.ui.windows.item_rules.set_view(view);
+    }
+
+    /// The monsters the Monsters window asks about now, while it is open.
+    pub fn monster_facts_wanted(&mut self) -> Option<Vec<String>> {
+        let windows = &mut self.ui.windows;
+        if !windows.is_open(crate::ui::panels::WindowId::Monsters) {
+            return None;
+        }
+        windows.monster_rules.facts_wanted()
+    }
+
+    /// What the client knows of the monsters the Monsters window asked about.
+    pub fn set_monster_facts(&mut self, facts: crate::ui::panels::monster_rules::MonsterFacts) {
+        self.ui.windows.monster_rules.set_facts(facts);
+    }
+
+    /// Whether the Navigation window is open, and so wants the route open in it.
+    #[must_use]
+    pub fn navigation_shown(&self) -> bool {
+        self.ui
+            .windows
+            .is_open(crate::ui::panels::WindowId::Navigation)
+    }
+
+    /// The route open in the Navigation window, as the client holds it.
+    pub fn set_navigation(&mut self, view: crate::ui::panels::navigation::NavView) {
+        self.ui.windows.navigation.set_view(view);
+    }
+
+    /// The Loot Editor's requests of the loot profiles' files, and its tests, since the last call.
+    pub fn take_loot_editor_requests(
+        &mut self,
+    ) -> Vec<crate::ui::panels::loot_editor::LootEditRequest> {
+        self.ui.windows.loot_editor.take_requests()
+    }
+
+    /// What came of a Loot Editor file request.
+    pub fn loot_editor_answer(&mut self, a: crate::ui::panels::loot_editor::LootEditAnswer) {
+        self.ui.windows.loot_editor.answer(a);
+    }
+
+    /// What the Loot Editor's test of the profile as edited found.
+    pub fn set_loot_tested(&mut self, t: crate::ui::panels::loot_editor::LootTestView) {
+        self.ui.windows.loot_editor.set_tested(t);
+    }
+
+    /// Opens the Loot Editor, on profile `profile` when one is named: RynthAi's dashboard's
+    /// Loot row opens it here.
+    pub fn open_loot_editor(&mut self, profile: Option<&str>) {
+        self.ui.windows.open_loot_editor(profile);
     }
 
     /// Whether the Automation window's Low-Power switch is ticked for the character.

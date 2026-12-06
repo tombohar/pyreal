@@ -782,9 +782,11 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 1456;
+pub const FRAME_SIZE: u64 = 1984;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
+/// Where the navigation marks lie in the frame uniform: last, after the pictures' mip bias.
+const NAV_AT: usize = 1456;
 /// The most shadows' pools of darkness a frame lays.
 pub const UMBRAE: usize = 8;
 /// A shadow's pool of darkness's radius, metres.
@@ -1009,6 +1011,120 @@ pub struct WaypointMark {
     pub way: glam::Vec2,
     /// The object it rings, by number, which it is not laid over.
     pub around: Option<u32>,
+}
+
+/// The most navigation marks a frame lays: the frame uniform holds this many.
+pub const NAV_MARKS: usize = 16;
+
+/// The picture inside a navigation mark's ring, by what its route point does there
+/// (`tonemap.wgsl`'s `NAV_GLYPH_` codes).
+pub mod nav_glyph {
+    /// A point walked to: a dot.
+    pub const POINT: u32 = 0;
+    /// A wait: two bars.
+    pub const PAUSE: u32 = 1;
+    /// A portal used: a diamond.
+    pub const PORTAL: u32 = 2;
+    /// A recall cast: a ring in the ring, round a dot.
+    pub const RECALL: u32 = 3;
+    /// A jump: a chevron the way it leaps.
+    pub const JUMP: u32 = 4;
+    /// Someone or something used (a vendor, a person): a square.
+    pub const USE: u32 = 5;
+    /// A line said in chat: three dots.
+    pub const CHAT: u32 = 6;
+}
+
+/// One navigation mark: a ring laid on the ground at a route's point, as the selection's ring is,
+/// in its own colour, with a picture inside for what the point does, and a dashed trail on the
+/// ground to the mark before it when the two follow each other on the route.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NavMarkDraw {
+    /// Where it lies, render space.
+    pub at: glam::Vec3,
+    /// Metres from its middle to its rim; the frame grows it to stay a few pixels wide far off.
+    pub radius: f32,
+    /// Its colour, packed `0xAABBGGRR` as [`Selection::colour`] is.
+    pub colour: u32,
+    /// Its picture ([`nav_glyph`]).
+    pub glyph: u32,
+    /// A jump's way, radians clockwise from north.
+    pub heading: f32,
+    /// The point walked to next: its ring turns with stars, as the selection's does.
+    pub next: bool,
+    /// A trail runs on the ground from the mark before it in [`NavMarks::marks`] to it.
+    pub joined: bool,
+}
+
+/// The navigation marks laid this frame: the first `count` of `marks`, in the route's order.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NavMarks {
+    pub marks: [NavMarkDraw; NAV_MARKS],
+    pub count: usize,
+}
+
+impl NavMarks {
+    /// The marks laid.
+    #[must_use]
+    pub fn laid(&self) -> &[NavMarkDraw] {
+        &self.marks[..self.count.min(NAV_MARKS)]
+    }
+
+    /// Lay no marks.
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    /// Lay `mark` after the others; false, and nothing laid, once [`NAV_MARKS`] are.
+    pub fn push(&mut self, mark: NavMarkDraw) -> bool {
+        if self.count >= NAV_MARKS {
+            return false;
+        }
+        self.marks[self.count] = mark;
+        self.count += 1;
+        true
+    }
+
+    /// The frame uniform's rows for them: the count, then each mark's middle and radius (grown to
+    /// stay `NAV_MARK_PIXELS` wide for a camera at `eye` with vertical field of view `fov_y` on a
+    /// target `height` pixels tall), then each one's colour, picture and flags, and a jump's way.
+    #[must_use]
+    pub fn frame_rows(
+        &self,
+        eye: glam::Vec3,
+        fov_y: f32,
+        height: u32,
+    ) -> ([u32; 4], [[f32; 4]; NAV_MARKS], [[u32; 4]; NAV_MARKS]) {
+        let mut places = [[0.0; 4]; NAV_MARKS];
+        let mut styles = [[0; 4]; NAV_MARKS];
+        let laid = self.laid();
+        for (i, m) in laid.iter().enumerate() {
+            let radius = nav_mark_radius(m.radius, m.at.distance(eye), fov_y, height);
+            places[i] = m.at.extend(radius).to_array();
+            styles[i] = [
+                m.colour,
+                (m.glyph & 0xFF) | (u32::from(m.next) << 8) | (u32::from(m.joined) << 9),
+                m.heading.to_bits(),
+                0,
+            ];
+        }
+        #[allow(clippy::cast_possible_truncation)] // at most NAV_MARKS
+        ([laid.len() as u32, 0, 0, 0], places, styles)
+    }
+}
+
+/// The fewest pixels across a navigation mark's radius stays, however far off it lies.
+pub const NAV_MARK_PIXELS: f32 = 9.0;
+
+/// A navigation mark's radius `radius` for a camera `distance` metres off with vertical field of
+/// view `fov_y` on a target `height` pixels tall: as asked near by, grown far off to stay
+/// [`NAV_MARK_PIXELS`] wide.
+#[must_use]
+pub fn nav_mark_radius(radius: f32, distance: f32, fov_y: f32, height: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)] // target sizes are a few thousand
+    let per_px =
+        distance * 2.0 * pyreal_primitives::num::math::tanf(fov_y * 0.5) / height.max(1) as f32;
+    radius.max(NAV_MARK_PIXELS * per_px)
 }
 
 /// What the cull pass kept in the last frame read back.
@@ -1347,6 +1463,8 @@ pub struct Renderer {
     pub waypoint: Option<WaypointMark>,
     /// The teleport aim's mark, while an administrator aims one.
     pub tele: Option<TeleMark>,
+    /// The navigation marks: rings on the ground at a route's points, while one is shown.
+    pub nav: NavMarks,
     /// The mud picture the bed is drawn with under water drawn as water: its slot and repeats a
     /// metre ([`crate::world::set_bed_picture`]).
     pub bed: Option<(u32, f32)>,
@@ -3814,6 +3932,7 @@ impl Renderer {
             selection: Selection::default(),
             waypoint: None,
             tele: None,
+            nav: NavMarks::default(),
             bed: None,
             cliff_rock: None,
             oit: false,
@@ -5036,6 +5155,19 @@ impl Renderer {
         }
         // The pictures' mip bias.
         f32s(&mut frame, &[mip_bias, 0.0, 0.0, 0.0]);
+        // The navigation marks: how many, each one's middle and radius, then each one's colour,
+        // picture, flags and a jump's way.
+        let (count, places, styles) = self.nav.frame_rows(camera.position, camera.fov_y, height);
+        frame.resize(NAV_AT, 0);
+        for word in count {
+            frame.extend_from_slice(&word.to_le_bytes());
+        }
+        for row in places {
+            f32s(&mut frame, &row);
+        }
+        for word in styles.iter().flatten() {
+            frame.extend_from_slice(&word.to_le_bytes());
+        }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
 

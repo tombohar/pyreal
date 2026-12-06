@@ -89,21 +89,22 @@ pub enum InputKind {
     Command,
     /// An action in the game: an attack, a cast, a use, a target chosen, a stance or a wield.
     Action,
-    /// The player moved the camera.
+    /// The player moved the camera alone: they are at the keyboard, and automation goes on.
     Camera,
     /// Any other key or click.
     Other,
 }
 
 impl InputKind {
-    /// Whether it takes the controls from automation for a few seconds: the player's movement and
-    /// camera, and their game actions only while [`PLAYER_ACTIONS_TAKE_CONTROLS`] is on.
+    /// Whether it takes the controls from automation for a few seconds: the player's movement of
+    /// the character, and their game actions only while [`PLAYER_ACTIONS_TAKE_CONTROLS`] is on.
+    /// The camera never does.
     #[must_use]
     pub const fn takes_controls(self) -> bool {
         match self {
-            Self::Movement | Self::Camera => true,
+            Self::Movement => true,
             Self::WorldClick | Self::Action => PLAYER_ACTIONS_TAKE_CONTROLS,
-            Self::Command | Self::Other => false,
+            Self::Camera | Self::Command | Self::Other => false,
         }
     }
 }
@@ -910,6 +911,15 @@ impl<W: World> Automation<W> {
             });
             s.activity.set_live(live);
         }
+        let view = View { now, world: &obs };
+        let on = &self.on;
+        let run = self.slots.iter_mut().find_map(|s| {
+            let running = s.activity.feature().is_some_and(|f| {
+                on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
+            });
+            running.then(|| s.activity.buff_run(&view)).flatten()
+        });
+        obs.buff_run = run;
         let view = View { now, world: &obs };
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {

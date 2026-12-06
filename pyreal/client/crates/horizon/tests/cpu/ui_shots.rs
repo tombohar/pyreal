@@ -10971,6 +10971,7 @@ fn draw_auto_combat_for_a_person_to_look_at() {
         },
         debuffs: r.debuffs.iter().map(|d| d.key().to_owned()).collect(),
         sentence: r.sentence(),
+        ..RuleView::default()
     };
     // The page as the shell makes it from the sample fight, with the drudge selected.
     let page = |f: &Fight, tested: Vec<String>| {
@@ -10987,6 +10988,7 @@ fn draw_auto_combat_for_a_person_to_look_at() {
             then: "Stays where it stopped, at peace.".into(),
         },
         hunt: pyreal_horizon::ui::panels::automation::HuntView::default(),
+        reach: None,
     }
     };
     let show = |h: &mut Harness, f: &Fight, tested: Vec<String>| {
@@ -12011,6 +12013,7 @@ fn draw_keep_hunting_for_a_person_to_look_at() {
                 then: "Logs out 5 minutes after it stops.".into(),
             },
             hunt: pyreal_horizon::ui::panels::automation::HuntView::default(),
+            reach: None,
         };
     };
     let shot = |h: &mut Harness, st: &GameState, id: WindowId, name: &str| {
@@ -13092,6 +13095,7 @@ fn draw_hunting_for_a_person_to_look_at() {
                 then: "Stays where it stopped, at peace.".into(),
             },
             hunt,
+            reach: None,
         };
     };
     let view = |b: &Beat, routes: bool| {

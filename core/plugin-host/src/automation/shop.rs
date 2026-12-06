@@ -320,12 +320,12 @@ impl Kept {
     }
 }
 
-/// The character's ledger file, beside its settings: `<world>/<character>.shop-ledger.txt`.
+/// The character's ledger file, in the server's `AutoTrade` folder:
+/// `<server>/AutoTrade/<character>.shop-ledger.txt`.
 #[must_use]
 pub fn ledger_file(f: &super::files::layout::Files) -> PathBuf {
     use super::files::layout::safe_name;
-    f.root
-        .join(safe_name(&f.world))
+    f.trade_dir()
         .join(format!("{}.shop-ledger.txt", safe_name(&f.character)))
 }
 
@@ -470,7 +470,7 @@ mod tests {
             "Thistledown",
             "Sir O'Brien",
         );
-        assert!(ledger_file(&f).ends_with("Thistledown/Sir O'Brien.shop-ledger.txt"));
+        assert!(ledger_file(&f).ends_with("Thistledown/AutoTrade/Sir O'Brien.shop-ledger.txt"));
     }
 
     #[test]

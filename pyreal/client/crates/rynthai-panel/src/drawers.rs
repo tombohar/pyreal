@@ -1,20 +1,24 @@
 //! The drawers on the panel's edges, as RynthAi's `DrawSide` and `DrawerPanel` draw them: a strip
-//! of tabs on each edge (Ranges, Loaded files, Patrol and the Mini Remote on the left, My settings
-//! on the right, each movable to the other edge), and the open drawer of each side sliding out
-//! beside its tabs.
+//! of tabs on each edge (Ranges, Loaded files, Patrol and the Mini Remote on the left, Recharge
+//! and My settings on the right, each movable to the other edge), and the open drawer of each
+//! side sliding out beside its tabs. Recharge is this client's own drawer.
 //!
 //! RynthAi's Ranges, Patrol and My settings bodies are the Settings panel's rows (RynthCore draws
 //! them); here they are the kit's sliders, choices and boxes, so they look like the client's own
 //! settings. A row the host has no setting for is drawn greyed and says so.
 
+use std::cell::RefCell;
+
 use pyreal_ui_kit::draw::{Argb, Rect};
+use pyreal_ui_kit::input::vk;
+use pyreal_ui_kit::paint::Align;
 use pyreal_ui_kit::widgets;
 
 use crate::dash::{chip_button, show, slot, CHIP, RADIUS};
 use crate::glyphs::Glyph;
 use crate::icons::{mix, Canvas};
 use crate::interface::{
-    Drawer, FileKind, Key, Output, Popup, Request, Setting, Side, State, View, Window,
+    Drawer, FileKind, FileRow, Key, Output, Popup, Request, Setting, Side, State, View, Window,
 };
 use crate::theme::{fixed, Theme};
 use crate::ui::{Face, Ui};
@@ -58,6 +62,12 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             None,
             "Mini Remote: session rates, attack target, summon, item slots, toggles, bank, rebuff.",
         ),
+        Drawer::Recharge => (
+            Glyph::Battery,
+            "RECHARGE",
+            Some("percent"),
+            "Recharge: the health, stamina and mana lines in and out of fights, and No recharge for now.",
+        ),
         Drawer::Pinned => (
             Glyph::Sliders,
             "MY SETTINGS",
@@ -76,6 +86,8 @@ pub const fn width(d: Drawer) -> f32 {
         Drawer::Pinned => 300.0,
         Drawer::Files => 240.0,
         Drawer::Remote => 216.0,
+        // Two columns, so all of it fits under the panel, and the margins and gap between.
+        Drawer::Recharge => RECHARGE_W[0] + RECHARGE_W[1] + COLUMN_GAP + 16.0,
     }
 }
 
@@ -289,27 +301,36 @@ fn tabs(
 /// The height of a drawer's body, in screen pixels.
 fn body_height(ui: &Ui<'_, '_, '_>, view: &View, state: &State, d: Drawer) -> f32 {
     let row = ui.px(ROW);
+    let settings = |of: &[Setting]| of.iter().map(|s| setting_height(ui, view, *s)).sum::<f32>();
     match d {
         Drawer::Files => 6.0 * ui.px(22.0) + 5.0 * ui.px(4.0),
-        Drawer::Ranges => ui.px(MONSTER_H) + ui.px(6.0) + 6.0 * row,
+        Drawer::Ranges => ui.px(MONSTER_H) + ui.px(6.0) + settings(&RANGES),
         Drawer::Patrol => {
             let routes = view.patrol.routes.len().max(1);
             let n = f32::from(u16::try_from(routes.min(8)).unwrap_or(8));
             ui.px(26.0)
                 + ui.px(SECTION)
-                + 6.0 * row
+                + settings(&PATROL)
                 + 2.0 * ui.px(SECTION)
                 + 2.0 * row
                 + ui.px(SECTION)
                 + n * ui.px(20.0)
         }
         Drawer::Remote => remote_height(ui, view),
+        Drawer::Recharge => RECHARGE
+            .iter()
+            .map(|column| {
+                column
+                    .iter()
+                    .map(|(_, list)| ui.px(SECTION) + settings(list))
+                    .sum::<f32>()
+            })
+            .fold(0.0_f32, f32::max),
         Drawer::Pinned => {
             if state.prefs.pinned.is_empty() {
                 ui.px(64.0)
             } else {
-                let n = f32::from(u16::try_from(state.prefs.pinned.len()).unwrap_or(u16::MAX));
-                n * row
+                settings(&state.prefs.pinned)
             }
         }
     }
@@ -371,6 +392,7 @@ fn panel(
         Drawer::Files => files(ui, &mut c, view, state, out, x0, y, w),
         Drawer::Patrol => patrol(ui, &mut c, view, state, out, x0, y, w),
         Drawer::Remote => remote(ui, &mut c, view, state, out, x0, y, w),
+        Drawer::Recharge => recharge(ui, &mut c, view, out, x0, y),
         Drawer::Pinned => pinned(ui, &mut c, view, state, out, x0, y, w),
     }
     show(ui, state, slot::DRAWER_ART[i], &c.ops, visible);
@@ -456,6 +478,11 @@ pub enum Kind {
 /// A setting's label, how it is set and its tooltip.
 #[must_use]
 pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
+    const PERCENT: Kind = Kind::Range {
+        lo: 0.0,
+        hi: 100.0,
+        step: 1.0,
+    };
     const COVERAGE: &[&str] = &[
         "Whole dungeon",
         "Loops only",
@@ -479,7 +506,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 20.0,
                 step: 0.1,
             },
-            "How near a route's point counts as reached.",
+            "How near a route's point, or a leader followed, counts as reached.",
         ),
         Setting::RingRange => (
             "Ring range",
@@ -497,7 +524,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 50.0,
                 step: 1.0,
             },
-            "How near it walks to a monster before attacking.",
+            "RynthAi's combat never reads this: the attack itself walks you in.",
         ),
         Setting::Blast => (
             "Blast (0 = off)",
@@ -506,7 +533,8 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 100.0,
                 step: 1.0,
             },
-            "How many monsters near together make it cast a blast.",
+            "A monster counts toward a blast out to this far; 0 sets no limit of its own: the \
+             fight's range counts.",
         ),
         Setting::CorpseRange => (
             "Corpse range",
@@ -554,6 +582,108 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             },
             "How far from the walls it walks.",
         ),
+        Setting::HealAt => (
+            "Heal At",
+            PERCENT,
+            "In a fight, health under this percent is restored.",
+        ),
+        Setting::EmergencyHealAt => (
+            "Emergency Heal At",
+            PERCENT,
+            "Under this health percent, kits and potions come first. 0 = off.",
+        ),
+        Setting::StaminaToHealthAt => (
+            "Stamina To Health At",
+            PERCENT,
+            "Under this health percent, Stamina to Health goes first. 0 = never cast it.",
+        ),
+        Setting::StaminaToHealthStamina => (
+            "Stamina To Health Min Stamina",
+            PERCENT,
+            "Stamina to Health is cast only while stamina is over this percent.",
+        ),
+        Setting::RestamAt => (
+            "Re-stam At",
+            PERCENT,
+            "In a fight, stamina under this percent is restored.",
+        ),
+        Setting::RestamTo => (
+            "Re-stam To",
+            PERCENT,
+            "A recharge begun under Re-stam At goes on up to this stamina. 0 = one recharge.",
+        ),
+        Setting::GetManaAt => (
+            "Get Mana At",
+            PERCENT,
+            "In a fight, mana under this percent is restored. Never set, it is 40 with a magic \
+             skill trained, and mana isn't watched without one.",
+        ),
+        Setting::TopHp => (
+            "Top HP",
+            PERCENT,
+            "Between fights, health under this percent is topped off.",
+        ),
+        Setting::TopStam => (
+            "Top Stam",
+            PERCENT,
+            "Between fights, stamina under this percent is topped off.",
+        ),
+        Setting::TopMana => (
+            "Top Mana",
+            PERCENT,
+            "Between fights, mana under this percent is topped off.",
+        ),
+        Setting::NoHealthRecharge => (
+            "No health recharge",
+            Kind::Check,
+            "Health isn't recharged for now. The settings are kept, and Emergency Heal At still \
+             heals.",
+        ),
+        Setting::NoStaminaRecharge => (
+            "No stamina recharge",
+            Kind::Check,
+            "Stamina isn't recharged for now. The settings are kept.",
+        ),
+        Setting::NoManaRecharge => (
+            "No mana recharge",
+            Kind::Check,
+            "Mana isn't recharged for now. The settings are kept.",
+        ),
+        Setting::HealOthers => (
+            "Heal Others",
+            PERCENT,
+            "A fellow's or your other character's health under this percent is healed with Heal \
+             Other, when it is in view within 20 metres. Your own vitals come first. 0 = off.",
+        ),
+        Setting::RestamOthers => (
+            "Re-stam Others",
+            PERCENT,
+            "A fellow's or your other character's stamina under this percent is restored with \
+             Revitalize Other, in view within 20 metres. 0 = off.",
+        ),
+        Setting::InfuseOthers => (
+            "Infuse Others",
+            PERCENT,
+            "A fellow's or your other character's mana under this percent is restored with Mana \
+             Boost Other, in view within 20 metres. 0 = off.",
+        ),
+        Setting::RecoveryRetry => (
+            "Recovery Retry (ms)",
+            Kind::Range {
+                lo: 1000.0,
+                hi: 5000.0,
+                step: 100.0,
+            },
+            "A heal, Revitalize, Stamina to Health or Stamina to Mana the server refuses for mana \
+             is cast again after this long, up to 20 times, while Mana Conversion may roll its \
+             cost lower. Untrained, casting waits 10 seconds. Pyreal casts at most once a second.",
+        ),
+        Setting::FailsafeRecall => (
+            "HP Failsafe Recall",
+            Kind::Check,
+            "Under Emergency Heal At with no heal landing, after the jump that breaks a stuck \
+             cast, cast Lifestone Recall too.",
+        ),
         Setting::WalkIntoRooms => (
             "Walk into rooms from",
             Kind::Range {
@@ -575,6 +705,193 @@ pub fn snap(v: f32, lo: f32, hi: f32, step: f32) -> f32 {
     (lo + ((v - lo) / step).round() * step).clamp(lo, hi)
 }
 
+/// The height under a number's label that its slider takes.
+const SLIDER_H: f32 = 20.0;
+/// The width of the box a number is typed into.
+const NUMBER_W: f32 = 64.0;
+
+/// How tall `s`'s row is: a number the host has takes a second line, for its slider.
+fn setting_height(ui: &Ui<'_, '_, '_>, view: &View, s: Setting) -> f32 {
+    match (spec(s).1, view.setting(s)) {
+        (Kind::Range { .. }, Some(_)) => ui.px(ROW) + ui.px(SLIDER_H),
+        _ => ui.px(ROW),
+    }
+}
+
+/// `v` as its box shows it: with the decimals `step` needs.
+fn number(v: f32, step: f32) -> String {
+    if step >= 1.0 {
+        format!("{v:.0}")
+    } else if (step * 10.0).fract() < 1e-3 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// The number typed as `text`, on its steps within its range; `None` for what is no number.
+fn typed_number(text: &str, lo: f32, hi: f32, step: f32) -> Option<f32> {
+    text.trim()
+        .replace(',', ".")
+        .parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .map(|n| snap(n, lo, hi, step))
+}
+
+/// A number being typed into a range's box. Kept here rather than in [`State`]: a running client
+/// takes a rebuilt panel only while `State` keeps its shape.
+struct Typing {
+    /// The box: the drawer it is in and its setting.
+    of: (Drawer, Setting),
+    text: String,
+    /// What the box showed when it took the keyboard.
+    was: String,
+    /// The press that gave it the keyboard is still down.
+    taking: bool,
+    /// The left button was down when the box was last drawn.
+    down: bool,
+    /// When it was last drawn: one not drawn for a while (its drawer closed) is forgotten.
+    at: f64,
+}
+
+/// How long a box may go undrawn and keep what was typed into it, in seconds.
+const TYPING_KEPT: f64 = 0.5;
+
+thread_local! {
+    static TYPING: RefCell<Vec<Typing>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A box showing `shown` that a number can be typed into. A click gives it the keyboard with the
+/// number selected, so typing replaces it; Enter or a press anywhere else enters it and Escape
+/// leaves it as it was. The text to enter, on the frame it is entered.
+fn number_box(
+    ui: &mut Ui<'_, '_, '_>,
+    of: (Drawer, Setting),
+    r: Rect,
+    shown: &str,
+) -> Option<String> {
+    const ID: u32 = 1;
+    let now = ui.time();
+    let down = ui.ctx.input.down[0];
+    let held = TYPING.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|t| now - t.at < TYPING_KEPT);
+        let i = all.iter().position(|t| t.of == of)?;
+        Some(all.remove(i))
+    });
+    let Some(mut typing) = held else {
+        let mut text = shown.to_owned();
+        let mut focus = 0;
+        widgets::text_box_aligned(ui.p, ui.ctx, r, &mut text, &mut focus, ID, Align::Right);
+        if focus == ID {
+            select_all(ui, &text);
+            TYPING.with(|all| {
+                all.borrow_mut().push(Typing {
+                    of,
+                    text,
+                    was: shown.to_owned(),
+                    taking: down,
+                    down,
+                    at: now,
+                });
+            });
+        }
+        return None;
+    };
+    // A press elsewhere enters it, whatever control took the press.
+    let (mx, my) = ui.ctx.input.mouse;
+    if down && !typing.down && !r.contains(mx, my) {
+        let mut focus = 0;
+        widgets::text_box_aligned(
+            ui.p,
+            ui.ctx,
+            r,
+            &mut typing.text,
+            &mut focus,
+            ID,
+            Align::Right,
+        );
+        return (typing.text != typing.was).then_some(typing.text);
+    }
+    let escaped = ui.ctx.input.keys.contains(&vk::ESCAPE);
+    let before = typing.text.clone();
+    let mut focus = ID;
+    let entered = widgets::text_box_aligned(
+        ui.p,
+        ui.ctx,
+        r,
+        &mut typing.text,
+        &mut focus,
+        ID,
+        Align::Right,
+    );
+    if entered || focus != ID {
+        return (!escaped && typing.text != typing.was).then_some(typing.text);
+    }
+    if typing.taking {
+        if typing.text == before {
+            select_all(ui, &typing.text);
+            typing.taking = down;
+        } else {
+            typing.taking = false;
+        }
+    }
+    typing.down = down;
+    typing.at = now;
+    TYPING.with(|all| all.borrow_mut().push(typing));
+    None
+}
+
+/// Selects the whole of the line that has the keyboard.
+fn select_all(ui: &mut Ui<'_, '_, '_>, text: &str) {
+    ui.ctx.input.edit.anchor = 0;
+    ui.ctx.input.edit.caret = text.chars().count();
+}
+
+/// A number's setting on two lines: its label and a box to type the number into, then a slider
+/// the drawer's whole width.
+#[allow(clippy::too_many_arguments)]
+fn range_row(
+    ui: &mut Ui<'_, '_, '_>,
+    out: &mut Output,
+    of: (Drawer, Setting),
+    v: f32,
+    (lo, hi, step): (f32, f32, f32),
+    x0: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let t = ui.t;
+    let h = ui.px(ROW);
+    let (label, _, tip) = spec(of.1);
+    let lf = ui.style(Face::Narrow11, t.dim, 0.0);
+    let tw = ui.text(lf, x0, y, h, label);
+    let bw = ui.px(NUMBER_W);
+    let field = Rect::new(x0 + w - bw, y + ui.px(2.0), bw, h - ui.px(4.0));
+    let track = Rect::new(x0 + ui.px(6.0), y + h, w - ui.px(12.0), ui.px(SLIDER_H));
+    labelled(ui, label, Rect::new(x0, y, tw, h), field);
+    ui.note(&format!("setting {label}"), track);
+    if ui.ctx.over_quiet(&Rect::new(x0, y, w, h + track.h)) {
+        ui.tip(label, &[tip, "Type a number and press Enter, or drag."]);
+    }
+    let mut set = |n: f32| {
+        if (n - v).abs() > f32::EPSILON {
+            out.requests.push(Request::Set(of.1, n));
+        }
+    };
+    if let Some(text) = number_box(ui, of, field, &number(v, step)) {
+        if let Some(n) = typed_number(&text, lo, hi, step) {
+            set(n);
+        }
+    }
+    let at = (v - lo) / (hi - lo).max(f32::EPSILON);
+    if let Some(at) = widgets::track_slider(ui.p, ui.ctx, track, at) {
+        set(snap(lo + at * (hi - lo), lo, hi, step));
+    }
+    y + h + track.h
+}
+
 /// A setting's row: its label, its control, greyed where the host has no such setting.
 #[allow(clippy::too_many_arguments)]
 fn setting_row(
@@ -582,7 +899,7 @@ fn setting_row(
     c: &mut Canvas,
     view: &View,
     out: &mut Output,
-    s: Setting,
+    (d, s): (Drawer, Setting),
     x0: f32,
     y: f32,
     w: f32,
@@ -591,11 +908,17 @@ fn setting_row(
     let h = ui.px(ROW);
     let (label, kind, tip) = spec(s);
     let value = view.setting(s);
+    if let (Some(v), Kind::Range { lo, hi, step }) = (value, kind) {
+        return range_row(ui, out, (d, s), v, (lo, hi, step), x0, y, w);
+    }
     let usable = value.is_some();
     let lf = ui.style(Face::Narrow11, if usable { t.dim } else { t.faint }, 0.0);
-    // One column for every setting's label, wide enough for the longest.
+    // One column for the labels, wide enough for the longest: each of the Recharge drawer's
+    // columns, whose names run longer, keeps one of its own.
+    let group = recharge_column(s);
     let longest = Setting::ALL
         .iter()
+        .filter(|s| recharge_column(**s) == group)
         .map(|s| ui.measure(&lf, spec(*s).0))
         .fold(0.0_f32, f32::max);
     let lw = (w * 0.46).max(longest + ui.px(8.0)).round();
@@ -620,25 +943,14 @@ fn setting_row(
         ui.text(df, control.x + ui.px(6.0), y, h, "\u{2014}");
         return y + h;
     };
-    let hit = ui.hit(&format!("setting {label}"), row, true);
-    if hit.over {
+    // The row only shows the tooltip: a press on it is left for the control, which takes it.
+    ui.note(&format!("setting {label}"), row);
+    if ui.ctx.over_quiet(&row) {
         ui.tip(label, &[tip]);
     }
     match kind {
-        Kind::Range { lo, hi, step } => {
-            let whole = step >= 1.0;
-            let got = if whole {
-                widgets::slider_whole(ui.p, ui.ctx, control, v, lo, hi)
-            } else {
-                widgets::slider(ui.p, ui.ctx, control, v, lo, hi)
-            };
-            if let Some(n) = got {
-                let n = snap(n, lo, hi, step);
-                if (n - v).abs() > f32::EPSILON {
-                    out.requests.push(Request::Set(s, n));
-                }
-            }
-        }
+        // A number the host has returned above, on its own two lines.
+        Kind::Range { .. } => {}
         Kind::Choice(names) => {
             let at = usize::try_from(pyreal_primitives::num::to_i32(v.max(0.0).round()))
                 .unwrap_or(0)
@@ -712,7 +1024,7 @@ fn ranges(
     );
     y += h + ui.px(6.0);
     for s in RANGES {
-        y = setting_row(ui, c, view, out, s, x0, y, w);
+        y = setting_row(ui, c, view, out, (Drawer::Ranges, s), x0, y, w);
     }
 }
 
@@ -751,7 +1063,10 @@ fn files(
         .ceil()
         + ui.px(8.0);
     for (kind, label) in FILE_ROWS {
-        let row = view.file(kind).cloned().unwrap_or_default();
+        let row = view.file(kind).cloned().unwrap_or_else(|| FileRow {
+            not: Some(missing_row(kind).to_owned()),
+            ..FileRow::default()
+        });
         let usable = row.not.is_none();
         let tw = ui.text(lf, x0, y, h, label);
         let extra = match kind {
@@ -860,7 +1175,7 @@ fn files(
         let at = Rect::new(bx, y, h, h);
         let hit = ui.hit(&format!("file menu {label}"), at, true);
         if hit.over {
-            ui.tip_text("This file's buttons: Open folder, Reload.");
+            ui.tip_text(&file_menu_tip(&row));
         }
         if hit.click {
             state.popup = Some((Popup::Files(kind), (bx, y + h + ui.px(2.0))));
@@ -876,6 +1191,26 @@ fn files(
         );
         y += h + gap;
     }
+}
+
+/// A file menu key's tooltip: the menu's rows that can be used for this file.
+#[must_use]
+pub fn file_menu_tip(row: &FileRow) -> String {
+    let usable: Vec<&str> = crate::interface::FileVerb::ALL
+        .iter()
+        .filter(|v| row.can(**v))
+        .map(|v| crate::menus::verb_words(*v))
+        .collect();
+    if usable.is_empty() {
+        "This file's menu: nothing in it can be used now.".to_owned()
+    } else {
+        format!("This file's menu: {}.", usable.join(", "))
+    }
+}
+
+/// Why a row the host gives nothing for can't be used.
+const fn missing_row(_kind: FileKind) -> &'static str {
+    "No character in the world."
 }
 
 fn title_case(s: &str) -> String {
@@ -984,7 +1319,7 @@ fn patrol(
     y += ui.px(26.0);
     y = section(ui, c, "SETTINGS", x0, y, w);
     for s in PATROL {
-        y = setting_row(ui, c, view, out, s, x0, y, w);
+        y = setting_row(ui, c, view, out, (Drawer::Patrol, s), x0, y, w);
     }
     y = section(ui, c, "THIS DUNGEON", x0, y, w);
     let lf = ui.style(Face::Narrow11, t.dim, 0.0);
@@ -1255,13 +1590,14 @@ fn remote(
     }
     y += 5.0 * ui.px(30.0) + ui.px(6.0);
 
-    // Rebuff and translate: not in Pyreal yet.
+    // Rebuff (both keys: Pyreal's recasts the item buffs and banes with the rest), and
+    // translate, which isn't in Pyreal.
     let third = (w - 2.0 * ui.px(4.0)) / 3.0;
     for (i, (label, tip)) in [
-        ("Rebuff", "Recast all buffs now."),
+        ("Rebuff", "Recast every buff now. Right-click: cancel."),
         (
             "Full CFB",
-            "Recast all buffs, Creature, Fellow and Banes too.",
+            "Recast every buff now, item buffs and banes too, as Rebuff does here. Right-click: cancel.",
         ),
         ("Translate", "Translate chat."),
     ]
@@ -1270,11 +1606,109 @@ fn remote(
     {
         let fi = f32::from(u8::try_from(i).unwrap_or(0));
         let at = Rect::new(x0 + fi * (third + ui.px(4.0)), y, third, bh);
-        widgets::button(ui.p, ui.ctx, at, label, false);
+        let rebuffs = i < 2;
+        let usable = rebuffs && view.buffing.on;
+        if widgets::button(ui.p, ui.ctx, at, label, usable) {
+            out.requests.push(Request::ForceRebuff(true));
+        }
+        if usable && ui.ctx.input.right_clicked(&at) {
+            out.requests.push(Request::ForceRebuff(false));
+        }
         ui.note(&format!("remote {label}"), at);
         if ui.ctx.over_quiet(&at) {
-            ui.tip(label, &[tip, NOT_YET]);
+            let why = if !rebuffs {
+                Some(NOT_YET)
+            } else if usable {
+                None
+            } else {
+                Some(crate::dash::REBUFF_OFF)
+            };
+            match why {
+                Some(why) => ui.tip(label, &[tip, why]),
+                None => ui.tip(label, &[tip]),
+            }
         }
+    }
+}
+
+// ── Recharge ──────────────────────────────────────────────────────────
+
+/// RynthAi's Recharge settings by its groups, in the drawer's two columns: its Recharge tab,
+/// No recharge for now from its menu, and the two recharge settings of its Spell Combat tab.
+const RECHARGE: [&[(&str, &[Setting])]; 2] = [
+    &[
+        (
+            "SELF VITALS (%)",
+            &[
+                Setting::HealAt,
+                Setting::EmergencyHealAt,
+                Setting::StaminaToHealthAt,
+                Setting::StaminaToHealthStamina,
+                Setting::RestamAt,
+                Setting::RestamTo,
+                Setting::GetManaAt,
+            ],
+        ),
+        (
+            "SPELL COMBAT",
+            &[Setting::RecoveryRetry, Setting::FailsafeRecall],
+        ),
+    ],
+    &[
+        (
+            "TOP-OFF VITALS (%)",
+            &[Setting::TopHp, Setting::TopStam, Setting::TopMana],
+        ),
+        (
+            "NO RECHARGE FOR NOW",
+            &[
+                Setting::NoHealthRecharge,
+                Setting::NoStaminaRecharge,
+                Setting::NoManaRecharge,
+            ],
+        ),
+        (
+            "HELPER SETTINGS (%)",
+            &[
+                Setting::HealOthers,
+                Setting::RestamOthers,
+                Setting::InfuseOthers,
+            ],
+        ),
+    ],
+];
+
+/// The Recharge drawer's columns' widths: the left holds the long names with their boxes.
+const RECHARGE_W: [f32; 2] = [266.0, 222.0];
+/// The space between them.
+const COLUMN_GAP: f32 = 12.0;
+
+/// The Recharge drawer's column `s` is in, or `None` for a setting of another drawer.
+fn recharge_column(s: Setting) -> Option<usize> {
+    RECHARGE
+        .iter()
+        .position(|column| column.iter().any(|(_, list)| list.contains(&s)))
+}
+
+fn recharge(
+    ui: &mut Ui<'_, '_, '_>,
+    c: &mut Canvas,
+    view: &View,
+    out: &mut Output,
+    x0: f32,
+    y: f32,
+) {
+    let mut x = x0;
+    for (column, width) in RECHARGE.into_iter().zip(RECHARGE_W) {
+        let w = ui.px(width);
+        let mut y = y;
+        for (title, list) in column {
+            y = section(ui, c, title, x, y, w);
+            for s in *list {
+                y = setting_row(ui, c, view, out, (Drawer::Recharge, *s), x, y, w);
+            }
+        }
+        x += w + ui.px(COLUMN_GAP);
     }
 }
 
@@ -1306,7 +1740,7 @@ fn pinned(
         return;
     }
     for s in state.prefs.pinned.clone() {
-        y = setting_row(ui, c, view, out, s, x0, y, w);
+        y = setting_row(ui, c, view, out, (Drawer::Pinned, s), x0, y, w);
     }
 }
 
@@ -1319,6 +1753,18 @@ pub const fn greyed(t: &Theme) -> Argb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_number_lands_on_its_steps_and_nonsense_is_no_number() {
+        assert_eq!(typed_number(" 35 ", 1.0, 200.0, 1.0), Some(35.0));
+        assert_eq!(typed_number("999", 1.0, 200.0, 1.0), Some(200.0));
+        assert_eq!(typed_number("1,25", 0.5, 2.0, 0.25), Some(1.25));
+        assert_eq!(typed_number("", 1.0, 200.0, 1.0), None);
+        assert_eq!(typed_number("inf", 1.0, 200.0, 1.0), None);
+        assert_eq!(number(27.0, 1.0), "27");
+        assert_eq!(number(3.0, 0.1), "3.0");
+        assert_eq!(number(1.25, 0.25), "1.25");
+    }
 
     #[test]
     fn a_setting_lands_on_its_steps_within_its_range() {

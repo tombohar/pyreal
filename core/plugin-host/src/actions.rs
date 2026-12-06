@@ -11,11 +11,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use pyreal_client_contract::view::{InventoryIntent, PlayerOption};
+use pyreal_client_contract::view::{DropTarget, InventoryIntent, PlayerOption};
 use pyreal_client_contract::UiRequest;
 use pyreal_client_runtime::frame_hook::{HookFrame, Outcome};
 use pyreal_plugin_api::{AutoDomain, CallError, Value};
 use pyreal_primitives::ObjectId;
+use pyreal_rules::slots::loc;
 
 /// How long a gesture's activation lasts, in seconds of the frame clock.
 pub const ACTIVATION_SECS: f64 = 30.0;
@@ -1004,6 +1005,24 @@ pub fn cancel_attack() -> Plan {
     Plan {
         kind: Kind::CancelAttack,
         requests: vec![UiRequest::CombatAbortAttack],
+        domain: Some(AutoDomain::Combat),
+        gesture_only: false,
+    }
+}
+
+/// Automation's own action, not a plugin's: a second weapon put back in the off hand, which
+/// `items.wield` would put in the main hand.
+#[must_use]
+pub fn wield_off_hand(item: ObjectId) -> Plan {
+    Plan {
+        kind: Kind::Wield(item),
+        requests: vec![UiRequest::DragDrop {
+            item,
+            target: DropTarget::EquipLocation {
+                mask: loc::SHIELD,
+                side: 0,
+            },
+        }],
         domain: Some(AutoDomain::Combat),
         gesture_only: false,
     }

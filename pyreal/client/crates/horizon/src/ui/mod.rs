@@ -288,6 +288,7 @@ impl HorizonUi {
             None => String::new(),
         };
         self.windows.options_page.waypoint_style = self.options.waypoint_style;
+        self.windows.options_page.nav_marks = self.options.nav_marks;
         self.windows.dungeon.follow(
             state,
             &self.art,
@@ -967,6 +968,7 @@ impl HorizonUi {
                 self.windows.options_page.status_style = self.options.status_style;
                 self.windows.options_page.colour_scheme = self.options.colour_scheme;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
+                self.windows.options_page.nav_marks = self.options.nav_marks;
                 self.hud.waypoint_style = self.options.waypoint_style;
                 self.hud.awareness = self.options.awareness;
                 self.windows.options_page.awareness = self.options.awareness;

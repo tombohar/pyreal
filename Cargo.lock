@@ -3049,6 +3049,15 @@ name = "pyreal-machine-lock"
 version = "0.5.0-preview.3"
 
 [[package]]
+name = "pyreal-meta-harness"
+version = "0.5.0-preview.3"
+dependencies = [
+ "pyreal-plugin-api",
+ "pyreal-plugin-host",
+ "pyreal-plugin-lua",
+]
+
+[[package]]
 name = "pyreal-navigation"
 version = "0.5.0-preview.3"
 dependencies = [

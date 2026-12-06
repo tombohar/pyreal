@@ -226,17 +226,14 @@ fn everything() -> String {
 
 /// The character's own file in the settings folder, as written.
 fn character_file(dir: &std::path::Path) -> String {
-    let world = dir.join("automation");
-    std::fs::read_dir(&world)
-        .expect("the automation folder")
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.path().is_dir()
-                && !["old", "lists", "loot", "routes"]
-                    .iter()
-                    .any(|n| e.file_name() == *n)
+    super::suite::servers(dir)
+        .into_iter()
+        .flat_map(|d| {
+            std::fs::read_dir(d.join("Character"))
+                .into_iter()
+                .flatten()
+                .flatten()
         })
-        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|x| x == "toml"))
         .and_then(|p| std::fs::read_to_string(p).ok())

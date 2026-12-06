@@ -351,6 +351,7 @@ impl<S: Shell> App<S> {
             player_held: Vec::new(),
             player_run_lock: false,
             player_took: None,
+            player_looked: false,
             look_from: None,
             steered_heading_sent: 0.0,
             last_link_status: None,

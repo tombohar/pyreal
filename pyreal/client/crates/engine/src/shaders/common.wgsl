@@ -126,6 +126,13 @@ struct Frame {
     // x: the mip bias pictures are drawn with, log2 of the drawn width over the shown width under a
     // temporal upscaler (0 otherwise), so they keep the shown size's sharpness.
     mip: vec4<f32>,
+    // The navigation marks (renderer.rs's `NavMarks`): x how many are laid.
+    nav_count: vec4<u32>,
+    // Each one's middle, w its radius, metres.
+    nav: array<vec4<f32>, 16>,
+    // Each one's x colour (packed RGBA8), y its picture (low byte), 0x100 the point walked to next,
+    // 0x200 a trail from the mark before it; z a jump's way (f32 bits, radians clockwise from north).
+    nav_style: array<vec4<u32>, 16>,
 }
 
 const F_PHYSICAL: u32 = 1u;

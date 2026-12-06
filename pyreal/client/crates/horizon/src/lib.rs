@@ -36,6 +36,7 @@ pub mod font;
 pub mod front_door;
 pub mod interchange;
 pub mod looks;
+pub mod nav_marks;
 pub mod options;
 pub mod pad;
 pub mod pieces;

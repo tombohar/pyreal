@@ -2546,9 +2546,9 @@ fn metas_keep_vt_lines_off_chat(pace: &Pace) -> Report {
         .run
         .console("sim.meta")
         .iter()
-        .any(|l| l == "Not sent to the world: /ra loot on");
+        .any(|l| l == "/ra loot on: no corpse or chest is open.");
     sim.check(
-        "the /ra line was dropped with a line",
+        "the /ra line was answered with a line, not sent",
         dropped,
         format!("{:?}", sim.run.console("sim.meta")),
     );

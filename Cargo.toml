@@ -76,6 +76,8 @@ members = [
     "tools/engine-view",
     # The weakness tables Auto-Combat ships, made from world databases.
     "tools/weakness-tables",
+    # What Pyreal's meta runner and expression engine cannot do with a folder of metas, measured.
+    "tools/meta-harness",
 ]
 # wgpu-hal with the DXIL kept between runs (third_party/wgpu-hal/PYREAL.md): patched in, not a member.
 exclude = ["third_party/wgpu-hal"]

@@ -6,22 +6,31 @@ use std::time::Duration;
 
 use pyreal_automation::{ActivityState, Held, LineKind, Phase, Status};
 use pyreal_horizon::ui::panels::automation::{
-    AutomationRequest, AutomationView, BuffOthersAsk, CombatPage, CombatRequest, FeatureView,
-    HuntAsk, HuntView, LogKind, LogLine, LootAsk, LootView, MetaRequest, MetaRule, MetaState,
-    MetasView, RowToggle, RuleLine, RuleView, RunState, SafeChoice, SafeView, SellAsk, SellView,
+    AutomationRequest, AutomationView, BuffOthersAsk, BuffsView, CombatPage, CombatRequest,
+    FeatureView, HuntAsk, HuntView, LogKind, LogLine, LootAsk, LootView, MetaRequest, MetaRule,
+    MetaState, MetasView, NamedAct, NamedKind, NamedRow, PetsAsk, ReachAsk, ReachView, RechargeAsk,
+    RechargeView, RowToggle, RuleLine, RuleView, RunState, SafeChoice, SafeView, SellAsk, SellView,
     WeaponPick,
 };
 use pyreal_horizon::ui::panels::away_report::AwayReportView;
 use pyreal_horizon::ui::panels::buff_others::{BuffOthersView, ComponentLine, LineRow};
 use pyreal_horizon::ui::panels::connect_claude::{ConnectRequest, ConnectView, TestShown};
+use pyreal_horizon::ui::panels::item_rules::{Carried, CarriedKind, ItemsAsk, ItemsView};
+use pyreal_horizon::ui::panels::monster_rules::{
+    model::OFF_HANDS, FightView, HealthFrom, MonsterFact, MonsterFacts, PetsView,
+};
 use pyreal_horizon::ui::panels::shop::{
     Coin, PlayerShopRow, PlayerShopStage, PlayerShopView, ShopAsk, ShopView, StockLine, TradeLine,
 };
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
 use pyreal_plugin_host::automation::claude::Tested;
+pub(crate) use pyreal_plugin_host::automation::files::named::{
+    Act as NamedDo, Kind as NamedFile, LayoutDoc,
+};
+use pyreal_plugin_host::automation::items::ItemsChange;
 use pyreal_plugin_host::automation::metas::{MetaAsk, MetaView};
-use pyreal_plugin_host::automation::{Ask, LootChange, Native, SellChange};
+use pyreal_plugin_host::automation::{Ask, LootChange, Native, RangeChange, SellChange};
 
 /// The most log lines the Log tab is handed.
 pub(crate) const LOG_SHOWN: usize = 500;
@@ -50,6 +59,27 @@ pub(crate) struct AutomationSurface {
     /// The player's hold at the last frame: when they last acted, and how much is left. It goes
     /// to the interface every frame, apart from the view.
     hold: (Option<Duration>, Option<Duration>),
+    /// The named profiles and layouts, listed with the loot folder.
+    named: (Option<NamedRow>, Option<NamedRow>),
+}
+
+/// The profiles or layouts to choose from, and the one in use.
+fn named_row(n: &Native, kind: NamedFile) -> Option<NamedRow> {
+    n.named_list(kind)
+        .map(|(items, chosen)| NamedRow { items, chosen })
+}
+
+/// A Loaded files row as the engine names it.
+#[must_use]
+pub(crate) const fn named_file(k: NamedKind) -> NamedFile {
+    match k {
+        NamedKind::Profile => NamedFile::Profile,
+        NamedKind::Nav => NamedFile::Nav,
+        NamedKind::Loot => NamedFile::Loot,
+        NamedKind::Meta => NamedFile::Meta,
+        NamedKind::Buffs => NamedFile::Buffs,
+        NamedKind::Layout => NamedFile::Layout,
+    }
 }
 
 /// How long the loot folder's listing serves before it is read again.
@@ -62,10 +92,20 @@ pub(crate) enum ToEngine {
     Setting(BotFeature, &'static str, String),
     Loot(LootChange),
     Sell(SellChange),
+    /// A setting of Auto-Heal's, by its name in the character's file.
+    Heal(&'static str, String),
+    /// The buff profile to use.
+    BuffProfile(String),
     /// A request of the Metas tab's.
     Meta(MetaAsk),
     /// Open the metas folder in the system's file window.
     MetasFolder,
+    /// A Loaded files row's file menu or list.
+    Named(NamedFile, NamedDo),
+    /// Open a Loaded files row's folder in the system's file window.
+    NamedFolder(NamedFile),
+    /// A change in the Items window's lists.
+    Items(ItemsChange),
 }
 
 /// A request of the window's as the engine takes it.
@@ -121,6 +161,35 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
                 LootAsk::Range(m) => LootChange::Range(m),
             })
         }
+        AutomationRequest::Recharge(a) => {
+            let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
+            return match a {
+                RechargeAsk::Line(key, percent) => ToEngine::Heal(key, percent.to_string()),
+                RechargeAsk::FailsafeRecall(on) => ToEngine::Heal("failsafe_recall", yes(on)),
+                RechargeAsk::Hold(vital, true) => ToEngine::Heal("hold_recharge", vital.into()),
+                RechargeAsk::Hold(vital, false) => ToEngine::Heal("resume_recharge", vital.into()),
+            };
+        }
+        AutomationRequest::Rebuff(on) => {
+            let how = if on { "force" } else { "cancel" };
+            return ToEngine::Setting(BotFeature::SelfBuff, "rebuff", how.into());
+        }
+        AutomationRequest::BuffProfile(name) => return ToEngine::BuffProfile(name),
+        AutomationRequest::Named(k, act) => {
+            let k = named_file(k);
+            return match act {
+                NamedAct::OpenFolder => ToEngine::NamedFolder(k),
+                NamedAct::Choose(n) => ToEngine::Named(k, NamedDo::Choose(n)),
+                NamedAct::Save => ToEngine::Named(k, NamedDo::Save),
+                NamedAct::SaveAs { name, replace } => {
+                    ToEngine::Named(k, NamedDo::SaveAs { name, replace })
+                }
+                NamedAct::New(n) => ToEngine::Named(k, NamedDo::New(n)),
+                NamedAct::Rename(n) => ToEngine::Named(k, NamedDo::Rename(n)),
+                NamedAct::Delete => ToEngine::Named(k, NamedDo::Delete),
+                NamedAct::Reload => ToEngine::Named(k, NamedDo::Reload),
+            };
+        }
         AutomationRequest::Meta(m) => {
             return match m {
                 MetaRequest::Choose(f) => ToEngine::Meta(MetaAsk::Choose(f)),
@@ -141,7 +210,90 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
                 SellAsk::Restock { name, count } => SellChange::Restock { name, count },
             })
         }
+        AutomationRequest::Items(a) => return ToEngine::Items(items_change(a)),
     })
+}
+
+/// The Items window's change as the client's.
+fn items_change(a: ItemsAsk) -> ItemsChange {
+    match a {
+        ItemsAsk::Weapons(w) => ItemsChange::Weapons(w),
+        ItemsAsk::NoBuff(name, never) => ItemsChange::NoBuff(name, never),
+        ItemsAsk::Consumables(c) => ItemsChange::Consumables(c),
+        ItemsAsk::Recharge(on) => ItemsChange::Recharge(on),
+        ItemsAsk::RechargeBelow(p) => ItemsChange::RechargeBelow(p),
+    }
+}
+
+/// The Items window's lists, with the weapons, shields and essences the character carries.
+#[must_use]
+pub(crate) fn item_lists_view(n: &Native) -> ItemsView {
+    use pyreal_automation::Arm;
+    use pyreal_plugin_api::combat::DamageType;
+    let l = n.item_lists();
+    let element = |mask: u32| {
+        let d = DamageType::from_mask(mask);
+        let k = d.key();
+        (mask != 0 && !matches!(d, DamageType::Other(_) | DamageType::Drain)).then(|| {
+            let mut c = k.chars();
+            c.next()
+                .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+        })
+    };
+    let carried = n
+        .field()
+        .map(|f| {
+            let weapons = f.weapons.iter().map(|w| Carried {
+                id: w.id,
+                name: w.name.clone(),
+                kind: match w.arm {
+                    Arm::Melee => CarriedKind::Melee,
+                    Arm::Missile => CarriedKind::Missile,
+                    Arm::Thrown => CarriedKind::Thrown,
+                    Arm::Caster => CarriedKind::Caster,
+                },
+                held: w.held,
+                element: element(w.damage),
+            });
+            let shields = f.shields.iter().map(|s| Carried {
+                id: s.id,
+                name: s.name.clone(),
+                kind: CarriedKind::Shield,
+                held: s.held,
+                element: None,
+            });
+            let pets = f.pets.iter().filter(|p| p.combat).map(|p| Carried {
+                id: p.id,
+                name: p.name.clone(),
+                kind: CarriedKind::Essence,
+                held: false,
+                element: None,
+            });
+            weapons.chain(shields).chain(pets).collect()
+        })
+        .unwrap_or_default();
+    ItemsView {
+        loaded: true,
+        weapons: l.weapons,
+        weapon: l.weapon,
+        caster: l.caster,
+        no_buff: l.no_buff,
+        consumables: l.consumables,
+        recharge: l.recharge,
+        recharge_below: l.recharge_below,
+        restock: l.restock,
+        carried,
+    }
+}
+
+/// Auto-Heal's settings for the RynthAi panel's Recharge drawer.
+fn recharge_view(n: &Native) -> RechargeView {
+    let heal = n.heal_in_force();
+    RechargeView {
+        lines: heal.lines,
+        failsafe_recall: heal.failsafe_recall,
+        held: heal.held,
+    }
 }
 
 /// Auto-Loot's settings for its row, from the character's file and the profile in use.
@@ -438,6 +590,7 @@ pub(crate) fn connect_request(
 pub(crate) fn rule_view(r: &pyreal_automation::MonsterRule) -> RuleView {
     RuleView {
         name: r.name.clone(),
+        part: r.part,
         priority: r.priority,
         attack: r.attack,
         damage: r.damage.map(|d| d.key().to_owned()),
@@ -447,7 +600,29 @@ pub(crate) fn rule_view(r: &pyreal_automation::MonsterRule) -> RuleView {
             pyreal_automation::WeaponChoice::Named(n) => WeaponPick::Named(n.clone()),
         },
         debuffs: r.debuffs.iter().map(|d| d.key().to_owned()).collect(),
+        style: match r.style {
+            pyreal_automation::Style::Auto => String::new(),
+            s => s.key().to_owned(),
+        },
+        height: r.height.map(|h| h.key().to_owned()),
+        power: power_view(r),
+        second_vulnerability: r.second_vulnerability.map(|d| d.key().to_owned()),
+        off_hand: r.off_hand.map(|o| o.key().to_owned()),
+        shapes: r.shapes.iter().map(|s| s.key().to_owned()).collect(),
+        off_hand_item: r.off_hand_item.clone(),
+        expression: r.expression.clone(),
+        kite: r.kite,
+        pet_damage: r.pet_damage.map(|d| d.key().to_owned()),
+        custom_debuffs: r.custom_debuffs.clone(),
         sentence: r.sentence(),
+    }
+}
+
+/// A rule's power as the window picks it: its mode, else its own percent, else nothing.
+fn power_view(r: &pyreal_automation::MonsterRule) -> String {
+    match r.power_mode {
+        pyreal_automation::PowerMode::Set => r.power.map(|p| p.to_string()).unwrap_or_default(),
+        m => m.key().to_owned(),
     }
 }
 
@@ -459,7 +634,8 @@ pub(crate) fn rule_of(
 ) -> pyreal_automation::MonsterRule {
     let mut r = was.cloned().unwrap_or_default();
     r.name.clone_from(&v.name);
-    r.priority = v.priority.clamp(-1, 9);
+    r.part = v.part;
+    r.priority = v.priority.clamp(-1, pyreal_automation::TOP_PRIORITY);
     r.attack = v.attack;
     r.damage = v
         .damage
@@ -470,14 +646,8 @@ pub(crate) fn rule_of(
         WeaponPick::Auto => pyreal_automation::WeaponChoice::Auto,
         WeaponPick::Named(n) => pyreal_automation::WeaponChoice::Named(n.clone()),
     };
-    // The window shows some debuffs; the others a file names stay.
-    let shown = |d: &pyreal_automation::Debuff| {
-        pyreal_horizon::ui::panels::automation::combat::DEBUFFS
-            .iter()
-            .any(|(k, _)| *k == d.key())
-    };
-    let mut debuffs: Vec<pyreal_automation::Debuff> =
-        r.debuffs.iter().copied().filter(|d| !shown(d)).collect();
+    // The window's list is the whole of them, in the order they are cast.
+    let mut debuffs: Vec<pyreal_automation::Debuff> = Vec::new();
     for k in &v.debuffs {
         if let Some(d) = pyreal_automation::Debuff::from_key(k) {
             if !debuffs.contains(&d) {
@@ -485,8 +655,43 @@ pub(crate) fn rule_of(
             }
         }
     }
-    // Kept in the order the window lists them, after any the window does not show.
     r.debuffs = debuffs;
+    r.style = pyreal_automation::Style::from_key(&v.style).unwrap_or_default();
+    r.height = v
+        .height
+        .as_deref()
+        .and_then(pyreal_plugin_api::combat::Height::from_key);
+    // Only a power the player changed: the window shows a rule's mode in place of its percent.
+    if was.map_or(!v.power.is_empty(), |w| power_view(w) != v.power) {
+        r.power_mode = pyreal_automation::PowerMode::from_key(&v.power).unwrap_or_default();
+        r.power = v.power.parse().ok();
+    }
+    r.second_vulnerability = v
+        .second_vulnerability
+        .as_deref()
+        .and_then(pyreal_plugin_api::DamageType::from_key);
+    r.off_hand = v
+        .off_hand
+        .as_deref()
+        .and_then(pyreal_automation::OffHand::from_key);
+    r.shapes = v
+        .shapes
+        .iter()
+        .filter_map(|s| pyreal_automation::Shape::from_key(s))
+        .collect();
+    r.off_hand_item = v
+        .off_hand_item
+        .as_deref()
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+        .map(str::to_owned);
+    v.expression.trim().clone_into(&mut r.expression);
+    r.kite = v.kite;
+    r.pet_damage = v
+        .pet_damage
+        .as_deref()
+        .and_then(pyreal_plugin_api::DamageType::from_key);
+    r.custom_debuffs.clone_from(&v.custom_debuffs);
     r
 }
 
@@ -526,6 +731,180 @@ pub(crate) fn combat_page(n: &Native) -> CombatPage {
         .unwrap_or(0),
         safe: safe_view(&n.away_host.stay_safe),
         hunt: hunt_view(n),
+        reach: Some(ReachView {
+            monster: whole(s.range),
+            ring: whole(s.ring_range),
+            blast: whole(s.blast_range),
+            nav_tenths: whole(n.nav_reach() * 10.0),
+        }),
+    }
+}
+
+/// What the client knows of the monsters `names`, and of the fight where a rule says nothing,
+/// for the Monsters window.
+#[must_use]
+pub(crate) fn monster_facts(n: &Native, names: &[String]) -> MonsterFacts {
+    use pyreal_automation::weakness::{weak_to, words, TYPES};
+    use pyreal_automation::Power;
+    let s = n.combat.settings();
+    let field = n.field();
+    let capital = |w: &str| {
+        let mut c = w.chars();
+        c.next()
+            .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+    };
+    let off = s.off_hand.key();
+    let fight = FightView {
+        weapon: s.weapon.clone(),
+        off_hand: OFF_HANDS
+            .iter()
+            .find(|(k, _)| *k == off)
+            .map_or_else(|| capital(off), |(_, name)| (*name).to_owned()),
+        height: capital(s.height.key()),
+        power: match s.fight_power(false) {
+            Power::Auto => "auto".to_owned(),
+            Power::At(p) => format!("{p} percent"),
+        },
+    };
+    let monsters = names
+        .iter()
+        .map(|name| {
+            let about = || {
+                field
+                    .into_iter()
+                    .flat_map(|f| f.monsters.iter())
+                    .filter(|m| {
+                        pyreal_horizon::ui::monsters::plain_name(&m.name).eq_ignore_ascii_case(name)
+                    })
+            };
+            let seen = about().next();
+            let health = about()
+                .find_map(|m| m.max_health)
+                .map(|h| (h, HealthFrom::Appraised))
+                .or_else(|| {
+                    n.combat
+                        .learned_health(seen.map_or(name.as_str(), |m| m.name.as_str()))
+                        .map(|h| (whole(h), HealthFrom::Kills))
+                });
+            let row = n.weakness.row(
+                seen.and_then(|m| m.wcid),
+                seen.map_or(name.as_str(), |m| m.name.as_str()),
+                about().find_map(|m| m.species),
+            );
+            let (shares, weak, says) = row.map_or_else(Default::default, |(shares, origin)| {
+                let known = TYPES
+                    .iter()
+                    .filter_map(|t| shares.hit(*t).map(|v| (t.key().to_owned(), v)))
+                    .collect();
+                let weak = weak_to(&shares)
+                    .into_iter()
+                    .map(|t| t.key().to_owned())
+                    .collect();
+                (known, weak, words(&shares, origin))
+            });
+            MonsterFact {
+                name: name.clone(),
+                health,
+                shares,
+                weak,
+                says,
+            }
+        })
+        .collect();
+    MonsterFacts {
+        fight,
+        monsters,
+        pets: pets_view(n),
+        off_hands: off_hands(n),
+    }
+}
+
+/// The Monsters window's summoning or pull-away change as the client's.
+fn pets_change(a: PetsAsk) -> pyreal_plugin_host::automation::combat::PetsAndKite {
+    use pyreal_plugin_host::automation::combat::PetsAndKite as P;
+    #[allow(clippy::cast_precision_loss)]
+    // LINT-OK: metres to a hundred.
+    let metres = |m: u32| m as f32;
+    match a {
+        PetsAsk::Summon(b) => P::Summon(b),
+        PetsAsk::Range(m) => P::PetRange(metres(m)),
+        PetsAsk::Monsters(n) => P::PetMonsters(n),
+        PetsAsk::Refill(b) => P::PetRefill(b),
+        PetsAsk::Element(e) => P::PetElement(
+            e.as_deref()
+                .and_then(pyreal_plugin_api::combat::DamageType::from_key),
+        ),
+        PetsAsk::KiteMetres(m) => P::KiteMetres(metres(m)),
+        PetsAsk::KiteTagFirst(b) => P::KiteTagFirst(b),
+    }
+}
+
+/// Auto-Combat's summoning and pull-away settings, and the essences it can use.
+fn pets_view(n: &Native) -> PetsView {
+    let s = n.combat.settings();
+    let essences = n
+        .field()
+        .map(|f| {
+            f.pets
+                .iter()
+                .filter(|p| p.combat)
+                .filter(|p| {
+                    s.pets.is_empty() || s.pets.iter().any(|w| w.eq_ignore_ascii_case(&p.name))
+                })
+                .map(|p| match p.charges {
+                    Some(c) => format!("{} ({c})", p.name),
+                    None => p.name.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    PetsView {
+        summon: s.summon,
+        range: whole(s.pet_range),
+        monsters: s.pet_monsters,
+        refill: s.pet_refill,
+        element: s.pet_element.map(|d| d.key().to_owned()),
+        essences,
+        kite_metres: whole(s.kite_metres),
+        kite_tag_first: s.kite_tag_first,
+    }
+}
+
+/// The shields and off-hand weapons carried, by name, for a rule's particular off hand.
+fn off_hands(n: &Native) -> Vec<String> {
+    let mut names: Vec<String> = n
+        .field()
+        .map(|f| {
+            f.shields
+                .iter()
+                .map(|s| s.name.clone())
+                .chain(
+                    f.weapons
+                        .iter()
+                        .filter(|w| w.shares_hands())
+                        .map(|w| w.name.clone()),
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// A range or a count of tenths as the window shows it.
+fn whole(v: f32) -> u32 {
+    u32::try_from(pyreal_primitives::num::to_i32(v.round())).unwrap_or(0)
+}
+
+/// The window's range as a change to the client's.
+fn reach_request(host: &mut pyreal_plugin_host::PluginHost, a: ReachAsk) {
+    let metres = |v: u32| f32::from(u16::try_from(v).unwrap_or(u16::MAX));
+    match a {
+        ReachAsk::Monster(m) => host.set_combat_range(RangeChange::Monster(metres(m))),
+        ReachAsk::Ring(m) => host.set_combat_range(RangeChange::Ring(metres(m))),
+        ReachAsk::Blast(m) => host.set_combat_range(RangeChange::Blast(metres(m))),
+        ReachAsk::Nav(tenths) => host.set_nav_reach(metres(tenths) / 10.0),
     }
 }
 
@@ -575,6 +954,14 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
         route_line,
         recording: n.recorder.as_ref().map(|r| r.points.len()),
         radius: w.radius,
+        range: w.range,
+        roam: w.roam,
+        pick: match w.pick {
+            pyreal_automation::HuntPick::Nearest => 0,
+            pyreal_automation::HuntPick::Pack => 1,
+            pyreal_automation::HuntPick::Experience => 2,
+        },
+        on_login: w.on_login,
         centre: centre.map_or_else(
             || "where you stand when it starts".to_owned(),
             |c| pyreal_automation::away::where_words(Some(&c)),
@@ -809,6 +1196,9 @@ pub(crate) fn combat_request(
         CombatRequest::ShowReport => return Some(host.away_report().as_ref().map(report_view)),
         CombatRequest::Hunt(a) => hunt_request(host, a),
         CombatRequest::DrainUnder(percent) => host.set_drain_under(percent),
+        CombatRequest::Reach(a) => reach_request(host, a),
+        CombatRequest::Pets(a) => host.set_pets_and_kite(&pets_change(a)),
+        CombatRequest::Nav(r) => host.nav_ask(super::navigation::ask_of(r)),
     }
     None
 }
@@ -829,6 +1219,16 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
         HuntAsk::CentreHere => return host.centre_hunt_here(),
         HuntAsk::Record(on) => return host.record_route(on),
         HuntAsk::TestMode(on) => return host.set_hunt_test(on),
+        HuntAsk::Range(m) => w.range = m,
+        HuntAsk::Roam(on) => w.roam = on,
+        HuntAsk::OnLogin(on) => w.on_login = on,
+        HuntAsk::Pick(i) => {
+            w.pick = match i {
+                0 => pyreal_automation::HuntPick::Nearest,
+                1 => pyreal_automation::HuntPick::Pack,
+                _ => pyreal_automation::HuntPick::Experience,
+            };
+        }
     }
     host.set_where_to_hunt(w);
 }
@@ -880,6 +1280,9 @@ impl AutomationSurface {
         let mut view = self.view_of(&status);
         view.combat = combat_page(native);
         view.metas = Some(metas_view(&native.meta_view(), &status));
+        view.recharge = Some(recharge_view(native));
+        let (profiles, chosen) = native.buff_profiles();
+        view.buffs = Some(BuffsView { profiles, chosen });
         let serial = native.settings_serial();
         let fresh = self
             .settings
@@ -892,7 +1295,13 @@ impl AutomationSurface {
                 loot_view(native),
                 sell_view(native),
             ));
+            self.named = (
+                named_row(native, NamedFile::Profile),
+                named_row(native, NamedFile::Layout),
+            );
         }
+        view.profiles.clone_from(&self.named.0);
+        view.layouts.clone_from(&self.named.1);
         if let Some((_, _, loot, sell)) = &self.settings {
             view.loot = Some(loot.clone());
             view.sell = Some(sell.clone());
@@ -908,6 +1317,10 @@ impl AutomationSurface {
                 && last.loot == view.loot
                 && last.sell == view.sell
                 && last.metas == view.metas
+                && last.recharge == view.recharge
+                && last.buffs == view.buffs
+                && last.profiles == view.profiles
+                && last.layouts == view.layouts
         });
         if same && !log_changed {
             return None;
@@ -1030,11 +1443,13 @@ mod tests {
     use std::time::Duration;
 
     use pyreal_automation::{Clock, FakeClock, Log, WallTime};
-    use pyreal_horizon::ui::panels::automation::{AutomationRequest, LogKind, RunState};
+    use pyreal_horizon::ui::panels::automation::{
+        AutomationRequest, LogKind, NamedAct, NamedKind, RechargeAsk, RunState,
+    };
     use pyreal_plugin_api::BotFeature;
     use pyreal_plugin_host::automation::{Ask, Native};
 
-    use super::{ask_of, AutomationSurface, ToEngine};
+    use super::{ask_of, AutomationSurface, NamedDo, NamedFile, ToEngine};
 
     fn native() -> (Native, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(WallTime {
@@ -1246,6 +1661,9 @@ mod tests {
         let loot = first.loot.expect("Auto-Loot's settings");
         assert_eq!((loot.profile, loot.range, loot.tidy), (None, 20, true));
         assert!(first.sell.expect("Auto-Sell's settings").junk);
+        let heal = first.recharge.expect("Auto-Heal's settings");
+        assert!(heal.lines.contains(&("health_below", 60)), "{heal:?}");
+        assert_eq!(first.buffs.expect("the buff profiles").chosen, "Standard");
         n.set_loot(LootChange::Range(35)).expect("taken");
         n.set_sell(SellChange::Restock {
             name: "Mana Scarab".into(),
@@ -1261,6 +1679,91 @@ mod tests {
         assert!(
             surface.view(&n).is_none(),
             "the same view is not handed over twice"
+        );
+        n.set_heal("health_below", "80").expect("taken");
+        let heal = surface
+            .view(&n)
+            .and_then(|v| v.recharge)
+            .expect("changed, so handed over");
+        assert!(heal.lines.contains(&("health_below", 80)), "{heal:?}");
+    }
+
+    /// A Loaded files row's file menu reaches the engine's named files, Open folder its folder.
+    #[test]
+    fn the_file_menus_reach_the_named_files() {
+        let named = |k, a| AutomationRequest::Named(k, a);
+        assert_eq!(
+            ask_of(named(NamedKind::Profile, NamedAct::Choose("Tank".into()))),
+            ToEngine::Named(NamedFile::Profile, NamedDo::Choose("Tank".into()))
+        );
+        assert_eq!(
+            ask_of(named(
+                NamedKind::Layout,
+                NamedAct::SaveAs {
+                    name: "Wide".into(),
+                    replace: true
+                }
+            )),
+            ToEngine::Named(
+                NamedFile::Layout,
+                NamedDo::SaveAs {
+                    name: "Wide".into(),
+                    replace: true
+                }
+            )
+        );
+        assert_eq!(
+            ask_of(named(NamedKind::Nav, NamedAct::Rename("Loop".into()))),
+            ToEngine::Named(NamedFile::Nav, NamedDo::Rename("Loop".into()))
+        );
+        assert_eq!(
+            ask_of(named(NamedKind::Loot, NamedAct::Delete)),
+            ToEngine::Named(NamedFile::Loot, NamedDo::Delete)
+        );
+        assert_eq!(
+            ask_of(named(NamedKind::Buffs, NamedAct::Reload)),
+            ToEngine::Named(NamedFile::Buffs, NamedDo::Reload)
+        );
+        assert_eq!(
+            ask_of(named(NamedKind::Meta, NamedAct::OpenFolder)),
+            ToEngine::NamedFolder(NamedFile::Meta)
+        );
+        assert_eq!(
+            ask_of(named(NamedKind::Profile, NamedAct::New("Solo".into()))),
+            ToEngine::Named(NamedFile::Profile, NamedDo::New("Solo".into()))
+        );
+        assert_eq!(
+            ask_of(named(NamedKind::Profile, NamedAct::Save)),
+            ToEngine::Named(NamedFile::Profile, NamedDo::Save)
+        );
+    }
+
+    #[test]
+    fn the_recharge_and_buff_requests_reach_their_settings() {
+        let heal = |key, value: &str| ToEngine::Heal(key, value.to_owned());
+        for (a, c) in [
+            (RechargeAsk::Line("restam_to", 80), heal("restam_to", "80")),
+            (
+                RechargeAsk::FailsafeRecall(true),
+                heal("failsafe_recall", "yes"),
+            ),
+            (RechargeAsk::Hold("all", true), heal("hold_recharge", "all")),
+            (
+                RechargeAsk::Hold("mana", false),
+                heal("resume_recharge", "mana"),
+            ),
+        ] {
+            assert_eq!(ask_of(AutomationRequest::Recharge(a)), c);
+        }
+        for (on, how) in [(true, "force"), (false, "cancel")] {
+            assert_eq!(
+                ask_of(AutomationRequest::Rebuff(on)),
+                ToEngine::Setting(BotFeature::SelfBuff, "rebuff", how.to_owned())
+            );
+        }
+        assert_eq!(
+            ask_of(AutomationRequest::BuffProfile("Mine".into())),
+            ToEngine::BuffProfile("Mine".into())
         );
     }
 
@@ -1630,8 +2133,8 @@ mod tests {
         assert_eq!(back.priority, 4);
         assert_eq!(
             back.debuffs,
-            [Debuff::Corrosion, Debuff::Vulnerability],
-            "Corrosion is not on the window: kept"
+            [Debuff::Vulnerability],
+            "the window's list is the whole of them"
         );
         assert_eq!(
             (back.debuff_over, back.height, back.power),
@@ -1650,19 +2153,320 @@ mod tests {
         assert!(page.safe.stop.starts_with("After 3 deaths in an hour"));
     }
 
+    #[test]
+    fn the_monsters_window_decides_a_monster_s_rule_as_the_engine_does() {
+        use pyreal_automation::{MonsterRule, MonsterRules, OffHand, Style, WeaponChoice};
+        use pyreal_horizon::ui::panels::monster_rules::model;
+        let rule = |name: &str, part: bool| MonsterRule {
+            name: name.into(),
+            part,
+            ..MonsterRule::default()
+        };
+        let rules = MonsterRules::new(vec![
+            rule("Olthoi", true),
+            MonsterRule {
+                priority: 250,
+                weapon: WeaponChoice::Named("Fire Axe".into()),
+                ..rule("Olthoi Soldier", false)
+            },
+            rule("Soldier", true),
+            MonsterRule {
+                weapon: WeaponChoice::Auto,
+                off_hand: Some(OffHand::Shield),
+                style: Style::War,
+                ..rule("", false)
+            },
+        ]);
+        let views: Vec<_> = rules.rules.iter().map(super::rule_view).collect();
+        for name in [
+            "Olthoi Soldier",
+            "olthoi worker",
+            "Banderling Soldier",
+            "Mosswart",
+        ] {
+            let at = model::deciding(&views, name).expect("a rule");
+            assert_eq!(views[at].name, rules.rule_for(name).name, "{name}");
+            let engine = super::rule_view(&rules.fought_by(name));
+            let window = model::fought(&views, name);
+            assert_eq!(
+                (window.weapon, window.off_hand, window.style),
+                (engine.weapon, engine.off_hand, engine.style),
+                "{name}"
+            );
+        }
+        // A rule for a part of a name and a priority past 9 come back from the window whole.
+        for r in &rules.rules {
+            assert_eq!(super::rule_of(&super::rule_view(r), None), *r);
+        }
+    }
+
+    #[test]
+    fn the_monsters_window_is_told_the_fight_s_settings_and_the_monsters_it_asks_about() {
+        let (n, _) = native();
+        let facts = super::monster_facts(&n, &["Drudge Skulker".to_owned()]);
+        assert_eq!(facts.fight.weapon, None);
+        assert_eq!(
+            (
+                facts.fight.off_hand.as_str(),
+                facts.fight.height.as_str(),
+                facts.fight.power.as_str()
+            ),
+            ("Auto", "High", "85 percent")
+        );
+        assert_eq!(facts.monsters.len(), 1);
+        assert_eq!(facts.monsters[0].name, "Drudge Skulker");
+        assert_eq!(facts.monsters[0].health, None, "none met");
+    }
+
+    #[test]
+    fn how_a_rule_fights_survives_the_window_and_a_change_made_there_sticks() {
+        use pyreal_automation::{MonsterRule, OffHand, PowerMode, Shape, Style};
+        use pyreal_plugin_api::combat::{DamageType, Height};
+        let was = MonsterRule {
+            name: "Drudge Skulker".into(),
+            style: Style::War,
+            height: Some(Height::Low),
+            power: Some(85),
+            second_vulnerability: Some(DamageType::Cold),
+            off_hand: Some(OffHand::Shield),
+            shapes: vec![Shape::Bolt, Shape::Wall],
+            ..MonsterRule::default()
+        };
+        let v = super::rule_view(&was);
+        assert_eq!(v.power, "85");
+        assert_eq!(super::rule_of(&v, Some(&was)), was, "nothing changed");
+        assert_eq!(super::rule_of(&v, None), was, "and as a new rule");
+        // A mode shows in place of the percent kept beside it, and both stay until changed.
+        let reckless = MonsterRule {
+            power_mode: PowerMode::Reckless,
+            ..was.clone()
+        };
+        let mut v = super::rule_view(&reckless);
+        assert_eq!(v.power, "reckless");
+        assert_eq!(super::rule_of(&v, Some(&reckless)), reckless);
+        v.power = "60".into();
+        v.style = String::new();
+        v.height = None;
+        v.second_vulnerability = None;
+        v.off_hand = None;
+        v.shapes = vec!["ring".into()];
+        let back = super::rule_of(&v, Some(&reckless));
+        assert_eq!((back.power_mode, back.power), (PowerMode::Set, Some(60)));
+        assert_eq!(
+            (
+                back.style,
+                back.height,
+                back.second_vulnerability,
+                back.off_hand
+            ),
+            (Style::Auto, None, None, None)
+        );
+        assert_eq!(back.shapes, vec![Shape::Ring]);
+    }
+
+    #[test]
+    fn a_rules_kite_pet_expression_own_debuffs_and_off_hand_item_survive_the_window() {
+        use pyreal_automation::{MonsterRule, OffHand};
+        use pyreal_plugin_api::combat::DamageType;
+        let was = MonsterRule {
+            name: "Drudge".into(),
+            part: true,
+            expression: "maxhp > 100".into(),
+            kite: Some(true),
+            pet_damage: Some(DamageType::Lightning),
+            custom_debuffs: vec!["Clumsiness Other".into()],
+            off_hand_item: Some("Kite Shield".into()),
+            ..MonsterRule::default()
+        };
+        let v = super::rule_view(&was);
+        assert_eq!(
+            (
+                v.expression.as_str(),
+                v.kite,
+                v.pet_damage.as_deref(),
+                v.off_hand_item.as_deref()
+            ),
+            (
+                "maxhp > 100",
+                Some(true),
+                Some("lightning"),
+                Some("Kite Shield")
+            )
+        );
+        assert_eq!(super::rule_of(&v, Some(&was)), was);
+        assert_eq!(super::rule_of(&v, None), was);
+        let mut v = v;
+        v.kite = Some(false);
+        v.pet_damage = None;
+        v.expression = "  ".into();
+        v.custom_debuffs.clear();
+        v.off_hand_item = None;
+        v.off_hand = Some("shield".into());
+        let back = super::rule_of(&v, Some(&was));
+        assert_eq!(
+            (
+                back.kite,
+                back.pet_damage,
+                back.expression.as_str(),
+                back.off_hand_item,
+                back.off_hand
+            ),
+            (Some(false), None, "", None, Some(OffHand::Shield))
+        );
+        assert!(back.custom_debuffs.is_empty());
+    }
+
+    #[test]
+    fn summons_and_the_pull_set_in_the_monsters_window_reach_the_engine_and_are_kept() {
+        use pyreal_horizon::ui::panels::automation::PetsAsk;
+        use pyreal_plugin_host::automation::files::layout::Files;
+        let root = std::env::temp_dir().join(format!("pyreal-shell-pets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let auto = root.join("automation");
+        std::fs::create_dir_all(&auto).expect("the automation folder");
+        let clock = Arc::new(FakeClock::new(WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        }));
+        let open = || {
+            let dyn_clock: Arc<dyn Clock> = clock.clone();
+            let files = Files::new(&auto, "Thistledown", "Alba");
+            Native::with(dyn_clock, Log::in_memory(), "Alba", Some(files))
+        };
+        let mut n = open();
+        let plain = super::pets_view(&n);
+        assert!(!plain.summon && plain.refill && plain.kite_tag_first);
+        assert_eq!((plain.range, plain.monsters, plain.kite_metres), (5, 1, 20));
+        for a in [
+            PetsAsk::Summon(true),
+            PetsAsk::Range(8),
+            PetsAsk::Monsters(3),
+            PetsAsk::Refill(false),
+            PetsAsk::Element(Some("cold".into())),
+            PetsAsk::KiteMetres(14),
+            PetsAsk::KiteTagFirst(false),
+        ] {
+            n.set_pets_and_kite(&super::pets_change(a));
+        }
+        let check = |n: &Native| {
+            let v = super::pets_view(n);
+            assert!(v.summon && !v.refill && !v.kite_tag_first);
+            assert_eq!((v.range, v.monsters, v.kite_metres), (8, 3, 14));
+            assert_eq!(v.element.as_deref(), Some("cold"));
+        };
+        check(&n);
+        drop(n);
+        // The next login reads them from the character's settings.
+        check(&open());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_items_windows_asks_reach_the_engine_and_come_back_as_its_view() {
+        use pyreal_horizon::ui::panels::automation::AutomationRequest;
+        use pyreal_horizon::ui::panels::item_rules::ItemsAsk;
+        let (mut n, _) = native();
+        let before = super::item_lists_view(&n);
+        assert!(before.loaded && before.weapons.is_empty() && before.carried.is_empty());
+        for a in [
+            ItemsAsk::Weapons(vec!["Frost Bow".into(), "Kite Shield".into()]),
+            ItemsAsk::NoBuff("Kite Shield".into(), true),
+            ItemsAsk::Consumables(vec![
+                ("Frost K'nath Essence (50)".into(), "pet".into()),
+                ("Mana Potion".into(), "mana".into()),
+            ]),
+            ItemsAsk::Recharge(true),
+            ItemsAsk::RechargeBelow(30),
+        ] {
+            let ToEngine::Items(c) = ask_of(AutomationRequest::Items(a)) else {
+                panic!("an item list change");
+            };
+            n.set_item_lists(c).expect("taken");
+        }
+        let v = super::item_lists_view(&n);
+        assert_eq!(v.weapons, ["Frost Bow", "Kite Shield"]);
+        assert_eq!(v.no_buff, ["Kite Shield"]);
+        assert_eq!(
+            v.consumables,
+            [
+                ("Mana Potion".to_owned(), "mana".to_owned()),
+                ("Frost K'nath Essence (50)".to_owned(), "pet".to_owned())
+            ],
+            "the essences follow the rest"
+        );
+        assert!(v.recharge);
+        assert_eq!(v.recharge_below, 30);
+        // The window shows a change the same way before the client's word comes back.
+        let mut shown = before;
+        pyreal_horizon::ui::panels::item_rules::apply(
+            &mut shown,
+            &ItemsAsk::Consumables(vec![
+                ("Frost K'nath Essence (50)".into(), "pet".into()),
+                ("Mana Potion".into(), "mana".into()),
+            ]),
+        );
+        assert_eq!(shown.consumables, v.consumables);
+    }
+
+    #[test]
+    fn the_ranges_set_in_the_window_reach_the_engine_are_read_back_and_kept() {
+        use pyreal_plugin_host::automation::files::layout::Files;
+        use pyreal_plugin_host::automation::RangeChange;
+        let root = std::env::temp_dir().join(format!("pyreal-shell-reach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let auto = root.join("automation");
+        std::fs::create_dir_all(&auto).expect("the automation folder");
+        let clock = Arc::new(FakeClock::new(WallTime {
+            unix_ms: 1_796_040_000_000,
+            utc_offset_secs: 0,
+        }));
+        let open = || {
+            let dyn_clock: Arc<dyn Clock> = clock.clone();
+            let files = Files::new(&auto, "Thistledown", "Alba");
+            Native::with(dyn_clock, Log::in_memory(), "Alba", Some(files))
+        };
+        let mut n = open();
+        let as_set = super::combat_page(&n).reach.expect("a character");
+        assert_eq!(
+            (as_set.monster, as_set.ring, as_set.blast, as_set.nav_tenths),
+            (20, 5, 0, 30)
+        );
+        n.set_combat_range(RangeChange::Monster(150.0));
+        n.set_combat_range(RangeChange::Ring(9.0));
+        n.set_combat_range(RangeChange::Blast(14.0));
+        n.set_nav_reach(1.5);
+        let check = |n: &Native| {
+            let r = super::combat_page(n).reach.expect("a character");
+            assert_eq!((r.monster, r.ring, r.blast, r.nav_tenths), (150, 9, 14, 15));
+            let s = n.combat.settings();
+            assert!((s.range - 150.0).abs() < f32::EPSILON);
+            assert!((s.ring_range - 9.0).abs() < f32::EPSILON);
+            assert!((n.where_to_hunt.settings().arrive - 1.5).abs() < f32::EPSILON);
+        };
+        check(&n);
+        drop(n);
+        // The next login reads them from the character's settings.
+        check(&open());
+        let kept = Files::new(&auto, "Thistledown", "Alba")
+            .load()
+            .feature_text("follow.toml");
+        assert!(kept.contains("range = 1.5"), "{kept}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The Staying Safe section reads the client's settings and its choices come back to them,
     /// the engine's limits following; a run's report reaches the window as its sentences.
     #[test]
-    fn where_to_hunt_reads_the_routes_folder_and_its_choices_reach_the_engine_and_back() {
+    fn where_to_hunt_reads_the_nav_folder_and_its_choices_reach_the_engine_and_back() {
         use pyreal_plugin_host::automation::files::layout::Files;
         use pyreal_plugin_host::automation::hunt::WhereToHunt;
         let root = std::env::temp_dir().join(format!("pyreal-shell-hunt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let auto = root.join("automation");
-        std::fs::create_dir_all(auto.join("routes")).expect("the routes folder");
+        std::fs::create_dir_all(auto.join("Thistledown/Nav")).expect("the Nav folder");
         let square = "uTank2 NAV 1.2\n1\n4\n0\n33.7\n42.1\n0\n0\n0\n33.7\n42.2\n0\n0\n0\n33.5\n42.2\n0\n0\n0\n33.5\n42.1\n0\n0\n";
-        std::fs::write(auto.join("routes/Square.nav"), square).expect("a route");
-        std::fs::write(auto.join("routes/Broken.nav"), "not a route").expect("a file");
+        std::fs::write(auto.join("Thistledown/Nav/Square.nav"), square).expect("a route");
+        std::fs::write(auto.join("Thistledown/Nav/Broken.nav"), "not a route").expect("a file");
         let clock = Arc::new(FakeClock::new(WallTime {
             unix_ms: 1_796_040_000_000,
             utc_offset_secs: 0,

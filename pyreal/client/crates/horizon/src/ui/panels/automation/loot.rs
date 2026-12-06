@@ -25,7 +25,7 @@ pub struct RuleLine {
 /// Auto-Loot's settings as the character's file holds them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LootView {
-    /// The loot profiles in the automation folder, by file name.
+    /// The loot profiles in the RynthSuite Loot folder, by file name.
     pub profiles: Vec<String>,
     /// The profile chosen; `None` loots by the Keep marks only.
     pub profile: Option<String>,
@@ -369,8 +369,8 @@ impl Windows {
             _ => (names, i),
         };
         let r = Rect::new(x + label_w, y, pick_w, 22.0 * k);
-        let tip = "The loot profile Auto-Loot and Auto-Sell use, from the loot folder in your \
-                   automation folder. None loots only the items you marked Keep.";
+        let tip = "The loot profile Auto-Loot and Auto-Sell use, from the Loot folder in your \
+                   RynthSuite folder. None loots only the items you marked Keep.";
         if let Some(n) = self.page_stepper(
             p,
             ctx,

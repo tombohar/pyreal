@@ -709,10 +709,10 @@ fn the_horizon_layout_turns_the_camera_with_the_arrows_and_uses_with_f_and_the_f
     let state = std::env::temp_dir().join(format!("pyreal-horizon-keys2-{}", std::process::id()));
     let mut c = Client::new(&state);
     c.frame();
-    assert!(key_does(&c, 0xCB, "CameraRotateLeft"));
-    assert!(key_does(&c, 0xCD, "CameraRotateRight"));
-    assert!(key_does(&c, 0xC8, "CameraRotateUp"));
-    assert!(key_does(&c, 0xD0, "CameraRotateDown"));
+    assert!(key_does(&c, 0xCB, "CameraRotateRight"));
+    assert!(key_does(&c, 0xCD, "CameraRotateLeft"));
+    assert!(key_does(&c, 0xC8, "CameraRotateDown"));
+    assert!(key_does(&c, 0xD0, "CameraRotateUp"));
     assert!(key_does(&c, 0x21, "USE"));
     assert!(key_does(&c, 0x34, "USE"));
     // F is only Use, and Shift+F picks up.
@@ -861,7 +861,7 @@ fn the_horizon_layout_keeps_the_game_s_spell_and_shortcut_keys_and_inherits_none
     assert!(actions_of(0x02).contains(&named("UseQuickSlot_1")), "1");
     // The left arrow turns the camera, and still moves the cursor in a text box.
     assert!(
-        actions_of(0xCB).contains(&named("CameraRotateLeft")),
+        actions_of(0xCB).contains(&named("CameraRotateRight")),
         "left arrow"
     );
     assert!(
@@ -997,8 +997,8 @@ fn a_saved_horizon_key_map_older_than_its_layout_takes_the_layout_s_new_keys_but
             .map(|(_, _, a)| a.0)
             .collect()
     };
-    let rotate_left =
-        pyreal_client_contract::actions::names::action_for_enum_name("CameraRotateLeft")
+    let rotate =
+        pyreal_client_contract::actions::names::action_for_enum_name("CameraRotateRight")
             .expect("an action")
             .0;
     // A map saved before the layout named the arrows: the left arrow as the game binds it, and
@@ -1034,7 +1034,7 @@ fn a_saved_horizon_key_map_older_than_its_layout_takes_the_layout_s_new_keys_but
         actions(&defaults, 0xCB),
         "the arrow turns the camera, not the player"
     );
-    assert!(actions(&saved, 0xCB).contains(&rotate_left));
+    assert!(actions(&saved, 0xCB).contains(&rotate));
     assert!(!actions(&saved, 0xCB).contains(&turn_left));
     assert_eq!(
         actions(&saved, 0x10),
@@ -1607,7 +1607,7 @@ fn a_saved_horizon_key_map_with_freed_movement_arrows_and_an_earlier_shift_still
         text: None,
     });
     c.frame();
-    assert!(c.app.input.look_left, "the left arrow turns the camera");
+    assert!(c.app.input.look_right, "the left arrow turns the camera");
     c.shell.queue_window_event(HostEvent::KeyboardInput {
         key: pyreal_input::keys::Key::new(0x25, 0xE04B),
         pressed: false,
@@ -2260,6 +2260,11 @@ fn the_classic_layout_binds_the_original_game_s_keys_and_the_interface_s_own_on_
     assert_eq!(does(0x2A, 0), ["MovementWalkMode"], "Shift");
     assert_eq!(does(0x1E, ALT), ["MovementStrafeLeft"], "Alt+A");
     assert!(does(0xC8, 0).contains(&"MovementForward".into()), "Up");
+    // The keypad turns and tilts the camera the opposite ways to the original game's.
+    assert_eq!(does(0x4B, 0), ["CameraRotateRight"], "keypad 4");
+    assert_eq!(does(0x4D, 0), ["CameraRotateLeft"], "keypad 6");
+    assert_eq!(does(0x48, 0), ["CameraRotateDown"], "keypad 8");
+    assert_eq!(does(0x50, 0), ["CameraRotateUp"], "keypad 2");
     // E examines, R uses, F picks up, K points.
     assert_eq!(does(0x12, 0), ["SelectionExamine"], "E");
     assert_eq!(does(0x13, 0), ["USE"], "R");

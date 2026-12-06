@@ -195,6 +195,45 @@ pub fn tele_aim_at(hit: (glam::Vec3, f32)) -> Option<pyreal_client_contract::ove
     })
 }
 
+/// A colour packed `0xAARRGGBB` as the engine packs its highlights' (`0xAABBGGRR`).
+#[must_use]
+pub const fn packed_rgba(argb: u32) -> u32 {
+    let (a, r, g, b) = (
+        argb >> 24,
+        (argb >> 16) & 0xFF,
+        (argb >> 8) & 0xFF,
+        argb & 0xFF,
+    );
+    r | g << 8 | b << 16 | a << 24
+}
+
+/// The engine's navigation mark for `mark`, laid at `at` in render space.
+#[must_use]
+pub fn nav_mark_draw(
+    mark: &pyreal_client_contract::overlay::NavMark,
+    at: glam::Vec3,
+) -> pyreal_engine::renderer::NavMarkDraw {
+    use pyreal_client_contract::overlay::NavGlyph;
+    use pyreal_engine::renderer::nav_glyph;
+    pyreal_engine::renderer::NavMarkDraw {
+        at,
+        radius: mark.radius,
+        colour: packed_rgba(mark.colour),
+        glyph: match mark.glyph {
+            NavGlyph::Point => nav_glyph::POINT,
+            NavGlyph::Pause => nav_glyph::PAUSE,
+            NavGlyph::Portal => nav_glyph::PORTAL,
+            NavGlyph::Recall => nav_glyph::RECALL,
+            NavGlyph::Jump => nav_glyph::JUMP,
+            NavGlyph::Use => nav_glyph::USE,
+            NavGlyph::Chat => nav_glyph::CHAT,
+        },
+        heading: mark.heading,
+        next: mark.next,
+        joined: mark.joined,
+    }
+}
+
 /// What the scene views read beside the world state: the selection the runtime names, the pick
 /// read off the last frame, the frame rate and the game viewport.
 #[derive(Debug, Default)]
@@ -558,6 +597,8 @@ pub struct SceneRenderer {
     pub world_marks: Vec<crate::marks::WorldMark>,
     ground_markers: Vec<GroundMarker>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    /// The navigation marks asked for, laid on the ground each frame.
+    nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     pub look: Look,
     /// Thunder on its way: when it is heard (the engine's clock), which peal and how loud.
     thunder_due: Vec<(f64, u32, f32)>,
@@ -1105,6 +1146,7 @@ impl SceneRenderer {
             world_marks: Vec::new(),
             ground_markers: Vec::new(),
             waypoint_ring: None,
+            nav_marks: Vec::new(),
             look: Look::default(),
             thunder_due: Vec::new(),
             last_flash: 0.0,
@@ -1746,16 +1788,7 @@ impl SceneRenderer {
                 r.clamp(0.2, 8.0),
             ))
         });
-        let colour = marker.map_or(0, |m| {
-            // 0xAARRGGBB to the engine's packed RGBA.
-            let (a, r, g, b) = (
-                m.tint >> 24,
-                (m.tint >> 16) & 0xFF,
-                (m.tint >> 8) & 0xFF,
-                m.tint & 0xFF,
-            );
-            r | g << 8 | b << 16 | a << 24
-        });
+        let colour = marker.map_or(0, |m| packed_rgba(m.tint));
         let hovered = self
             .look
             .picked
@@ -1803,6 +1836,17 @@ impl SceneRenderer {
                 around,
             })
         });
+        // The navigation marks, where the character's own frame puts their places.
+        self.engine.renderer.nav.clear();
+        for m in &self.nav_marks {
+            let at = ws.character.as_ref().map_or_else(
+                || bridge.point_of(&m.at, ws),
+                |c| crate::bridge::frame_point(&c.render_frame_of(m.at)) + offset,
+            );
+            if !self.engine.renderer.nav.push(nav_mark_draw(m, at)) {
+                break;
+            }
+        }
         // The client's viewer light, two metres over the player.
         self.engine.viewer = ws
             .character
@@ -2946,6 +2990,13 @@ impl SceneRenderer {
         self.waypoint_ring = ring;
     }
 
+    /// The navigation marks laid on the ground for the frames until the next call, in the route's
+    /// order; none takes them away.
+    pub fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        self.nav_marks.clear();
+        self.nav_marks.extend_from_slice(marks);
+    }
+
     /// Aim an administrator's teleport at window pixel `at` for the frames until the next call;
     /// `None` takes the aim and its mark away.
     pub fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
@@ -3420,6 +3471,46 @@ mod tests {
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// A navigation mark reaches the engine in its colour packed as the selection's, with its
+    /// picture's code and its flags.
+    #[test]
+    fn a_navigation_mark_reaches_the_engine_as_asked() {
+        use pyreal_client_contract::overlay::{NavGlyph, NavMark};
+        use pyreal_engine::renderer::nav_glyph;
+        let mark = NavMark {
+            at: pyreal_primitives::Position {
+                cell: pyreal_primitives::CellId(0xA9B4_0001),
+                frame: pyreal_primitives::Frame::default(),
+            },
+            radius: 1.1,
+            colour: 0xFF11_2233,
+            glyph: NavGlyph::Jump,
+            heading: 0.5,
+            next: true,
+            joined: true,
+        };
+        let at = glam::Vec3::new(1.0, 2.0, 3.0);
+        let d = super::nav_mark_draw(&mark, at);
+        assert_eq!(d.at, at);
+        assert_eq!(d.colour, 0xFF33_2211);
+        assert_eq!(d.glyph, nav_glyph::JUMP);
+        assert!(d.next && d.joined && (d.radius - 1.1).abs() < 1e-6);
+        assert_eq!(super::packed_rgba(0x8040_2010), 0x8010_2040);
+        for (g, code) in [
+            (NavGlyph::Point, nav_glyph::POINT),
+            (NavGlyph::Pause, nav_glyph::PAUSE),
+            (NavGlyph::Portal, nav_glyph::PORTAL),
+            (NavGlyph::Recall, nav_glyph::RECALL),
+            (NavGlyph::Use, nav_glyph::USE),
+            (NavGlyph::Chat, nav_glyph::CHAT),
+        ] {
+            assert_eq!(
+                super::nav_mark_draw(&NavMark { glyph: g, ..mark }, at).glyph,
+                code
+            );
+        }
+    }
 
     /// Capabilities listing `formats`, each with its colour spaces.
     fn caps(formats: &[(F, Cs)]) -> SurfaceCapabilities {

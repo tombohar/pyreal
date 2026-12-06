@@ -31,6 +31,7 @@ fn view_of(r: &MonsterRule) -> RuleView {
         },
         debuffs: r.debuffs.iter().map(|d| d.key().to_owned()).collect(),
         sentence: r.sentence(),
+        ..RuleView::default()
     }
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn page(selected: Option<(u32, &str)>, tested: &[&str]) -> CombatPage
             then: "Stays where it stopped, at peace.".into(),
         },
         hunt: pyreal_horizon::ui::panels::automation::HuntView::default(),
+        reach: None,
     }
 }
 
@@ -281,6 +283,65 @@ fn edit_opens_the_rules_a_rule_chosen_fills_its_fields_and_done_goes_back() {
         h.ui.windows.automation.take_combat_requests().is_empty(),
         "looking asks nothing"
     );
+}
+
+#[test]
+fn the_second_page_of_a_rule_says_how_it_is_fought_and_each_change_asks_once() {
+    let state = ruled(&[(BotFeature::Combat, BotRule::Allow)]);
+    let mut h = editing(&state, page(None, &[]));
+    click(&mut h, &state, "How It Fights");
+    rest(&mut h, &state);
+    let said = texts(&h);
+    for want in [
+        "Style",
+        "As its weapon does",
+        "Height",
+        "Power",
+        "Vuln. too",
+        "Off hand",
+        "As the fight says",
+        "Spell shapes (none ticked: any)",
+        "Wall",
+        "Back",
+    ] {
+        assert!(said.iter().any(|t| t == want), "{want:?} in {said:#?}");
+    }
+    assert!(h
+        .ui
+        .windows
+        .automation
+        .controls
+        .iter()
+        .all(|(l, _)| l != "Priority"));
+    let bad: Vec<(&str, &String)> = said
+        .iter()
+        .filter_map(|t| breaks_text_rules(t).map(|why| (why, t)))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+    let asked = |h: &mut Harness| {
+        let r = h.ui.windows.automation.take_combat_requests();
+        match &r[..] {
+            [CombatRequest::SetRule { at: Some(0), rule }] => rule.clone(),
+            _ => panic!("{r:?}"),
+        }
+    };
+    step(&mut h, &state, "Style");
+    assert_eq!(asked(&mut h).style, "melee");
+    step(&mut h, &state, "Height");
+    assert_eq!(asked(&mut h).height.as_deref(), Some("high"));
+    step(&mut h, &state, "Power");
+    assert_eq!(asked(&mut h).power, "high");
+    step(&mut h, &state, "Vuln. too");
+    assert_eq!(asked(&mut h).second_vulnerability.as_deref(), Some("fire"));
+    step(&mut h, &state, "Off hand");
+    assert_eq!(asked(&mut h).off_hand.as_deref(), Some("auto"));
+    rest(&mut h, &state);
+    click(&mut h, &state, "shape Wall");
+    assert_eq!(asked(&mut h).shapes, ["wall"]);
+    rest(&mut h, &state);
+    click(&mut h, &state, "Back");
+    rest(&mut h, &state);
+    control(&h, "Priority");
 }
 
 #[test]
@@ -550,6 +611,19 @@ fn each_where_to_hunt_control_asks_once_and_the_section_says_how_far_the_hunt_ha
         press(&mut h, "Radius"),
         [CombatRequest::Hunt(HuntAsk::Radius(80))]
     );
+    // Any radius typed in its box, up to RynthAi's 2000 metres.
+    for (typed, asked) in [("250", 250), ("9000", 2000)] {
+        let _ = press(&mut h, "Radius metres");
+        h.input.chars = typed.chars().collect();
+        h.frame(&state);
+        h.input.keys = vec![pyreal_horizon::ui::input::vk::ENTER];
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.automation.take_combat_requests(),
+            [CombatRequest::Hunt(HuntAsk::Radius(asked))],
+            "{typed}"
+        );
+    }
     assert_eq!(
         press(&mut h, "Centre Here"),
         [CombatRequest::Hunt(HuntAsk::CentreHere)]

@@ -173,43 +173,37 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
         ActionKind::Recall,
         ActionKind::Mode,
     ] {
-        for input in [InputKind::Movement, InputKind::Camera] {
-            let (mut r, _) = rig_with(kind);
-            r.tick();
-            r.world.answer_last(Ok(()));
-            r.clock.advance(Duration::from_secs(20));
-            r.auto.note_input(input);
-            let before = r.world.sent.len();
-            r.after(0.1);
-            assert_eq!(
-                r.auto.hold(),
-                Some(Hold::PlayerHasControls),
-                "{kind:?} {input:?}"
-            );
-            assert_eq!(
-                r.auto.status().line,
-                "You have the controls. Automated movement and casting wait a few seconds."
-            );
-            assert_eq!(r.auto.status().held, Some(Held::Controls));
-            r.after(9.8);
-            assert_eq!(r.world.sent.len(), before, "{kind:?} {input:?} waits");
-            assert_eq!(r.auto.status().held, Some(Held::Controls), "the whole wait");
-            r.after(0.2);
-            assert_eq!(
-                r.world.sent.len(),
-                before + 1,
-                "{kind:?} {input:?} goes on after 10 seconds"
-            );
-            assert_eq!(r.auto.status().held, None);
-            // The bar says it; the log names what started the hold, once.
-            let said: Vec<_> = r
-                .lines(LineKind::Note)
-                .into_iter()
-                .filter(|l| l.contains("the controls"))
-                .collect();
-            assert_eq!(said.len(), 1, "{kind:?} {input:?}: {said:?}");
-            assert!(said[0].starts_with("You took the controls: "), "{said:?}");
-        }
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        r.world.answer_last(Ok(()));
+        r.clock.advance(Duration::from_secs(20));
+        r.auto.note_input(InputKind::Movement);
+        let before = r.world.sent.len();
+        r.after(0.1);
+        assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls), "{kind:?}");
+        assert_eq!(
+            r.auto.status().line,
+            "You have the controls. Automated movement and casting wait a few seconds."
+        );
+        assert_eq!(r.auto.status().held, Some(Held::Controls));
+        r.after(9.8);
+        assert_eq!(r.world.sent.len(), before, "{kind:?} waits");
+        assert_eq!(r.auto.status().held, Some(Held::Controls), "the whole wait");
+        r.after(0.2);
+        assert_eq!(
+            r.world.sent.len(),
+            before + 1,
+            "{kind:?} goes on after 10 seconds"
+        );
+        assert_eq!(r.auto.status().held, None);
+        // The bar says it; the log names what started the hold, once.
+        let said: Vec<_> = r
+            .lines(LineKind::Note)
+            .into_iter()
+            .filter(|l| l.contains("the controls"))
+            .collect();
+        assert_eq!(said.len(), 1, "{kind:?}: {said:?}");
+        assert!(said[0].starts_with("You took the controls: "), "{said:?}");
     }
 }
 
@@ -315,6 +309,29 @@ fn an_action_under_way_gives_way_when_the_player_moves_and_goes_again_after_the_
 }
 
 #[test]
+fn moving_the_camera_never_makes_automation_wait() {
+    for kind in [
+        ActionKind::Move,
+        ActionKind::Cast,
+        ActionKind::Attack,
+        ActionKind::Recall,
+        ActionKind::Mode,
+    ] {
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        r.world.answer_last(Ok(()));
+        r.clock.advance(Duration::from_secs(20));
+        r.auto.note_input(InputKind::Camera);
+        let before = r.world.sent.len();
+        r.after(0.1);
+        assert_eq!(r.auto.hold(), None, "{kind:?}");
+        assert_eq!(r.auto.status().held, None, "{kind:?}");
+        assert_eq!(r.auto.status().controls_since, None, "{kind:?}");
+        assert_eq!(r.world.sent.len(), before + 1, "{kind:?} goes on");
+    }
+}
+
+#[test]
 fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_again() {
     let (mut r, _) = rig_with(ActionKind::Cast);
     r.tick();
@@ -325,7 +342,7 @@ fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_agai
     let first = r.clock.now();
     r.after(3.0);
     assert_eq!(r.auto.status().controls_since, Some(first));
-    r.auto.note_input(InputKind::Camera);
+    r.auto.note_input(InputKind::Movement);
     let again = r.clock.now();
     r.after(3.0);
     assert_eq!(r.auto.status().controls_since, Some(again));

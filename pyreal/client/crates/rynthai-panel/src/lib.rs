@@ -5,7 +5,8 @@
 //! `Plugins/RynthCore.Plugin.RynthAi/Dashboard`): the header with the run's light, the activity
 //! line, RUN and the feature keys with their moving icons, the window launchers, the footer, the
 //! report key, the options and character menus, and the drawers on its edges (Ranges, Loaded
-//! files, Patrol, Mini Remote and My settings). It reads a [`View`] the interface fills from the
+//! files, Patrol, Mini Remote, My settings, and this client's Recharge), and the Outdoor Hunt
+//! window. It reads a [`View`] the interface fills from the
 //! game and its automation, keeps its own [`State`], and gives back an [`Output`] of
 //! [`Request`]s; it does nothing itself.
 //!
@@ -20,11 +21,13 @@
 //! its own), all of its state being the [`State`] its host holds.
 //!
 //! [`icons`] holds the keys' icons, [`glyphs`] the small line icons, [`theme`] the colours,
-//! [`dash`] the panel, [`drawers`] its drawers and [`menus`] its popups.
+//! [`dash`] the panel, [`drawers`] its drawers, [`menus`] its popups and [`hunt`] the Outdoor
+//! Hunt window.
 
 pub mod dash;
 pub mod drawers;
 pub mod glyphs;
+pub mod hunt;
 pub mod icons;
 pub mod interface;
 pub mod menus;
@@ -32,8 +35,8 @@ pub mod theme;
 pub mod ui;
 
 pub use interface::{
-    Drawer, FileKind, FileRow, Key, Masked, NavKind, Output, Patrol, Popup, Prefs, Remote, Request,
-    Run, Setting, Side, Stance, State, Switch, View, Window,
+    Drawer, FileAct, FileKind, FileRow, FileVerb, HuntSet, HuntWindow, Key, Masked, NavKind, Output, Patrol, Popup,
+    Prefs, Remote, Request, Run, Setting, Side, Stance, State, Switch, View, Window,
 };
 
 use pyreal_ui_kit::draw::Rect;

@@ -357,6 +357,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
         ],
         caster: Some(WAND),
         weapon: None,
+        off_hand: None,
         pack_casters: Vec::new(),
         stowed: Vec::new(),
         mana_sources: Vec::new(),

@@ -941,14 +941,23 @@ fn controls(
         t.line,
         1.0,
     );
-    // Force rebuff: Pyreal's Auto-Buff has no recast-all yet, so the key is greyed.
+    // Force rebuff, while Buffing is on.
     let at = Rect::new(fp.0, fp.1, fs.0, fs.1);
-    let hit = ui.hit("force rebuff", at, false);
+    let can = view.buffing.on;
+    let hit = ui.hit("force rebuff", at, can);
     if hit.over {
-        ui.tip(
-            "Force rebuff: recast all buffs. Right-click: cancel.",
-            &[NOT_YET_REBUFF],
-        );
+        let title = "Force rebuff: recast all buffs. Right-click: cancel.";
+        if can {
+            ui.tip(title, &[]);
+        } else {
+            ui.tip(title, &[REBUFF_OFF]);
+        }
+    }
+    if hit.click {
+        out.requests.push(Request::ForceRebuff(true));
+    }
+    if hit.right {
+        out.requests.push(Request::ForceRebuff(false));
     }
     let end = (fp.0 + fs.0, fp.1 + fs.1);
     c.add_rect_filled(fp, end, t.key, r);
@@ -965,15 +974,20 @@ fn controls(
         fp,
         fs,
         15.0,
-        mix(t.hi, t.bg, 0.55),
+        if !can {
+            mix(t.hi, t.bg, 0.55)
+        } else if hit.over {
+            t.text
+        } else {
+            t.dim
+        },
     );
     let _ = (state, activity);
     y + h
 }
 
-/// Force rebuff's tooltip line: why it does nothing here.
-pub const NOT_YET_REBUFF: &str =
-    "Not in Pyreal yet: Auto-Buff recasts each buff before it ends, but has no \"recast them all now\".";
+/// Force rebuff's tooltip line while Buffing is off.
+pub const REBUFF_OFF: &str = "Turn Buffing on first.";
 
 fn key_tip(ui: &mut Ui<'_, '_, '_>, view: &View, i: usize, sw: &Switch) {
     let (name, right) = SUBSYSTEMS[i];
@@ -1247,7 +1261,7 @@ const fn launcher_window(label: &str) -> Option<Window> {
         b"Settings" => Some(Window::Settings),
         b"Map" => Some(Window::DungeonMap),
         b"World" => Some(Window::WorldMap),
-        b"Items" => Some(Window::Inventory),
+        b"Items" => Some(Window::Items),
         b"Char" => Some(Window::Character),
         _ => None,
     }
@@ -1331,9 +1345,8 @@ fn launchers(
             match l.label {
                 "Patrol" => crate::drawers::toggle(state, Drawer::Patrol, out),
                 "Char" => state.popup = Some((Popup::Char, ui.ctx.input.mouse)),
-                "Hunt" if view.has(Window::Automation) => {
-                    out.requests.push(Request::Toggle(Window::Automation));
-                }
+                // RynthAi's Outdoor Hunt window (a second right-click closes it).
+                "Hunt" => state.popup = Some((Popup::Hunt, ui.ctx.input.mouse)),
                 _ => {}
             }
         }

@@ -71,7 +71,8 @@ pub struct ExportPage {
     pub never: String,
     pub line: Option<String>,
     pub folder: Option<PathBuf>,
-    /// Where loot profiles and routes are kept, for Show Them.
+    /// The server's RynthSuite folder, where loot profiles and routes are kept (in `Loot` and
+    /// `Nav`), for Show Them.
     pub kept: Option<PathBuf>,
 }
 

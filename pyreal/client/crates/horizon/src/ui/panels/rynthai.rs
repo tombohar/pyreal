@@ -10,11 +10,100 @@
 use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel as panel;
 
-use panel::{FileKind, FileRow, Key, NavKind, Request, Run, Setting, Stance, Switch, View, Window};
+use panel::{
+    FileAct, FileKind, FileRow, FileVerb, Key, NavKind, Request, Run, Setting, Stance, Switch,
+    View, Window,
+};
 
 use super::automation::{
-    AutomationRequest, CombatRequest, HuntAsk, LootAsk, MetaRequest, RunState, Tab,
+    AutomationRequest, CombatRequest, HuntAsk, LootAsk, MetaRequest, NamedAct, NamedKind, ReachAsk,
+    RechargeAsk, RunState, Tab, RECHARGE_VITALS,
 };
+
+/// A Loaded files row as the Automation window's requests name it.
+#[must_use]
+pub const fn named_kind(k: FileKind) -> NamedKind {
+    match k {
+        FileKind::Profile => NamedKind::Profile,
+        FileKind::Nav => NamedKind::Nav,
+        FileKind::Loot => NamedKind::Loot,
+        FileKind::Meta => NamedKind::Meta,
+        FileKind::Buffs => NamedKind::Buffs,
+        FileKind::Layout => NamedKind::Layout,
+    }
+}
+
+/// A Loaded files row's file menu: each verb, and why it can't be used when it can't. `in_use`
+/// says whether the row has a file in use for the verbs that work on it.
+#[must_use]
+pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> {
+    let word = panel::menus::kind_words(k);
+    let none = |v: FileVerb| {
+        let what = match v {
+            FileVerb::Save => "save",
+            FileVerb::SaveAs => "save as another",
+            FileVerb::Rename => "rename",
+            FileVerb::Delete => "move to Deleted",
+            _ => "read again",
+        };
+        Some(match k {
+            FileKind::Profile | FileKind::Layout => {
+                format!("No {word} is in use to {what}: Save As names one.")
+            }
+            _ => format!("No {word} is in use to {what}: pick one in its list."),
+        })
+    };
+    let on_file = |v: FileVerb| (v, if in_use { None } else { none(v) });
+    let not = |v: FileVerb, why: &str| (v, Some(why.to_owned()));
+    match k {
+        FileKind::Profile | FileKind::Layout => vec![
+            on_file(FileVerb::Save),
+            on_file(FileVerb::SaveAs),
+            (FileVerb::New, None),
+            on_file(FileVerb::Rename),
+            on_file(FileVerb::Delete),
+            (FileVerb::Folder, None),
+            on_file(FileVerb::Reload),
+        ],
+        FileKind::Nav | FileKind::Loot | FileKind::Meta => {
+            let (save, new) = match k {
+                FileKind::Nav => (
+                    "Routes are kept as they are recorded: there is nothing unsaved.",
+                    "Record a route on the Automation window's Auto-Combat tab to make a new one.",
+                ),
+                FileKind::Loot => (
+                    "Pyreal has no loot editor yet: a loot profile is saved by the tool that made it.",
+                    "Pyreal has no loot editor yet: make a loot profile in VTClassic or RynthAi and put it in the Loot folder.",
+                ),
+                _ => (
+                    "Pyreal doesn't edit metas: a meta is saved by the tool that made it.",
+                    "Pyreal doesn't edit metas: make one in RynthScript or VTank and put it in the Meta folder.",
+                ),
+            };
+            vec![
+                not(FileVerb::Save, save),
+                on_file(FileVerb::SaveAs),
+                not(FileVerb::New, new),
+                on_file(FileVerb::Rename),
+                on_file(FileVerb::Delete),
+                (FileVerb::Folder, None),
+                (FileVerb::Reload, None),
+            ]
+        }
+        FileKind::Buffs => {
+            let entries = "Buff profiles are entries of the buff-profiles list, not files of their own: edit them on the Automation window's Play Assistance tab.";
+            vec![
+                not(FileVerb::Save, entries),
+                not(FileVerb::SaveAs, entries),
+                not(FileVerb::New, entries),
+                not(FileVerb::Rename, entries),
+                not(FileVerb::Delete, entries),
+                (FileVerb::Folder, None),
+                (FileVerb::Reload, None),
+            ]
+        }
+    }
+}
 use super::{WindowId, Windows};
 use crate::draw::Rect;
 use crate::ui::game::GameState;
@@ -23,7 +112,7 @@ use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
 /// Metres in a yard: the panel speaks RynthAi's yards, the Automation window metres.
-const METRES_PER_YARD: f32 = 0.9144;
+pub(super) const METRES_PER_YARD: f32 = 0.9144;
 
 /// The window's state between frames.
 #[derive(Debug, Default)]
@@ -69,8 +158,37 @@ impl RynthAiWindow {
         self.path = Some(path);
     }
 
+    /// The panel's prefs by their names in its file, for a named layout.
+    #[must_use]
+    pub fn prefs_lines(&self) -> std::collections::BTreeMap<String, String> {
+        self.state
+            .prefs
+            .to_text()
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .collect()
+    }
+
+    /// Put in force the prefs a named layout keeps (those it doesn't name stay as they are), and
+    /// keep them in the panel's file.
+    pub fn set_prefs_lines(&mut self, lines: &std::collections::BTreeMap<String, String>) {
+        if lines.is_empty() {
+            return;
+        }
+        let mut now = self.prefs_lines();
+        for (k, v) in lines {
+            if now.contains_key(k) {
+                now.insert(k.clone(), v.clone());
+            }
+        }
+        let text: String = now.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+        self.state.prefs = panel::Prefs::from_text(&text);
+        self.save();
+    }
+
     /// Writes the panel's prefs back, where they were read from.
-    fn save(&self) {
+    pub(super) fn save(&self) {
         if let Some(path) = &self.path {
             if let Err(e) = std::fs::write(path, self.state.prefs.to_text()) {
                 tracing::warn!("the RynthAi panel's settings weren't saved: {e}");
@@ -82,16 +200,19 @@ impl RynthAiWindow {
 /// Where a panel window opens in the interface: the window, and the Automation tab it shows.
 const fn place(w: Window) -> Option<(WindowId, Option<Tab>)> {
     Some(match w {
-        Window::Monsters | Window::Routes => (WindowId::Automation, Some(Tab::AutoCombat)),
-        Window::Buffing | Window::LootRules => (WindowId::Automation, Some(Tab::PlayAssistance)),
+        Window::Monsters => (WindowId::Monsters, None),
+        Window::Routes => (WindowId::Navigation, None),
+        Window::LootRules => (WindowId::LootEditor, None),
+        Window::Buffing => (WindowId::Automation, Some(Tab::PlayAssistance)),
         Window::Meta => (WindowId::Automation, Some(Tab::Metas)),
         Window::CommandButtons => (WindowId::Automation, Some(Tab::CommandButtons)),
         Window::TradeShop => (WindowId::Automation, Some(Tab::Shop)),
         Window::Automation => (WindowId::Automation, None),
         Window::Sorting => (WindowId::LootSorting, None),
-        Window::Settings => (WindowId::Options, None),
+        Window::Settings => (WindowId::RynthSettings, None),
         Window::DungeonMap | Window::WorldMap => (WindowId::Map, None),
         Window::Inventory => (WindowId::Inventory, None),
+        Window::Items => (WindowId::Items, None),
         Window::Character | Window::Skills => (WindowId::Character, None),
         Window::Spells => (WindowId::Actions, None),
         Window::Quests => (WindowId::Journal, None),
@@ -101,7 +222,7 @@ const fn place(w: Window) -> Option<(WindowId, Option<Tab>)> {
     })
 }
 
-const ALL_WINDOWS: [Window; 22] = [
+const ALL_WINDOWS: [Window; 23] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -112,6 +233,7 @@ const ALL_WINDOWS: [Window; 22] = [
     Window::DungeonMap,
     Window::WorldMap,
     Window::Inventory,
+    Window::Items,
     Window::Character,
     Window::Plugins,
     Window::Spells,
@@ -137,6 +259,34 @@ const fn feature(key: Key) -> Option<BotFeature> {
         Key::Meta | Key::Sort | Key::Patrol => return None,
     })
 }
+
+/// The Recharge drawer's lines, and each one's name in the character's file.
+const RECHARGE_LINES: [(Setting, &str); 14] = [
+    (Setting::HealAt, "health_below"),
+    (Setting::EmergencyHealAt, "health_emergency_below"),
+    (Setting::StaminaToHealthAt, "stamina_to_health_below"),
+    (Setting::StaminaToHealthStamina, "stamina_to_health_stamina"),
+    (Setting::RestamAt, "stamina_below"),
+    (Setting::RestamTo, "restam_to"),
+    (Setting::GetManaAt, "mana_below"),
+    (Setting::TopHp, "health_idle_below"),
+    (Setting::TopStam, "stamina_idle_below"),
+    (Setting::TopMana, "mana_idle_below"),
+    (Setting::HealOthers, "health_others_below"),
+    (Setting::RestamOthers, "stamina_others_below"),
+    (Setting::InfuseOthers, "mana_others_below"),
+    (Setting::RecoveryRetry, RECOVERY_RETRY),
+];
+
+/// The Recharge drawer's one line in milliseconds, not a percent.
+const RECOVERY_RETRY: &str = "recovery_retry_ms";
+
+/// The Recharge drawer's No recharge for now boxes, in [`RECHARGE_VITALS`]' order.
+const RECHARGE_HOLDS: [(Setting, &str); 3] = [
+    (Setting::NoHealthRecharge, RECHARGE_VITALS[0]),
+    (Setting::NoStaminaRecharge, RECHARGE_VITALS[1]),
+    (Setting::NoManaRecharge, RECHARGE_VITALS[2]),
+];
 
 /// The activities, by the activity ids RynthAi's line knows, in the order the turn goes to them.
 const ACTIVITIES: [(BotFeature, &str); 8] = [
@@ -323,33 +473,57 @@ impl Windows {
             })
             .collect();
         let mut files = Vec::new();
+        for (kind, named) in [
+            (FileKind::Profile, &a.profiles),
+            (FileKind::Layout, &a.layouts),
+        ] {
+            if let Some(r) = named {
+                let chosen = r
+                    .chosen
+                    .as_ref()
+                    .and_then(|c| r.items.iter().position(|x| x.eq_ignore_ascii_case(c)));
+                files.push((
+                    kind,
+                    FileRow {
+                        items: r.items.clone(),
+                        chosen,
+                        not: None,
+                        verbs: file_verbs(kind, chosen.is_some()),
+                    },
+                ));
+            }
+        }
         if let Some(l) = &a.loot {
+            let chosen = l
+                .profile
+                .as_ref()
+                .and_then(|p| l.profiles.iter().position(|x| x == p));
             files.push((
                 FileKind::Loot,
                 FileRow {
                     items: l.profiles.clone(),
-                    chosen: l
-                        .profile
-                        .as_ref()
-                        .and_then(|p| l.profiles.iter().position(|x| x == p)),
+                    chosen,
                     not: None,
-                    folder: false,
-                    reload: false,
+                    verbs: file_verbs(FileKind::Loot, chosen.is_some()),
                 },
             ));
         }
         if let Some(m) = metas {
+            let chosen = m
+                .chosen
+                .as_ref()
+                .and_then(|c| m.files.iter().position(|(f, _, _)| f == c));
+            let mut verbs = file_verbs(FileKind::Meta, chosen.is_some());
+            if m.folder.is_none() {
+                verbs.retain(|(v, _)| *v != FileVerb::Folder);
+            }
             files.push((
                 FileKind::Meta,
                 FileRow {
                     items: m.files.iter().map(|(f, _, _)| f.clone()).collect(),
-                    chosen: m
-                        .chosen
-                        .as_ref()
-                        .and_then(|c| m.files.iter().position(|(f, _, _)| f == c)),
+                    chosen,
                     not: None,
-                    folder: m.folder.is_some(),
-                    reload: true,
+                    verbs,
                 },
             ));
         }
@@ -360,17 +534,24 @@ impl Windows {
                     items: hunt.routes.clone(),
                     chosen: hunt.route,
                     not: hunt.meta_says.clone(),
-                    folder: false,
-                    reload: false,
+                    verbs: file_verbs(FileKind::Nav, hunt.route.is_some()),
                 },
             ));
         }
-        let mut settings = Vec::new();
-        if let Some(l) = &a.loot {
-            #[allow(clippy::cast_precision_loss)]
-            // LINT-OK: a range in metres, well under f32's whole numbers.
-            let metres = l.range as f32;
-            settings.push((Setting::CorpseRange, metres / METRES_PER_YARD));
+        let settings = self.rynthai_settings();
+        if let Some(b) = &a.buffs {
+            files.push((
+                FileKind::Buffs,
+                FileRow {
+                    items: b.profiles.clone(),
+                    chosen: b
+                        .profiles
+                        .iter()
+                        .position(|p| p.eq_ignore_ascii_case(&b.chosen)),
+                    not: None,
+                    verbs: file_verbs(FileKind::Buffs, true),
+                },
+            ));
         }
         let rates = self.session_rates(state, now);
         let remote = panel::Remote {
@@ -439,6 +620,94 @@ impl Windows {
                 routes: hunt.routes.clone(),
             },
             selected: state.target.as_ref().map(|t| t.name.clone()),
+            hunt_window: self.hunt_window(state),
+        }
+    }
+
+    /// The settings the RynthAi panel's drawers hold, in its units: ranges in yards and
+    /// percents, as the engine has them now. The Settings window reads the same values.
+    pub(super) fn rynthai_settings(&self) -> Vec<(Setting, f32)> {
+        let a = &self.automation.view;
+        let mut settings = Vec::new();
+        if let Some(r) = a.combat.reach {
+            // Combat and nav ranges are metres in RynthAi too, though it calls them yards.
+            let shown = |v: u32| f32::from(u16::try_from(v).unwrap_or(u16::MAX));
+            settings.push((Setting::MonsterRange, shown(r.monster)));
+            settings.push((Setting::NavReach, shown(r.nav_tenths) / 10.0));
+            settings.push((Setting::RingRange, shown(r.ring)));
+            settings.push((Setting::Blast, shown(r.blast)));
+        }
+        if let Some(l) = &a.loot {
+            #[allow(clippy::cast_precision_loss)]
+            // LINT-OK: a range in metres, well under f32's whole numbers.
+            let metres = l.range as f32;
+            settings.push((Setting::CorpseRange, metres / METRES_PER_YARD));
+        }
+        if let Some(r) = &a.recharge {
+            for (s, key) in RECHARGE_LINES {
+                if let Some((_, v)) = r.lines.iter().find(|(k, _)| *k == key) {
+                    #[allow(clippy::cast_precision_loss)]
+                    // LINT-OK: a percent.
+                    settings.push((s, *v as f32));
+                }
+            }
+            for (s, held) in RECHARGE_HOLDS.into_iter().zip(r.held) {
+                settings.push((s.0, if held { 1.0 } else { 0.0 }));
+            }
+            settings.push((
+                Setting::FailsafeRecall,
+                if r.failsafe_recall { 1.0 } else { 0.0 },
+            ));
+        }
+        settings
+    }
+
+    /// The Outdoor Hunt window's status and settings, from Where to Hunt and the hunt's row.
+    fn hunt_window(&self, state: &GameState) -> panel::HuntWindow {
+        let a = &self.automation.view;
+        let hunt = &a.combat.hunt;
+        let row = a.features.get(&BotFeature::CombatRoam);
+        let doing = row.and_then(|r| r.doing.clone()).unwrap_or_default();
+        let lower = doing.to_lowercase();
+        // RynthAi's four lines, from what the hunt says it does.
+        let status = if lower.starts_with("walking to") {
+            "Walking to a monster."
+        } else if lower.contains("roaming") || lower.contains("patrolling") {
+            "Roaming the area for monsters."
+        } else if lower.contains("out of") {
+            "Walking back out of a building."
+        } else {
+            "Waiting for a monster in range."
+        };
+        let note = row.and_then(|r| r.problem.clone().or_else(|| r.notes.last().cloned()));
+        let unattended = a.features.get(&BotFeature::CombatUnattended);
+        let away_gate =
+            super::automation::feature_gate(state, &a.gate_context, BotFeature::CombatUnattended);
+        #[allow(clippy::cast_precision_loss)]
+        // LINT-OK: metres within 2000.
+        let yards = |m: u32| m as f32;
+        panel::HuntWindow {
+            status: status.to_owned(),
+            note,
+            // Hunting metres are RynthAi's yards (its nav and hunt measure in metres too).
+            range: state.in_world.then_some(yards(hunt.range)),
+            radius: state.in_world.then_some(yards(hunt.radius)),
+            roam: state.in_world.then_some(hunt.roam),
+            pick: state.in_world.then_some(hunt.pick),
+            on_login: Switch {
+                on: hunt.on_login,
+                not: None,
+            },
+            after_death: Switch {
+                on: unattended.is_some_and(|u| u.on),
+                not: if away_gate.is_refused() {
+                    away_gate
+                        .sentence()
+                        .or_else(|| Some("This world doesn't allow it.".to_owned()))
+                } else {
+                    None
+                },
+            },
         }
     }
 
@@ -522,6 +791,107 @@ impl Windows {
         for r in o.requests {
             self.rynthai_request(state, ctx.time, r, out);
         }
+    }
+
+    /// A range slider moved: shown at once, and asked of the client.
+    pub(super) fn rynthai_reach(&mut self, s: Setting, v: f32) {
+        let units = |v: f32| u32::try_from(pyreal_primitives::num::to_i32(v.round())).unwrap_or(0);
+        let ask = match s {
+            Setting::MonsterRange => ReachAsk::Monster(units(v)),
+            Setting::NavReach => ReachAsk::Nav(units(v * 10.0)),
+            Setting::RingRange => ReachAsk::Ring(units(v)),
+            Setting::Blast => ReachAsk::Blast(units(v)),
+            _ => return,
+        };
+        if let Some(r) = &mut self.automation.view.combat.reach {
+            match ask {
+                ReachAsk::Monster(m) => r.monster = m,
+                ReachAsk::Nav(t) => r.nav_tenths = t,
+                ReachAsk::Ring(m) => r.ring = m,
+                ReachAsk::Blast(m) => r.blast = m,
+            }
+        }
+        self.automation.combat_request(CombatRequest::Reach(ask));
+    }
+
+    /// A change in the Outdoor Hunt window: shown at once, and asked of the client.
+    pub(super) fn rynthai_hunt(&mut self, set: panel::HuntSet) {
+        let metres = |v: f32| u32::try_from(pyreal_primitives::num::to_i32(v.round())).unwrap_or(0);
+        let hunt = &mut self.automation.view.combat.hunt;
+        let ask = match set {
+            panel::HuntSet::Range(v) => {
+                hunt.range = metres(v);
+                HuntAsk::Range(hunt.range)
+            }
+            panel::HuntSet::Radius(v) => {
+                hunt.radius = metres(v);
+                HuntAsk::Radius(hunt.radius)
+            }
+            panel::HuntSet::Roam(on) => {
+                hunt.roam = on;
+                HuntAsk::Roam(on)
+            }
+            panel::HuntSet::Pick(i) => {
+                hunt.pick = i;
+                HuntAsk::Pick(i)
+            }
+            // Keep Hunting After Death is Keep Hunting While I Am Away's: after a death it
+            // rebuffs, goes back and hunts on.
+            panel::HuntSet::AfterDeath(on) => {
+                let f = BotFeature::CombatUnattended;
+                self.automation.view.features.entry(f).or_default().on = on;
+                self.automation
+                    .request(AutomationRequest::Switch { feature: f, on });
+                return;
+            }
+            panel::HuntSet::OnLogin(on) => {
+                hunt.on_login = on;
+                HuntAsk::OnLogin(on)
+            }
+        };
+        self.automation.combat_request(CombatRequest::Hunt(ask));
+    }
+
+    /// A Recharge drawer setting changed: shown at once, and asked of the client.
+    pub(super) fn rynthai_recharge(&mut self, s: Setting, v: f32) {
+        let on = v > 0.5;
+        let line = RECHARGE_LINES.into_iter().find(|(k, _)| *k == s);
+        let hold = RECHARGE_HOLDS.iter().position(|(k, _)| *k == s);
+        let ask = if let Some((_, key)) = line {
+            let n = u32::try_from(pyreal_primitives::num::to_i32(v.round())).unwrap_or(0);
+            RechargeAsk::Line(
+                key,
+                if key == RECOVERY_RETRY {
+                    n.clamp(1000, 5000)
+                } else {
+                    n.min(100)
+                },
+            )
+        } else if let Some(i) = hold {
+            RechargeAsk::Hold(RECHARGE_HOLDS[i].1, on)
+        } else if s == Setting::FailsafeRecall {
+            RechargeAsk::FailsafeRecall(on)
+        } else {
+            return;
+        };
+        if let Some(r) = &mut self.automation.view.recharge {
+            match &ask {
+                RechargeAsk::Line(key, percent) => {
+                    for (k, v) in &mut r.lines {
+                        if k == key {
+                            *v = *percent;
+                        }
+                    }
+                }
+                RechargeAsk::FailsafeRecall(on) => r.failsafe_recall = *on,
+                RechargeAsk::Hold(_, on) => {
+                    if let Some(i) = hold {
+                        r.held[i] = *on;
+                    }
+                }
+            }
+        }
+        self.automation.request(AutomationRequest::Recharge(ask));
     }
 
     fn rynthai_request(&mut self, state: &GameState, now: f64, r: Request, out: &mut Outcome) {
@@ -614,12 +984,65 @@ impl Windows {
                 self.automation
                     .request(AutomationRequest::Loot(LootAsk::Range(metres)));
             }
+            Request::Set(
+                s @ (Setting::MonsterRange
+                | Setting::NavReach
+                | Setting::RingRange
+                | Setting::Blast),
+                v,
+            ) => self.rynthai_reach(s, v),
+            Request::Set(s, v) => self.rynthai_recharge(s, v),
+            Request::NoRecharge(on) => {
+                if let Some(r) = &mut self.automation.view.recharge {
+                    r.held = [on; 3];
+                }
+                self.automation
+                    .request(AutomationRequest::Recharge(RechargeAsk::Hold("all", on)));
+            }
+            Request::ForceRebuff(on) => {
+                self.automation.request(AutomationRequest::Rebuff(on));
+            }
+            Request::Choose(FileKind::Buffs, i) => {
+                if let Some(b) = &mut self.automation.view.buffs {
+                    if let Some(n) = b.profiles.get(i).cloned() {
+                        b.chosen.clone_from(&n);
+                        self.automation.request(AutomationRequest::BuffProfile(n));
+                    }
+                }
+            }
             Request::ResetRates => self.xp_tracker.rates.reset(now),
-            // Nothing behind them here: the panel greys them.
-            Request::Choose(..)
-            | Request::OpenFolder(_)
-            | Request::Reload(_)
-            | Request::Set(..) => {
+            Request::Hunt(set) => self.rynthai_hunt(set),
+            Request::Choose(k @ (FileKind::Profile | FileKind::Layout), i) => {
+                let name = self
+                    .rynthai
+                    .view
+                    .file(k)
+                    .and_then(|f| f.items.get(i).cloned());
+                if let Some(n) = name {
+                    self.automation
+                        .request(AutomationRequest::Named(named_kind(k), NamedAct::Choose(n)));
+                }
+            }
+            Request::OpenFolder(k) => {
+                self.automation.request(AutomationRequest::Named(
+                    named_kind(k),
+                    NamedAct::OpenFolder,
+                ));
+            }
+            Request::Reload(k) => {
+                self.automation
+                    .request(AutomationRequest::Named(named_kind(k), NamedAct::Reload));
+            }
+            Request::File(k, act) => {
+                let act = match act {
+                    FileAct::Save => NamedAct::Save,
+                    FileAct::SaveAs { name, replace } => NamedAct::SaveAs { name, replace },
+                    FileAct::New(n) => NamedAct::New(n),
+                    FileAct::Rename(n) => NamedAct::Rename(n),
+                    FileAct::Delete => NamedAct::Delete,
+                };
+                self.automation
+                    .request(AutomationRequest::Named(named_kind(k), act));
                 let _ = state;
             }
         }

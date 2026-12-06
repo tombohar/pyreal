@@ -628,6 +628,7 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
             .and_then(|(a, b)| Some((u32::try_from(a).ok()?, u32::try_from(b).ok()?))),
         locations: int("locations").and_then(|v| u32::try_from(v).ok()),
         worn: o.get("worn").as_bool() == Some(true),
+        worn_at: None,
         wielder: None,
         door: match o.get("door").as_str() {
             Some("locked") => Some(crate::plugins::ScriptedDoor { locked: true }),

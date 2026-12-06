@@ -319,16 +319,11 @@ fn the_ai_switch_its_limits_and_the_spend_are_kept_over_a_relog() {
     for _ in 0..60 {
         run.advance(0.1);
     }
-    let automation = settings.join("automation");
-    let spend = std::fs::read_to_string(automation.join("claude-spend.txt")).expect("spend kept");
+    let suite = super::suite::root(&settings);
+    let spend = std::fs::read_to_string(suite.join("claude-spend.txt")).expect("spend kept");
     assert!(spend.contains("today\t190000"), "{spend}");
     // Kept in the character's own file, under its world's folder.
-    let kept = std::fs::read_dir(&automation)
-        .expect("the automation folder")
-        .flatten()
-        .map(|e| e.path().join("Aldric.toml"))
-        .find(|p| p.exists())
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    let kept = std::fs::read_to_string(super::suite::file(&settings, "Character/Aldric.toml"))
         .expect("kept for the character");
     let doc: toml::Table = kept.parse().expect("toml");
     let k = &doc["kept"]["buff_others"];
@@ -482,18 +477,15 @@ fn an_export_carries_the_ai_limits_but_never_the_key_the_spend_or_the_conversati
     for _ in 0..60 {
         run.advance(0.1);
     }
-    assert!(settings
-        .join("automation")
+    assert!(super::suite::root(&settings)
         .join("claude-spend.txt")
         .exists());
-    let files = Files::new(&settings.join("automation"), "Scripted", "Aldric");
-    let world = std::fs::read_dir(settings.join("automation"))
-        .expect("the automation folder")
-        .flatten()
-        .find(|e| e.path().join("Aldric.toml").exists())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+    let world = super::suite::servers(&settings)
+        .into_iter()
+        .find(|s| s.join("Character/Aldric.toml").exists())
+        .and_then(|s| s.file_name().map(|n| n.to_string_lossy().into_owned()))
         .expect("the character's world folder");
-    let files = Files::new(&files.root, &world, "Aldric");
+    let files = Files::new(&super::suite::root(&settings), &world, "Aldric");
     let doc = files.load();
     let all: std::collections::BTreeSet<Part> = ExportKind::Pyreal.parts().into_iter().collect();
     let out = text(&doc, ExportKind::Pyreal, &all, &NoNames);

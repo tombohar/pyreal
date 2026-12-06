@@ -247,6 +247,16 @@ pub trait Places {
     ) -> Option<bool> {
         None
     }
+    /// Whether what is sent from `from` flies to `to` as `flight` does, its rise on the way
+    /// counted (see [`crate::sight::Sight::flies`]); `None` where it cannot tell.
+    fn flies(
+        &self,
+        _from: &pyreal_primitives::Position,
+        _to: &pyreal_primitives::Position,
+        _flight: crate::flight::Flight,
+    ) -> Option<bool> {
+        None
+    }
     /// Whether a body standing at `from` walks straight to `to`, both on the floor: clear at its
     /// width from its knees to its head, with floor under it the whole way (see
     /// [`crate::sight::Sight::walkable`]); `None` where it cannot tell.
@@ -315,6 +325,15 @@ impl Places for StreamPlaces<'_> {
         to: &pyreal_primitives::Position,
     ) -> Option<bool> {
         self.sight?.clear(from, to)
+    }
+
+    fn flies(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        flight: crate::flight::Flight,
+    ) -> Option<bool> {
+        self.sight?.flies(from, to, flight)
     }
 
     fn walkable(
@@ -456,6 +475,9 @@ pub enum PlayerControl {
     RunLock,
     /// The camera moved.
     Camera(CameraMove),
+    /// The character turned with the mouse or the camera keys: the mouse steering them, or the
+    /// view turned at their eyes or under mouse turning.
+    Steered,
 }
 
 /// How the player moved the camera.
@@ -501,6 +523,7 @@ impl PlayerControl {
             Self::Camera(CameraMove::Turned) => "you turned the camera".to_owned(),
             Self::Camera(CameraMove::Zoomed) => "you zoomed the camera".to_owned(),
             Self::Camera(CameraMove::View) => "you changed the camera's view".to_owned(),
+            Self::Steered => "you turned your character with the mouse".to_owned(),
         }
     }
 }

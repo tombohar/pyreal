@@ -96,6 +96,14 @@ const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
 const STATUS_STYLE_NOTE: &str = "Sets what the health, stamina and mana bars show.";
 
 /// The caption of the waypoints' row, under the status bar style, and what it does.
+pub const NAV_MARKERS_CAPTION: &str = "Navigation Markers";
+const NAV_MARKERS_NOTE: &str = "Lays rings on the ground at the points of the route automation walks, or the one being recorded: the next point turning in aqua, the points after it teal, those passed grey, and portals, recalls, jumps, vendors and waits in colours of their own, with a dashed trail between them.";
+pub const NAV_MARKER_REACH_CAPTION: &str = "Navigation Marker Distance";
+const NAV_MARKER_REACH_NOTE: &str = "How far from your character, in metres, a route's points are marked. The next three points are always marked. Type a distance in the box and press Enter, or drag the slider.";
+/// The Navigation Marker Distance box's name among the page's controls.
+pub const NAV_MARKER_REACH_METRES: &str = "Navigation Marker Distance metres";
+/// The id of the Navigation Marker Distance box.
+pub const NAV_REACH_FIELD: u32 = 0x0C4A_7181;
 const WAYPOINTS_CAPTION: &str = "Waypoints";
 const WAYPOINTS_NOTE: &str =
     "Sets where the arrow to a waypoint is shown. On Character lays a ring with an arrow on the ground around your character. Neither is shown in dungeons.";
@@ -252,6 +260,10 @@ pub struct OptionsState {
     pub awareness: crate::ui::awareness::Settings,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether a route's points are marked on the ground, and how far from the character.
+    pub nav_marks: crate::nav_marks::Settings,
+    /// The reach typed into its box, while it is being typed.
+    pub nav_reach_typed: Option<String>,
     /// How the chat input line works.
     pub chat_style: crate::ui::chat::ChatStyle,
     /// The layout the keys start from.
@@ -2103,6 +2115,86 @@ Press Escape to leave it as it is.",
                                 .push(("waypoints".into(), WaypointStyle::ALL[i].word().into()));
                         }
                     }
+                    Line::NavMarkers => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            NAV_MARKERS_CAPTION,
+                            Some(NAV_MARKERS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(NAV_MARKERS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.nav_marks.on)
+                        {
+                            out.settings.push(crate::nav_marks::setting(on));
+                        }
+                    }
+                    Line::NavMarkerReach => {
+                        use crate::nav_marks::{reach_setting, REACH_RANGE};
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            NAV_MARKER_REACH_CAPTION,
+                            Some(NAV_MARKER_REACH_NOTE),
+                            None,
+                            None,
+                        );
+                        // A slider, and beside it a box the metres are typed in.
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        let box_w = 64.0 * k;
+                        let slider = Rect::new(
+                            control.x,
+                            control.y,
+                            (control.w - box_w - 8.0 * k).max(0.0),
+                            control.h,
+                        );
+                        let field = Rect::new(control.right() - box_w, control.y, box_w, control.h);
+                        self.mark(NAV_MARKER_REACH_CAPTION, slider);
+                        self.mark(NAV_MARKER_REACH_METRES, field);
+                        let reach = self.options_page.nav_marks.reach;
+                        if let Some(v) =
+                            kit::slider_whole(p, ctx, slider, reach, REACH_RANGE.0, REACH_RANGE.1)
+                        {
+                            out.settings.push(reach_setting(v));
+                        }
+                        let was = self.typing_field == NAV_REACH_FIELD;
+                        let mut text = match (&self.options_page.nav_reach_typed, was) {
+                            (Some(t), true) => t.clone(),
+                            _ => reach.to_string(),
+                        };
+                        let entered = kit::text_box_aligned(
+                            p,
+                            ctx,
+                            field,
+                            &mut text,
+                            &mut self.typing_field,
+                            NAV_REACH_FIELD,
+                            Align::Right,
+                        );
+                        let typing = self.typing_field == NAV_REACH_FIELD;
+                        // Taken up afresh: the number is typed in place of the one shown.
+                        if typing && !was {
+                            text.clear();
+                        }
+                        if entered {
+                            if let Some(m) =
+                                text.trim().parse::<f32>().ok().filter(|m| m.is_finite())
+                            {
+                                out.settings.push(reach_setting(m));
+                            }
+                            self.typing_field = 0;
+                        }
+                        self.options_page.nav_reach_typed = (typing && !entered).then_some(text);
+                    }
                     Line::AssessOnHover => {
                         self.caption(
                             p,
@@ -3045,6 +3137,10 @@ enum Line {
     StatusStyle,
     /// Where the way to a waypoint is shown.
     WaypointStyle,
+    /// Whether a route's points are marked on the ground.
+    NavMarkers,
+    /// How far from the character they are marked.
+    NavMarkerReach,
     /// Whether resting the pointer on an item assesses it.
     AssessOnHover,
     /// Whether looted items are assessed.
@@ -3417,6 +3513,8 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::EffectsEnding,
                 Line::LowHealth,
                 Line::WaypointStyle,
+                Line::NavMarkers,
+                Line::NavMarkerReach,
                 Line::ItemCounts,
                 Line::SortLoot,
                 Line::SpellDimming,

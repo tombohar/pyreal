@@ -339,7 +339,11 @@ impl<H: Host> ClientShell<H> {
             // No engine to run them: the switches go back off.
             let _ = ui.take_player_input();
             let _ = ui.take_combat_requests();
+            super::loot_editor::refuse(ui);
             let _ = ui.take_automation_files_requests();
+            if ui.items_wanted() {
+                ui.set_items_view(pyreal_horizon::ui::panels::item_rules::ItemsView::default());
+            }
             let _ = ui.take_player_shop_requests();
             ui.set_player_shop(None, now);
             if !ui.take_automation_requests().is_empty() || self.automation.has_shown() {
@@ -373,13 +377,37 @@ impl<H: Host> ClientShell<H> {
                 }
                 super::automation::ToEngine::Loot(c) => host.set_automation_loot(c),
                 super::automation::ToEngine::Sell(c) => host.set_automation_sell(c),
+                super::automation::ToEngine::Heal(key, value) => {
+                    host.set_automation_heal(key, &value);
+                }
+                super::automation::ToEngine::BuffProfile(name) => {
+                    host.set_automation_buff_profile(&name);
+                }
                 super::automation::ToEngine::Meta(a) => {
                     let _ = host.meta_ask(a);
                 }
+                super::automation::ToEngine::Items(c) => host.set_item_lists(c),
                 super::automation::ToEngine::MetasFolder => {
                     if let Some(dir) = host.meta_view().and_then(|v| v.folder) {
                         let _ = std::fs::create_dir_all(&dir);
                         pyreal_client_runtime::hitch::open_folder(&dir);
+                    }
+                }
+                super::automation::ToEngine::NamedFolder(kind) => {
+                    if let Some(dir) = host.named_folder(kind) {
+                        let _ = std::fs::create_dir_all(&dir);
+                        pyreal_client_runtime::hitch::open_folder(&dir);
+                    }
+                }
+                super::automation::ToEngine::Named(kind, act) => {
+                    // A layout saved is the HUD and the panel as they are; one loaded is put
+                    // in place and kept in their own files.
+                    let now = (kind == super::automation::NamedFile::Layout).then(|| {
+                        let (hud, panel) = ui.layout_now();
+                        super::automation::LayoutDoc { hud, panel }
+                    });
+                    if let Some(l) = host.named_file(kind, act, now.as_ref()) {
+                        ui.set_layout(&l.hud, &l.panel);
                     }
                 }
             }
@@ -404,7 +432,28 @@ impl<H: Host> ClientShell<H> {
         if import || export {
             ui.set_automation_files(super::automation_files::view(host, import, export));
         }
+        // The Loot Editor: its file requests and tests, their answers.
+        super::loot_editor::carry(host, ui);
         host.show_combat_page(ui.automation_combat_shown());
+        if let Some(names) = ui.monster_facts_wanted() {
+            if let Some(n) = host.automation() {
+                ui.set_monster_facts(super::automation::monster_facts(n, &names));
+            }
+        }
+        // The Navigation window, while open: the route open in the route editor.
+        if ui.navigation_shown() {
+            if let Some(n) = host.automation() {
+                ui.set_navigation(super::navigation::nav_view(n));
+            }
+        }
+        // The Items window's lists, while it is open.
+        if ui.items_wanted() {
+            ui.set_items_view(
+                host.automation()
+                    .map(super::automation::item_lists_view)
+                    .unwrap_or_default(),
+            );
+        }
         // The weakness table's rows: the selected creature's for its tooltip, and the Spawns
         // tab's chosen creature's.
         ui.set_target_weakness(host.selected_weakness());

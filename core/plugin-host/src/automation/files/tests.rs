@@ -166,8 +166,28 @@ fn names_with_paths_become_one_safe_name() {
     assert!(p.starts_with("/s/automation"), "{}", p.display());
     assert_eq!(
         p.components().count(),
-        Path::new("/s/automation").components().count() + 2
+        Path::new("/s/automation").components().count() + 3,
+        "the server's folder, Character and the file"
     );
+    for p in [
+        f.loot_dir(),
+        f.routes_dir(),
+        f.metas_dir(),
+        f.layouts_dir(),
+        f.buffs_dir(),
+        f.profiles_dir(),
+        f.lists_dir("monsters"),
+        f.trade_dir(),
+        f.vendor_dir(),
+        f.list_path("heal", "../../x"),
+    ] {
+        assert!(p.starts_with("/s/automation"), "{}", p.display());
+        assert!(
+            !p.components().any(|c| c.as_os_str() == ".."),
+            "{}",
+            p.display()
+        );
+    }
     assert_eq!(
         import::kept_name("../../evil/../../x.utl", "utl"),
         "x.utl",
@@ -196,9 +216,12 @@ fn every_file_written_starts_with_format_one_and_reads_back_as_it_was() {
         let text = std::fs::read_to_string(p).expect("text");
         assert!(text.starts_with("format = 1\n"), "{}: {text}", p.display());
     }
-    assert!(s.0.join("Thistledown/Mira.toml").exists());
-    assert!(s.0.join("lists/monsters/default.toml").exists());
-    assert!(s.0.join("lists/buff-profiles/default.toml").exists());
+    assert!(s.0.join("Thistledown/Character/Mira.toml").exists());
+    assert!(s
+        .0
+        .join("Thistledown/Character/Lists/monsters/default.toml")
+        .exists());
+    assert!(s.0.join("Thistledown/Buffs/default.toml").exists());
     let back = f.load();
     assert_eq!(
         back.feature_text("auto-combat.toml"),
@@ -340,12 +363,17 @@ fn the_earlier_steps_toml_files_move_into_the_new_layout_and_read_the_same() {
     assert_eq!(named.len(), 2);
     assert_eq!(named[1].priority, -1);
     // The lists, the profile and the route are where they belong; the old files aside.
-    assert!(s.0.join("lists/monsters/default.toml").exists());
-    assert!(s.0.join("lists/buff-profiles/default.toml").exists());
-    assert!(s.0.join("lists/heal/default.toml").exists());
-    assert!(s.0.join("lists/buff-others/default.toml").exists());
-    assert!(s.0.join("loot/academy.utl").exists());
-    assert!(s.0.join("routes/home.nav").exists());
+    let server = s.0.join("Thistledown");
+    assert!(server
+        .join("Character/Lists/monsters/default.toml")
+        .exists());
+    assert!(server.join("Buffs/default.toml").exists());
+    assert!(server.join("Character/Lists/heal/default.toml").exists());
+    assert!(server
+        .join("Character/Lists/buff-others/default.toml")
+        .exists());
+    assert!(server.join("Loot/academy.utl").exists());
+    assert!(server.join("Nav/home.nav").exists());
     for (n, _) in olds {
         assert!(!s.0.join(n).exists(), "{n} moved aside");
         assert!(s.0.join("old").join(n).exists(), "{n} kept in old/");
@@ -393,7 +421,10 @@ fn the_engine_reads_its_settings_from_the_new_layout_and_keeps_its_rules_there()
         ..pyreal_automation::MonsterRule::default()
     });
     n.set_combat_rules(rules);
-    let list = std::fs::read_to_string(auto.join("lists/monsters/default.toml")).expect("kept");
+    let list = std::fs::read_to_string(
+        s.0.join("RynthSuite/Thistledown/Character/Lists/monsters/default.toml"),
+    )
+    .expect("kept");
     assert!(list.starts_with("format = 1\n"));
     assert!(list.contains("Mosswart"), "{list}");
     let again = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
@@ -862,6 +893,37 @@ fn a_metaf_meta_reads_into_the_same_form_as_its_met() {
 }
 
 #[test]
+fn metaf_reads_an_unbraced_text_argument_to_the_end_of_its_line() {
+    let m = metaf::parse(
+        "STATE: {S} ~~ {\n\
+         \tIF:\tAll\n\
+         \t\t\tExpr getobjectinternaltype[wobjectfindnearestbynameandobjectclass[14, Lever]]==7\n\
+         \t\t\tMobsInDist_Name 2 15 Mosswart Elder ~~ a comment\n\
+         \t\tDO:\tDoAll\n\
+         \t\t\tChat /mt usep mana cluster on mana cluster\n\
+         \t\t\tSetWatchdog 10 30 Stuck State\n\
+         ~~ }\n",
+    )
+    .expect("reads");
+    let r = &m.get("rules").as_list().expect("rules")[0];
+    let conds = r.get("condition").get("data").as_list().expect("all");
+    assert_eq!(
+        conds[0].get("data").get("e").as_str(),
+        Some("getobjectinternaltype[wobjectfindnearestbynameandobjectclass[14, Lever]]==7")
+    );
+    assert_eq!(
+        conds[1].get("data").get("n").as_str(),
+        Some("Mosswart Elder")
+    );
+    let acts = r.get("action").get("data").as_list().expect("all");
+    assert_eq!(
+        acts[0].get("data").as_str(),
+        Some("/mt usep mana cluster on mana cluster")
+    );
+    assert_eq!(acts[1].get("data").get("s").as_str(), Some("Stuck State"));
+}
+
+#[test]
 fn metaf_keeps_braces_whole_and_says_the_line_where_it_stopped() {
     let m = metaf::parse("STATE: {S} ~~ {\n\tIF:\tExpr {a{b}c ~~ d}\n\t\tDO:\tChat {x}\n~~ }\n")
         .expect("reads");
@@ -953,6 +1015,421 @@ fn metaf_reads_rynthais_own_vital_vitae_and_kill_conditions() {
 
 // ---- RynthAi ----
 
+/// A RynthAi file's Auto-Combat settings as the engine reads them once imported, with the names
+/// of what was left out.
+fn rynth_combat(json: &str) -> (pyreal_automation::CombatSettings, Vec<String>) {
+    let (kind, v) = rynth::read(json).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("auto_combat").cloned().unwrap_or_default();
+    let (s, why) = crate::automation::combat::combat_settings(&toml::to_string(&t).expect("text"));
+    assert_eq!(why, None);
+    (s, b.left_out.iter().map(|l| l.name.clone()).collect())
+}
+
+/// Whether the rule for `name` attacks, and the shapes it may cast, by name.
+fn casts(s: &pyreal_automation::CombatSettings, name: &str) -> (bool, Vec<&'static str>) {
+    let r = s.rules.rule_for(name);
+    let mut shapes: Vec<&str> = r.shapes.iter().map(|sh| sh.key()).collect();
+    shapes.sort_unstable();
+    (r.attack, shapes)
+}
+
+const SHAPED_RULES: &str = r#"[
+    {"Name": "Streaker", "UseStreak": true, "UseBolt": false},
+    {"Name": "Mute", "UseBolt": false},
+    {"Name": "Plain", "UseBolt": true},
+    {"Name": "Arcer", "UseArc": true, "UseStreak": true, "UseBlast": true, "UseBolt": true},
+    {"Name": "Ringer", "UseRing": true, "UseBolt": false},
+    {"Name": "Blaster", "UseBlast": true, "UseBolt": false},
+    {"Name": "Both", "UseBlast": true, "UseBolt": true},
+    {"Name": "Waller", "UseWall": true, "UseBolt": false}
+]"#;
+
+#[test]
+fn rynthai_attack_and_shapes_come_from_the_shape_flags_as_rynthai_picks_them() {
+    // Its own defaults: rings within 5, blast a plain shape, no walls.
+    let (s, left) = rynth_combat(&format!(
+        r#"{{"RingRange": 5, "BlastRange": 0, "WallRange": 0, "MonsterRules": {SHAPED_RULES}}}"#
+    ));
+    assert_eq!(casts(&s, "Streaker"), (true, vec!["streak"]));
+    assert_eq!(casts(&s, "Mute"), (false, vec![]));
+    assert_eq!(casts(&s, "Plain"), (true, vec!["bolt"]));
+    assert_eq!(casts(&s, "Arcer"), (true, vec!["arc"]));
+    assert_eq!(casts(&s, "Ringer"), (true, vec!["bolt", "ring"]));
+    // A blast is cast with a bolt behind it, for a monster standing alone.
+    assert_eq!(casts(&s, "Blaster"), (true, vec!["blast", "bolt"]));
+    assert_eq!(casts(&s, "Both"), (true, vec!["blast", "bolt"]));
+    assert_eq!(casts(&s, "Waller"), (true, vec!["bolt"]), "walls are off");
+    assert!(
+        left.iter().any(|l| l == "No spell shape on 1 monster rule"),
+        "{left:?}"
+    );
+    // Rings off, a blast only for a crowd, walls on.
+    let (s, _) = rynth_combat(&format!(
+        r#"{{"RingRange": 0, "BlastRange": 12, "WallRange": 10, "MonsterRules": {SHAPED_RULES}}}"#
+    ));
+    assert_eq!(casts(&s, "Ringer"), (true, vec!["bolt"]), "rings are off");
+    assert_eq!(casts(&s, "Arcer"), (true, vec!["arc", "blast"]));
+    assert_eq!(casts(&s, "Waller"), (true, vec!["bolt", "wall"]));
+    // A monster list says nothing of ranges: rings and walls stay, a blast is a plain shape.
+    let (s, _) = rynth_combat(SHAPED_RULES);
+    assert_eq!(casts(&s, "Ringer"), (true, vec!["bolt", "ring"]));
+    assert_eq!(casts(&s, "Arcer"), (true, vec!["arc"]));
+    assert_eq!(casts(&s, "Waller"), (true, vec!["bolt", "wall"]));
+}
+
+#[test]
+fn rynthai_rules_cover_every_monster_whose_name_holds_theirs_in_list_order() {
+    let (s, _) = rynth_combat(
+        r#"[{"Name": "Default", "Priority": 1}, {"Name": "Olthoi", "Priority": 2},
+            {"Name": "Olthoi Soldier", "Priority": 7}]"#,
+    );
+    assert_eq!(s.rules.rule_for("Olthoi Soldier").priority, 2, "the first");
+    assert_eq!(s.rules.rule_for("Acid olthoi Worker").priority, 2);
+    assert!(s.rules.rule_for("Drudge Skulker").is_default());
+    // It is kept so when the settings are written again.
+    let (again, why) =
+        crate::automation::combat::combat_settings(&crate::automation::combat::combat_toml(&s));
+    assert_eq!(why, None);
+    assert_eq!(again.rules.rule_for("Olthoi Soldier").priority, 2);
+    // A rule written in Pyreal still names one monster, and wins over a part of a name.
+    let (own, _) = crate::automation::combat::combat_settings(
+        "[[monster]]\nname = \"Olthoi\"\npriority = 3\nmatch = \"part\"\n\
+         [[monster]]\nname = \"Olthoi Soldier\"\npriority = 8\n\
+         [[monster]]\nname = \"Drudge\"\npriority = 4\n",
+    );
+    assert_eq!(own.rules.rule_for("Olthoi Soldier").priority, 8);
+    assert!(own.rules.rule_for("Drudge Skulker").is_default());
+}
+
+#[test]
+fn a_rynthai_rule_with_no_name_never_becomes_the_rule_for_anything_else() {
+    for (json, nameless) in [
+        (
+            r#"[{"Name": "", "MatchExpression": "wobjectfindnearest[]", "Priority": 0},
+            {"Name": "Default", "Priority": 4}]"#,
+            false,
+        ),
+        (
+            r#"[{"Name": "", "MatchExpression": "wobjectfindnearest[]", "Priority": 0}]"#,
+            false,
+        ),
+        (r#"[{"Name": "  ", "Priority": 0}]"#, true),
+    ] {
+        let (s, left) = rynth_combat(json);
+        assert!(!s.rules.default_rule().ignores(), "{json}");
+        assert_eq!(
+            s.rules.rules.iter().filter(|r| r.is_default()).count(),
+            1,
+            "{json}"
+        );
+        // One with an expression comes in as a rule matched by it alone.
+        assert_eq!(
+            s.rules
+                .rules
+                .iter()
+                .any(|r| r.expression == "wobjectfindnearest[]" && r.ignores()),
+            !nameless,
+            "{json}"
+        );
+        assert_eq!(
+            left.iter().any(|l| l == "1 monster rule with no name"),
+            nameless,
+            "{left:?}"
+        );
+    }
+}
+
+#[test]
+fn rynthai_kite_pets_expressions_own_debuffs_and_off_hand_items_come_in() {
+    use pyreal_plugin_api::combat::DamageType;
+    let json = r#"{"ItemRules": [{"Id": 1000, "Name": "Kite Shield", "Action": "Shield"}],
+        "ConsumableRules": [{"Id": 7, "Name": "Frost K'nath Essence (50)", "Type": "Pet"},
+            {"Id": 8, "Name": "Healing Kit", "Type": "HealthKit"}],
+        "SummonPets": true, "CustomPetRange": 8, "PetMinMonsters": 2, "PetAutoRefill": false,
+        "KitePullMeters": 15, "KiteTagFirst": false,
+        "MonsterRules": [
+            {"Name": "Default", "Kite": "Pull away", "OffhandId": 1000},
+            {"Name": "Drudge", "MatchExpression": "maxhp>100", "Kite": "Off",
+             "PetDamage": "Electric", "CustomDebuffs": "Clumsiness Other, Bafflement Other VI"},
+            {"Name": "Mosswart", "PetDamage": "PAuto", "Kite": "Default",
+             "OffhandId": -2147000123},
+            {"Name": "", "MatchExpression": "name#Banderling", "Priority": 5}]}"#;
+    let (s, left) = rynth_combat(json);
+    assert!(left.is_empty(), "{left:?}");
+    assert!(s.summon && !s.pet_refill);
+    assert!((s.pet_range - 8.0).abs() < 0.01);
+    assert_eq!(s.pet_monsters, 2);
+    assert_eq!(s.pets, vec!["Frost K'nath Essence (50)".to_owned()]);
+    assert!((s.kite_metres - 15.0).abs() < 0.01);
+    assert!(!s.kite_tag_first);
+    let d = s.rules.default_rule();
+    assert_eq!(d.kite, Some(true));
+    assert_eq!(d.off_hand_item.as_deref(), Some("Kite Shield"));
+    let drudge = s
+        .rules
+        .rules
+        .iter()
+        .find(|r| r.name == "Drudge")
+        .expect("the Drudge rule");
+    assert_eq!(drudge.expression, "maxhp>100");
+    assert_eq!(drudge.kite, Some(false));
+    assert_eq!(drudge.pet_damage, Some(DamageType::Lightning));
+    assert_eq!(
+        drudge.custom_debuffs,
+        ["Clumsiness Other", "Bafflement Other VI"]
+    );
+    let moss = s.rules.rule_for("Mosswart");
+    assert_eq!((moss.kite, moss.pet_damage), (None, None));
+    // The character's carried item is named for it; the Default row's item fills the others.
+    assert_eq!(moss.off_hand_item.as_deref(), Some("Iron Sword"));
+    assert_eq!(
+        s.rules.fought_by("Gromnie").off_hand_item.as_deref(),
+        Some("Kite Shield")
+    );
+    let banderling = s
+        .rules
+        .rules
+        .iter()
+        .find(|r| r.expression == "name#Banderling")
+        .expect("the expression rule");
+    assert_eq!(banderling.priority, 5);
+    // The kit stays a kit.
+    let (kind, v) = rynth::read(json).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert_eq!(
+        b.sections["items"]["assist"].as_array().map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn rynthai_items_tab_weapons_and_every_consumable_type_come_in() {
+    let json = r#"{"ItemRules": [
+            {"Id": 1, "Name": "Frost Bow", "Action": "Weapon", "Element": "Cold"},
+            {"Id": 2, "Name": "Bone Wand", "Action": "Weapon"},
+            {"Id": 3, "Name": "frost bow", "Action": "Weapon"},
+            {"Id": 4, "Name": "Aegis", "Action": "Shield", "KeepBuffed": false}],
+        "ConsumableRules": [
+            {"Name": "Healing Kit", "Type": "HealthKit"},
+            {"Name": "Stamina Kit", "Type": "StaminaKit"},
+            {"Name": "Health Potion", "Type": "HealthPotion"},
+            {"Name": "Stamina Elixir", "Type": "StaminaPotion"},
+            {"Name": "Mana Potion", "Type": "ManaPotion"},
+            {"Name": "Mana Stone", "Type": "ManaStone"},
+            {"Name": "Intricate Lockpick", "Type": "Lockpick"},
+            {"Name": "Pumpkin Pie", "Type": "General"},
+            {"Name": "Frost K'nath Essence (50)", "Type": "Pet"}]}"#;
+    let (kind, v) = rynth::read(json).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let weapons: Vec<&str> = b.sections["auto_combat"]["weapons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert_eq!(weapons, ["Frost Bow", "Bone Wand", "Aegis"], "in order, once each");
+    let kinds: Vec<&str> = rows_of(&b.sections["items"], "assist")
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap_or("?"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["kit", "kit", "health", "stamina", "mana", "stone", "lockpick", "general"]
+    );
+    assert!(b.options.contains(&"ItemRules".to_owned()));
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert!(!left.contains(&"ItemRules") && !left.contains(&"ConsumableRules"));
+    // Into the engine: the list is Auto-Combat's weapons list.
+    let (s, _) = crate::automation::combat::combat_settings(
+        &toml::to_string(&b.sections["auto_combat"]).expect("text"),
+    );
+    assert_eq!(s.weapons, ["Frost Bow", "Bone Wand", "Aegis"]);
+    assert_eq!(s.pets, ["Frost K'nath Essence (50)"]);
+}
+
+#[test]
+fn rynthai_target_lock_and_targeting_come_in() {
+    use pyreal_automation::Ranking;
+    let (s, left) = rynth_combat(r#"{"TargetLock": false, "TargetSelection": 0}"#);
+    assert!(!s.target_lock);
+    assert_eq!(s.ranking, Ranking::Weakest, "its lowest health");
+    assert!(left.is_empty(), "{left:?}");
+    let (kind, v) = rynth::read(r#"{"TargetSelection": 1, "TargetLock": true}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert_eq!(
+        b.sections["auto_combat"]["ranking"].as_str(),
+        Some("nearest")
+    );
+    assert_eq!(
+        b.sections["auto_combat"]["target_lock"].as_bool(),
+        Some(true)
+    );
+    // Farthest and least turning have no equal here.
+    for n in [2, 3] {
+        let (kind, v) = rynth::read(&format!("{{\"TargetSelection\": {n}}}")).expect("reads");
+        let b = rynth::bundle(kind, &v, &dereth());
+        assert!(b.sections.is_empty(), "{n}: {:?}", b.sections);
+        assert!(b.left_out.iter().any(|l| l.name == "TargetSelection"));
+    }
+}
+
+#[test]
+fn rynthai_rule_weapons_come_in_by_name_and_the_unknown_are_listed() {
+    use pyreal_automation::WeaponChoice;
+    // The profile's own item list names one; the character carries another.
+    let (s, left) = rynth_combat(
+        r#"{"ItemRules": [{"Id": 1000, "Name": "Frost Bow", "Action": "Weapon"}],
+            "MonsterRules": [{"Name": "Default", "WeaponId": 1000},
+                {"Name": "Gromnie", "WeaponId": 1000},
+                {"Name": "Tusker", "WeaponId": -2147000123},
+                {"Name": "Mosswart", "WeaponId": 4242, "PreferredAmmoItemId": 77}]}"#,
+    );
+    let weapon = |n: &str| s.rules.rule_for(n).weapon.clone();
+    assert_eq!(weapon("Gromnie"), WeaponChoice::Named("Frost Bow".into()));
+    assert_eq!(weapon("Tusker"), WeaponChoice::Named("Iron Sword".into()));
+    assert_eq!(weapon("Mosswart"), WeaponChoice::Default);
+    // The Default row's weapon is the one fought with when a rule names none.
+    assert_eq!(s.weapon.as_deref(), Some("Frost Bow"));
+    assert_eq!(
+        s.rules.default_rule().weapon,
+        WeaponChoice::Named("Frost Bow".into())
+    );
+    for n in [
+        "WeaponId on 1 monster rule",
+        "PreferredAmmoItemId on 1 monster rule",
+    ] {
+        assert!(left.iter().any(|l| l == n), "{n} in {left:?}");
+    }
+}
+
+#[test]
+fn rynthai_priorities_preferred_damage_and_debuffs_come_in_as_its_monsters_panel_has_them() {
+    use pyreal_automation::{Debuff, Style, TOP_PRIORITY};
+    let (s, left) = rynth_combat(
+        r#"{"MonsterRules": [
+            {"Name": "Gromnie", "Priority": 250, "PreferredDamage": "War Magic",
+             "Corrosion": true, "GravityWell": true, "Imperil": true, "Fester": true},
+            {"Name": "Tusker", "Priority": 5000, "PreferredDamage": "Missile"},
+            {"Name": "Mosswart", "PreferredDamage": "Auto"},
+            {"Name": "Virindi", "PreferredDamage": "VoidMagic"},
+            {"Name": "Default", "PreferredDamage": "melee"}]}"#,
+    );
+    assert!(left.is_empty(), "{left:?}");
+    let gromnie = s.rules.rule_for("Gromnie");
+    assert_eq!((gromnie.priority, gromnie.style), (250, Style::War));
+    // In the order RynthAi casts them.
+    assert_eq!(
+        gromnie.debuffs,
+        [
+            Debuff::Imperil,
+            Debuff::Fester,
+            Debuff::Gravity,
+            Debuff::Corrosion
+        ]
+    );
+    assert_eq!(s.rules.rule_for("Tusker").priority, TOP_PRIORITY);
+    assert_eq!(s.rules.rule_for("Tusker").style, Style::Missile);
+    assert_eq!(s.rules.rule_for("Virindi").style, Style::Void);
+    // A rule that says nothing of it is fought as the Default row says.
+    assert_eq!(s.rules.rule_for("Mosswart").style, Style::Auto);
+    assert_eq!(s.rules.fought_by("Mosswart").style, Style::Melee);
+}
+
+#[test]
+fn rynthai_rules_second_vulnerability_comes_in() {
+    use pyreal_plugin_api::combat::DamageType;
+    let (s, left) = rynth_combat(
+        r#"{"MonsterRules": [{"Name": "Gromnie", "ExVuln": "Cold"},
+            {"Name": "Tusker", "ExVuln": "None"}, {"Name": "Mosswart", "ExVuln": "Gravel"}]}"#,
+    );
+    let second = |n: &str| s.rules.rule_for(n).second_vulnerability;
+    assert_eq!(second("Gromnie"), Some(DamageType::Cold));
+    assert_eq!(second("Tusker"), None);
+    assert_eq!(second("Mosswart"), None);
+    assert!(
+        left.iter().any(|l| l == "ExVuln on 1 monster rule"),
+        "{left:?}"
+    );
+}
+
+#[test]
+fn rynthai_off_hand_comes_from_the_default_row_else_its_setting() {
+    use pyreal_automation::OffHand;
+    let (s, left) = rynth_combat(
+        r#"{"OffhandDefault": "Weapon",
+            "MonsterRules": [{"Name": "Default", "OffhandId": 0},
+                {"Name": "Gromnie", "OffhandId": 4}, {"Name": "Tusker", "OffhandId": 5000}]}"#,
+    );
+    assert_eq!(s.off_hand, OffHand::Weapon);
+    // A rule keeps its own; one naming an item no one names is left out.
+    assert_eq!(s.rules.rule_for("Gromnie").off_hand, Some(OffHand::None));
+    assert_eq!(s.rules.rule_for("Tusker").off_hand, None);
+    assert!(
+        left.iter().any(|l| l == "OffhandId on 1 monster rule"),
+        "{left:?}"
+    );
+    // RynthAi's Default row chooses over the setting.
+    let (s, left) = rynth_combat(
+        r#"{"MonsterRules": [{"Name": "Default", "OffhandId": 2}], "OffhandDefault": "None"}"#,
+    );
+    assert_eq!(s.off_hand, OffHand::Shield);
+    assert!(left.is_empty(), "{left:?}");
+    for (id, want) in [(1, OffHand::Auto), (3, OffHand::Weapon), (4, OffHand::None)] {
+        let (s, _) = rynth_combat(&format!(r#"[{{"Name": "Default", "OffhandId": {id}}}]"#));
+        assert_eq!(s.off_hand, want, "{id}");
+    }
+}
+
+#[test]
+fn rynthai_nav_reach_is_metres_and_corpse_reach_is_converted_from_yards() {
+    let read = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        rynth::bundle(kind, &v, &dereth())
+    };
+    let b = read(r#"{"FollowNavMin": 4.0, "MonsterRange": 35}"#);
+    assert_eq!(b.sections["follow"]["range"].as_float(), Some(4.0));
+    assert_eq!(b.sections["hunt"]["arrive"].as_float(), Some(4.0));
+    assert_eq!(b.sections["auto_combat"]["range"].as_float(), Some(35.0));
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    // The field profiles saved before FollowNavMin meant something else, and was mostly 0.
+    let b = read(r#"{"NavCloseStopRange": 0.0}"#);
+    assert!(!b.sections.contains_key("follow"), "{:?}", b.sections);
+    // Yards; a value up to 1 is in map units of 240 yards, and none is RynthAi's 10.
+    for (yards, metres) in [("10", 9.14), ("18.5", 16.92), ("0.05", 10.97), ("0", 9.14)] {
+        let b = read(&format!("{{\"CorpseApproachRangeMax\": {yards}}}"));
+        assert_eq!(
+            b.sections["auto_loot"]["range"].as_float(),
+            Some(metres),
+            "{yards}"
+        );
+    }
+}
+
+#[test]
+fn rynthai_ranges_and_target_counts_come_in_as_metres() {
+    let (s, left) = rynth_combat(
+        r#"{"MonsterRange": 40, "MonsterDisengageRange": 55, "RingRange": 7.5, "MinRingTargets": 3,
+            "BlastRange": 14, "MinBlastTargets": 2, "WallRange": 18, "MinWallTargets": 5}"#,
+    );
+    assert!(left.is_empty(), "{left:?}");
+    assert!((s.range - 40.0).abs() < 0.01 && (s.disengage - 55.0).abs() < 0.01);
+    assert!((s.ring_range - 7.5).abs() < 0.01 && (s.blast_range - 14.0).abs() < 0.01);
+    assert!((s.wall_range - 18.0).abs() < 0.01);
+    assert_eq!((s.ring_targets, s.blast_targets, s.wall_targets), (3, 2, 5));
+    // With no blast or wall range RynthAi never counts for them, so Auto-Combat's counts stand.
+    let (s, left) = rynth_combat(
+        r#"{"BlastRange": 0, "MinBlastTargets": 7, "WallRange": 0, "MinWallTargets": 7,
+            "MonsterDisengageRange": 0}"#,
+    );
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!((s.blast_targets, s.wall_targets), (2, 2));
+    assert!(s.disengage.abs() < f32::EPSILON);
+    // A range past what RynthAi's own window offers is still carried, up to Pyreal's most.
+    let (s, _) = rynth_combat(r#"{"MonsterRange": 150}"#);
+    assert!((s.range - 150.0).abs() < 0.01, "{}", s.range);
+}
+
 #[test]
 fn rynthai_priority_zero_or_less_becomes_minus_one() {
     let (kind, v) = rynth::read(&fixture("files/rynthai-monsters.json")).expect("reads");
@@ -974,18 +1451,21 @@ fn rynthai_priority_zero_or_less_becomes_minus_one() {
             ("", 1),
             ("Drudge Slinker", -1),
             ("Gromnie", -1),
-            ("Mattekar", 9)
+            ("Mattekar", 12)
         ]
     );
     assert_eq!(
         rules[3]["attack"].as_bool(),
         Some(false),
-        "UseBolt off is attack off"
+        "no shape on is no attack"
     );
-    assert!(b
-        .left_out
-        .iter()
-        .any(|l| l.name == "Kite on 1 monster rule"));
+    // Its pull-away comes in as the rule's kite.
+    assert_eq!(rules[3]["kite"].as_str(), Some("pull"));
+    assert!(
+        !b.left_out.iter().any(|l| l.name.starts_with("Kite")),
+        "{:?}",
+        b.left_out
+    );
 }
 
 #[test]
@@ -1014,24 +1494,77 @@ fn rynthai_settings_bring_rules_lists_and_options_and_name_what_is_left_out() {
         b.sections["auto_loot"]["combine_bags"].as_bool(),
         Some(false)
     );
-    assert_eq!(rows_of(&b.sections["auto_buff"], "item").len(), 2);
+    // Its blocked consumables and its kept-buffed weapon say nothing of a worn item.
+    assert_eq!(rows_of(&b.sections["auto_buff"], "item").len(), 0);
     assert_eq!(
         rows_of(&b.sections["items"], "assist")[0]["kind"].as_str(),
         Some("kit")
     );
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    for n in [
-        "EnableCombat",
-        "WindowX",
-        "UseRecklessness",
-        "DfHeightRotation",
-        "UseRing on 1 monster rule",
-    ] {
+    for n in ["EnableCombat", "WindowX"] {
         assert!(left.contains(&n), "{n} in {left:?}");
     }
+    assert_eq!(
+        rules[2]["shapes"].as_array().map(Vec::len),
+        Some(2),
+        "Tusker Slave casts bolts and, in a crowd, rings: {rules:?}"
+    );
     // The Shop's ledger and buyers are never read.
     assert!(!left.iter().any(|l| l.contains("TradeShop")));
     assert!(!format!("{:?}", b.sections).contains("Someone"));
+}
+
+#[test]
+fn rynthai_buff_lists_and_switches_come_in_by_their_meaning() {
+    let read = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        rynth::bundle(kind, &v, &dereth())
+    };
+    let b = read(
+        r#"{"DisabledBuffs": ["Bludgeoning Bane", "Focus Self"],
+            "BlockedBuffItems": ["Blue Gem"],
+            "ItemRules": [
+                {"Name": "Twin Ward Bow", "Action": "Weapon", "KeepBuffed": true},
+                {"Name": "Old Axe", "Action": "Weapon", "KeepBuffed": false},
+                {"Name": "Buckler", "Action": "Shield", "KeepBuffed": true},
+                {"Name": "Aegis", "Action": "Shield", "KeepBuffed": false}],
+            "CastBuffsOverItemBuffs": true, "RebuffWhenIdle": false,
+            "RebuffTopOffSecondsRemaining": 1500,
+            "RebuffSecondsRemaining": 300, "RebuffIdleMarginMinutes": 2}"#,
+    );
+    let buff = &b.sections["auto_buff"];
+    let (s, why) = crate::automation::buff_settings(&toml::to_string(buff).expect("text"));
+    assert_eq!(why, None);
+    assert_eq!(s.skip, ["Bludgeon Bane", "Focus Self"]);
+    // Only a shield marked No buff is an item to leave alone.
+    assert_eq!(
+        s.buffed,
+        [pyreal_automation::BuffedItem {
+            name: Some("Aegis".into()),
+            never: true,
+            ..pyreal_automation::BuffedItem::default()
+        }]
+    );
+    assert!(s.cast_over_item_buffs);
+    assert_eq!(s.refresh_under, std::time::Duration::from_secs(25 * 60));
+    // Rebuff When Idle off: no earlier line between fights.
+    assert_eq!(s.idle_top_up, std::time::Duration::ZERO);
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert!(left.contains(&"BlockedBuffItems"), "{left:?}");
+    for n in ["RebuffWhenIdle", "RebuffIdleMarginMinutes", "ItemRules"] {
+        assert!(!left.contains(&n), "{n} in {left:?}");
+    }
+    // On: the rebuff line and the margin on it.
+    let idle = |json: &str| read(json).sections["auto_buff"]["idle_minutes"].as_integer();
+    assert_eq!(
+        idle(
+            r#"{"RebuffWhenIdle": true, "RebuffSecondsRemaining": 300, "RebuffIdleMarginMinutes": 5}"#
+        ),
+        Some(10)
+    );
+    assert_eq!(idle(r#"{"RebuffWhenIdle": true}"#), Some(7));
+    let b = read(r#"{"BlockedBuffItems": [], "CastBuffsOverItemBuffs": false}"#);
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
 }
 
 #[test]
@@ -1059,8 +1592,8 @@ fn rynthai_height_target_lock_and_timeouts_come_in_by_their_meaning() {
         "from FightSelectedTarget"
     );
     assert_eq!(combat["give_up_seconds"].as_integer(), Some(120));
+    assert_eq!(combat["target_lock"].as_bool(), Some(true));
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert!(left.contains(&"TargetLock"), "{left:?}");
     assert!(left.contains(&"BlacklistTimeoutSec"), "{left:?}");
     // RynthAi's 0 turns the no-progress timeout off, which isn't carried as ten seconds.
     let b = read(r#"{"TargetNoProgressTimeoutSec": 0}"#);
@@ -1100,7 +1633,7 @@ fn rynthai_top_off_emergency_and_stamina_to_health_lines_come_into_auto_heal() {
 #[test]
 fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     let (kind, v) = rynth::read(
-        r#"{"ApproachRange": 4, "HealOthersAt": 50, "T2Speed": 1.0, "MineOnly": true,
+        r#"{"ApproachRange": 4, "T2Speed": 1.0, "MineOnly": true,
             "AmmoRules": [], "MacroSettingsIdx": 1, "WindowX": 3}"#,
     )
     .expect("reads");
@@ -1108,6 +1641,45 @@ fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(left, ["WindowX"]);
     assert!(b.sections.is_empty(), "{:?}", b.sections);
+}
+
+#[test]
+fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
+    let (kind, v) = rynth::read(
+        r#"{"HealOthersAt": 50, "RestamOthersAt": 10, "InfuseOthersAt": 15,
+            "RecoveryRetryMs": 200}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let heal = &b.sections["auto_heal"];
+    for (key, want) in [
+        ("health_others_below", 50),
+        ("stamina_others_below", 10),
+        ("mana_others_below", 15),
+        // Pyreal casts at most once a second.
+        ("recovery_retry_ms", 1000),
+    ] {
+        assert_eq!(heal[key].as_integer(), Some(want), "{key}");
+    }
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let (s, why) =
+        crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
+    assert!(why.is_none());
+    assert_eq!(
+        (
+            s.health_others_below,
+            s.stamina_others_below,
+            s.mana_others_below,
+            s.recovery_retry_ms
+        ),
+        (50, 10, 15, 1000)
+    );
+    let (kind, v) = rynth::read(r#"{"RecoveryRetryMs": 3500}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert_eq!(
+        b.sections["auto_heal"]["recovery_retry_ms"].as_integer(),
+        Some(3500)
+    );
 }
 
 #[test]
@@ -1445,7 +2017,7 @@ fn a_loot_profile_goes_to_auto_loot_and_its_never_matching_rules_are_named() {
     let mut sink = seed::SeedFile::for_world(&s.0, "Thistledown");
     let p = sink.path.clone();
     import::apply(&plan, &f, &mut sink, &p).expect("imported");
-    assert!(s.0.join("loot/looter.utl").exists());
+    assert!(s.0.join("Thistledown/Loot/looter.utl").exists());
     assert!(f
         .load()
         .feature_text("auto-loot.toml")
@@ -1829,9 +2401,11 @@ fn a_hostile_name_never_reaches_outside_the_settings() {
     for (p, _) in tree(&s.0) {
         assert!(Path::new(&p).starts_with("automation"), "{p} is outside");
     }
-    assert!(s.0.join("automation/loot/escape.utl").exists());
-    assert!(s.0.join("automation/routes/escape.nav").exists());
-    // The profile named with a path is looked for in loot/ under its own name only.
+    assert!(f.loot_dir().join("escape.utl").exists());
+    assert!(f.routes_dir().join("escape.nav").exists());
+    assert!(f.loot_dir().starts_with(s.0.join("automation")));
+    assert!(f.loot_dir().starts_with(s.0.join("automation/______World")));
+    // The profile named with a path is looked for in Loot/ under its own name only.
     let n = crate::automation::Native::open(Some(&s.0), "../../World", "../Mira");
     assert!(n.files().is_some());
 }
@@ -1924,7 +2498,7 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_and_exported_without_i
     n.engine
         .set_feature(&mut n.world, BotFeature::CombatUnattended, true)
         .expect("allowed");
-    let path = s.0.join("automation/Thistledown/Ethangar.toml");
+    let path = s.0.join("RynthSuite/Thistledown/Character/Ethangar.toml");
     let text = std::fs::read_to_string(&path).expect("the character's file");
     assert!(text.starts_with("format = 1\n"), "{text}");
     let doc = layout::read_doc(&text).expect("reads");
@@ -1948,7 +2522,7 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_and_exported_without_i
     assert_eq!(again.engine.watchdog().limits.deaths, 5);
     assert!(!again.away.settings().corpse);
     // A Pyreal export carries them as options, never a switch.
-    let f = Files::new(&s.0.join("automation"), "Thistledown", "Ethangar");
+    let f = Files::new(&s.0.join("RynthSuite"), "Thistledown", "Ethangar");
     let doc = f.load();
     let sections = export::sections(&doc);
     assert!(sections.contains_key("keep_hunting"));
@@ -1982,7 +2556,7 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
 {
     use crate::automation::{LootChange, Native, SellChange};
     let s = Scratch::new("rows");
-    let loot = s.0.join("automation/loot");
+    let loot = s.0.join("RynthSuite/Thistledown/Loot");
     std::fs::create_dir_all(&loot).expect("folder");
     let rule = |name: &str, action: i32| {
         let body = "5000\r\n19\r\n";
@@ -2038,7 +2612,8 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
             .any(|l| l == "Auto-Loot: fellows was set to yes."),
         "the engine took it: {log:?}"
     );
-    let file = std::fs::read_to_string(s.0.join("automation/Thistledown/Mira.toml")).expect("kept");
+    let file = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
+        .expect("kept");
     assert!(file.starts_with("format = 1\n"), "{file}");
     // Read back as a new login reads it.
     let again = Native::open(Some(&s.0), "Thistledown", "Mira");
@@ -2059,7 +2634,8 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     n.set_loot(LootChange::Profile(None)).expect("taken");
     assert_eq!(n.looting.profile_name(), None);
     assert!(n.loot_rules().is_empty());
-    let file = std::fs::read_to_string(s.0.join("automation/Thistledown/Mira.toml")).expect("kept");
+    let file = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
+        .expect("kept");
     assert!(!file.contains("Rares.utl"), "{file}");
     // A world that refuses the feature refuses its settings, in its own words, and keeps the file.
     let mut policy = WorldPolicy::unpublished();
@@ -2081,9 +2657,149 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
         "This server does not allow Auto-Loot. The server says: \"No looting bots.\""
     );
     assert!(n.set_sell(SellChange::Junk(true)).is_err());
-    let after =
-        std::fs::read_to_string(s.0.join("automation/Thistledown/Mira.toml")).expect("kept");
+    let after = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
+        .expect("kept");
     assert_eq!(after, file, "nothing written");
+}
+
+#[test]
+fn recharge_lines_and_the_buff_profile_from_the_window_are_in_force_and_kept() {
+    use crate::automation::Native;
+    let s = Scratch::new("recharge");
+    // A character with a buff profile of its own.
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let mine: toml::Table = "[[profiles]]
+name = \"Mine\"
+families = [\"Strength\"]
+"
+    .parse()
+    .expect("toml");
+    n.doc.set_section("auto_buff", mine);
+    n.save().expect("kept");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let line = |n: &Native, key: &str| {
+        n.heal_in_force()
+            .lines
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .expect("a line")
+    };
+    assert_eq!(line(&n, "health_below"), 60);
+    assert_eq!(line(&n, "mana_below"), 40, "none set");
+    assert_eq!(
+        n.buff_profiles(),
+        (vec!["Mine".into(), "Standard".into()], "Standard".into())
+    );
+    let before = n.settings_serial();
+    n.set_heal("health_below", "75").expect("taken");
+    n.set_heal("restam_to", "250").expect("taken");
+    n.set_heal("failsafe_recall", "yes").expect("taken");
+    n.set_buff_profile("Mine").expect("taken");
+    assert!(n.set_heal("no_such", "1").is_err());
+    assert_ne!(n.settings_serial(), before, "the window reads them again");
+    assert_eq!(line(&n, "health_below"), 75);
+    assert_eq!(line(&n, "restam_to"), 100);
+    assert!(n.heal_in_force().failsafe_recall);
+    assert_eq!(n.buff_profiles().1, "Mine");
+    n.set_heal("hold_recharge", "all").expect("taken");
+    n.set_heal("resume_recharge", "health").expect("taken");
+    assert_eq!(n.heal_in_force().held, [false, true, true]);
+    // Heal, Re-stam and Infuse Others, off until set, and Recovery Retry in milliseconds.
+    assert_eq!(line(&n, "health_others_below"), 0);
+    assert_eq!(line(&n, "recovery_retry_ms"), 1000);
+    n.set_heal("health_others_below", "45").expect("taken");
+    n.set_heal("stamina_others_below", "20").expect("taken");
+    n.set_heal("mana_others_below", "25").expect("taken");
+    n.set_heal("recovery_retry_ms", "2500").expect("taken");
+    // The file keeps the lines and the profile, and never the hold.
+    let n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    assert_eq!(line(&n, "health_others_below"), 45);
+    assert_eq!(line(&n, "stamina_others_below"), 20);
+    assert_eq!(line(&n, "mana_others_below"), 25);
+    assert_eq!(line(&n, "recovery_retry_ms"), 2500, "not cut to a percent");
+    assert_eq!(line(&n, "health_below"), 75);
+    assert_eq!(line(&n, "restam_to"), 100);
+    assert!(n.heal_in_force().failsafe_recall);
+    assert_eq!(n.buff_profiles().1, "Mine");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+}
+
+#[test]
+fn the_items_windows_lists_are_in_force_at_once_and_kept() {
+    use crate::automation::items::ItemsChange as C;
+    use crate::automation::Native;
+    let s = Scratch::new("item-lists");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let fresh = n.item_lists();
+    assert!(fresh.weapons.is_empty() && fresh.consumables.is_empty());
+    assert_eq!(fresh.recharge_below, 25);
+    let own_sources = n.in_force.buff.recharge.sources.clone();
+    for c in [
+        C::Weapons(vec![
+            "Frost Bow".into(),
+            " Bone Wand ".into(),
+            "frost bow".into(),
+            "Kite Shield".into(),
+        ]),
+        C::NoBuff("Kite Shield".into(), true),
+        C::Consumables(vec![
+            ("Plentiful Healing Kit".into(), "kit".into()),
+            ("Mana Potion".into(), "mana".into()),
+            ("Mana Stone".into(), "stone".into()),
+            ("Frost K'nath Essence (50)".into(), "pet".into()),
+            ("Intricate Lockpick".into(), "lockpick".into()),
+        ]),
+        C::Recharge(true),
+        C::RechargeBelow(140),
+    ] {
+        n.set_item_lists(c).expect("taken");
+    }
+    assert!(n
+        .set_item_lists(C::Consumables(vec![("Pie".into(), "dessert".into())]))
+        .is_err());
+    assert!(n.set_item_lists(C::NoBuff(" ".into(), true)).is_err());
+    // In force: Auto-Combat's list, Auto-Heal's kits and potions, Recharge Items' stones.
+    let want = |n: &Native| {
+        let l = n.item_lists();
+        assert_eq!(l.weapons, ["Frost Bow", "Bone Wand", "Kite Shield"]);
+        assert_eq!(n.combat.settings().weapons, l.weapons, "Auto-Combat's own list");
+        assert_eq!(l.no_buff, ["Kite Shield"]);
+        assert_eq!(l.consumables.len(), 5);
+        assert_eq!(
+            l.consumables.last(),
+            Some(&("Frost K'nath Essence (50)".into(), "pet".into())),
+            "the essences follow the rest"
+        );
+        assert!(l.recharge);
+        assert_eq!(l.recharge_below, 99);
+        assert_eq!(n.combat.settings().pets, ["Frost K'nath Essence (50)"]);
+        let heal = &n.in_force.heal.items;
+        assert!(heal.contains(&"Plentiful Healing Kit".to_owned()), "{heal:?}");
+        assert!(heal.contains(&"Mana Potion".to_owned()), "{heal:?}");
+        assert!(!heal.contains(&"Intricate Lockpick".to_owned()), "{heal:?}");
+        assert_eq!(n.in_force.buff.recharge.sources, ["Mana Stone"]);
+    };
+    want(&n);
+    // Kept: opened again, all of it holds.
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    want(&n);
+    // Buffed again, and no stones listed: the file's own sources once more.
+    n.set_item_lists(C::NoBuff("kite shield".into(), false))
+        .expect("taken");
+    n.set_item_lists(C::Consumables(vec![(
+        "Plentiful Healing Kit".into(),
+        "kit".into(),
+    )]))
+    .expect("taken");
+    assert!(n.item_lists().no_buff.is_empty());
+    assert_eq!(n.in_force.buff.recharge.sources, own_sources);
+    assert!(n.combat.settings().pets.is_empty());
+    let n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    assert_eq!(
+        n.item_lists().consumables,
+        [("Plentiful Healing Kit".to_owned(), "kit".to_owned())]
+    );
 }
 
 #[test]
@@ -2106,11 +2822,68 @@ fn a_meta_imports_into_the_metas_folder_and_is_never_turned_on() {
     );
     assert_eq!(
         r.kind,
-        "A meta. It goes to your metas folder, and nothing turns it on"
+        "A meta. It goes to your Meta folder, and nothing turns it on"
     );
     let mut sink = seed::SeedFile::for_world(&s.0, "Thistledown");
     let p = s.0.join("seed.json");
     import::apply(&plan, &f, &mut sink, &p).expect("imported");
     assert!(f.metas_dir().join("hunt.af").exists());
     assert!(!f.character_path().exists(), "no settings change");
+}
+
+#[test]
+fn rynthai_attack_power_and_dirty_fighting_come_in() {
+    use pyreal_automation::{Power, PowerMode};
+    use pyreal_plugin_api::combat::Height;
+    let (s, left) = rynth_combat(
+        r#"{"MeleeAttackPower": -1, "MissileAttackPower": 70, "UseRecklessness": true,
+            "MeleeAttackHeight": 1, "MissileAttackHeight": 0,
+            "VariablePowerMin": 40, "VariablePowerMax": 90, "DfHeightRotation": true,
+            "DfHeightOrder": "lh", "DfDefaultHeight": 2,
+            "MonsterRules": [
+                {"Name": "Default", "AttackPower": "Reckless"},
+                {"Name": "Olthoi", "AttackPower": "High"},
+                {"Name": "Drudge", "AttackPower": "Reckless + Variable"},
+                {"Name": "Wisp", "AttackPower": "Variable"},
+                {"Name": "Rat", "AttackPower": "Default"}]}"#,
+    );
+    assert!(
+        !left.iter().any(|l| l.contains("Power") || l.contains("Df")),
+        "{left:?}"
+    );
+    assert_eq!(s.fight_power(false), Power::Auto);
+    assert_eq!(s.fight_power(true), Power::At(70));
+    assert!(s.use_recklessness && s.dirty_fighting);
+    assert_eq!(
+        (s.height, s.missile_height),
+        (Height::Medium, Some(Height::Low))
+    );
+    assert_eq!(s.varied_power, (40, 90));
+    assert_eq!(s.dirty_fighting_order, [Height::Low, Height::High]);
+    assert_eq!(s.dirty_fighting_then, Some(Height::High));
+    let mode = |name| s.rules.rule_for(name).power_mode;
+    assert_eq!(s.rules.default_rule().power_mode, PowerMode::Reckless);
+    assert_eq!(mode("Olthoi"), PowerMode::High);
+    assert_eq!(mode("Drudge"), PowerMode::RecklessVariable);
+    assert_eq!(mode("Wisp"), PowerMode::Variable);
+    assert_eq!(mode("Rat"), PowerMode::Set);
+    // All of it is kept when the settings are written again.
+    let (again, why) =
+        crate::automation::combat::combat_settings(&crate::automation::combat::combat_toml(&s));
+    assert_eq!(why, None);
+    assert_eq!(again, s);
+    let (s, left) = rynth_combat(r#"{"WeaponSwapMinHealthPct": 40}"#);
+    assert!(!left.iter().any(|l| l.contains("WeaponSwap")), "{left:?}");
+    assert!((s.keep_weapon_under - 0.4).abs() < 1e-6);
+    let (again, _) =
+        crate::automation::combat::combat_settings(&crate::automation::combat::combat_toml(&s));
+    assert_eq!(again, s);
+    // RynthAi's -1 aims at the attack height once the effects are on; an order it can't have
+    // saved is its own "HML".
+    let (s, _) = rynth_combat(r#"{"DfDefaultHeight": -1, "DfHeightOrder": "HHH"}"#);
+    assert_eq!(s.dirty_fighting_then, None);
+    assert_eq!(
+        s.dirty_fighting_order,
+        [Height::High, Height::Medium, Height::Low]
+    );
 }

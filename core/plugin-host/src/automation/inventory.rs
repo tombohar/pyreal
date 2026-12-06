@@ -133,7 +133,7 @@ impl Looting {
             None => {
                 self.profile = None;
                 self.profile_error =
-                    Some(format!("{name} was not found in the automation folder."));
+                    Some(format!("{name} was not found in the RynthSuite Loot folder."));
             }
         }
     }
@@ -622,6 +622,91 @@ impl Looting {
             ch.main_pack_free = i64::from(cap.saturating_sub(used).max(0));
         }
         ch
+    }
+
+    /// The loot editor's test: what `profile` (the one being edited, not the one in use) does with
+    /// each item carried and in the open corpse or chest, and, for `focus` (the item selected),
+    /// how each requirement of each rule fares on it.
+    pub(crate) fn test_items(
+        &mut self,
+        frame: &HookFrame<'_>,
+        profile: &Profile,
+        focus: Option<ObjectId>,
+    ) -> (
+        Vec<super::loot_edit::TestedItem>,
+        Option<super::loot_edit::FocusTest>,
+    ) {
+        use super::loot_edit::{FocusTest, TestedItem};
+        let world = frame.world;
+        let view = frame.view;
+        let Some(me) = world.player else {
+            return (Vec::new(), None);
+        };
+        let ch = self.matcher_character(frame);
+        let viii = self.viii_needs(frame);
+        // The item's own facts and spell names, as Auto-Loot judges it.
+        let char_for = |id: ObjectId| {
+            let mut c = ch.clone();
+            if let Some(w) = world.weenie(id) {
+                c.item_spell_unknown =
+                    pyreal_client_model::inventory::scrolls::scroll_spell(&w.pwd)
+                        .is_some_and(|s| world.knows_spell(s) == Some(false));
+                c.item_learnable = learn_of(frame, &w.pwd).is_some();
+                c.item_viii_needed = viii.get(w.pwd.name.as_str()).is_some_and(|n| *n > 0);
+            }
+            for s in crate::reads::spells(world, id) {
+                if let Some(e) = view.spell(s) {
+                    c.spell_names.insert(s, e.name);
+                }
+            }
+            c
+        };
+        let mut places: Vec<(ObjectId, String)> = Vec::new();
+        if let Some(c) = world.ground_object {
+            let name = world
+                .weenie(c)
+                .map_or_else(|| "The open container".to_owned(), |w| w.pwd.name.clone());
+            if let Some(contents) = world.inventory(c) {
+                places.extend(contents.items.iter().map(|i| (*i, name.clone())));
+            }
+        }
+        let mut packs = vec![me];
+        packs.extend(view.contained_containers(me).iter().copied());
+        for (n, p) in packs.iter().enumerate() {
+            let name = if n == 0 {
+                "Main pack".to_owned()
+            } else {
+                format!("Side pack {n}")
+            };
+            places.extend(
+                view.container_contents(*p)
+                    .iter()
+                    .filter(|i| !packs.contains(i))
+                    .map(|i| (*i, name.clone())),
+            );
+        }
+        let mut items = Vec::new();
+        for (id, place) in &places {
+            let Some(w) = world.weenie(*id) else { continue };
+            items.push(TestedItem {
+                id: id.0,
+                name: w.pwd.name.clone(),
+                place: place.clone(),
+                decided: profile.decide(world, &char_for(*id), *id),
+            });
+        }
+        let focus = focus.and_then(|id| {
+            let w = world.weenie(id)?;
+            let c = char_for(id);
+            Some(FocusTest {
+                id: id.0,
+                name: w.pwd.name.clone(),
+                appraised: world.appraisal.get(id).is_some(),
+                decided: profile.decide(world, &c, id),
+                reqs: profile.check(world, &c, id),
+            })
+        });
+        (items, focus)
     }
 
     /// The profile's verdict on `item`; for a Sell verdict, also whether it is sure and whether a

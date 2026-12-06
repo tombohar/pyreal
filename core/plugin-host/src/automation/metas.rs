@@ -1,4 +1,4 @@
-//! Metas: the `.met` and `.af` files in `automation/metas/`, the one the character chose, the
+//! Metas: the `.met` and `.af` files in the server's `Meta/` folder, the one the character chose, the
 //! client's own runner that plays it (`pyreal.metas_runner`, loaded as the built-in package
 //! [`RUNNER`]), and what the Metas tab shows of it: a report read before it runs, its states, and
 //! the current state's rules in words with what each reads now.
@@ -1000,6 +1000,8 @@ impl super::Native {
     /// The meta went to `state` (from `old`, by the rule at `rule` in its file).
     pub(crate) fn metas_state(&mut self, state: &str, old: Option<&str>, rule: Option<usize>) {
         self.engine.meta_state(state);
+        // The monster rules' match expressions read it as `metastate`.
+        self.combat.set_meta_state(state);
         if old.is_some() {
             let words = self.metas.change_words(state, rule);
             self.metas.last_change = Some(words.clone());

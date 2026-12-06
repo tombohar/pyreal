@@ -21,25 +21,24 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 
 | Where | Control | Why |
 |---|---|---|
-| Keys | Force rebuff | Auto-Buff recasts each buff before it ends but has no "recast all now". |
 | Launchers | Lua | No Lua scripts window. |
 | Launchers | Patrol (click) | No separate patrol. Auto-Combat's Roam an Area (the Hunt key) visits a dungeon's rooms. Right-click still opens the Patrol drawer. |
 | Launchers | Map, right-click (ACMAPS) | No ACMAPS maps. |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
 | Options | Pop out | The window opens docked. Popping out comes with the undock work on another branch. |
 | Options | Fight the monster I select, Debuff every monster first | No such Auto-Combat switches. |
-| Options | No recharge for now, Active gear, ACMAPS maps, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
+| Options | Active gear, ACMAPS maps, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
 | Options | Command buttons, Trade shop | Backed: they open the Automation window's tabs. |
 | Character menu | Quest Timers, Pets, Crafting, Global Inventory | No such windows. |
 | Character menu | Item Count, Characters | Not mapped to a window yet. |
 | Ranges | Monster range, Nav point reach, Ring range, Approach range, Blast | No such settings in Automation. |
 | Ranges | Corpse range | Backed: Auto-Loot's range (metres shown as yards). |
-| Loaded files | Profile, Buffs, Layout rows | No settings profiles, buff profiles or named layouts. |
+| Loaded files | Profile, Layout rows | Backed: named profiles in `RynthSuite/<ServerName>/Character/Profiles/`, named layouts (HUD and panel) in `RynthSuite/<ServerName>/Layout/`, the one in use kept per character. Greyed only with no character in the world. |
 | Loaded files | Loot mode star | No rares-only loot mode. |
-| Loaded files | Save, Save As, New, Rename, Move to Deleted | Not offered for these files. |
-| Loaded files | Open folder, Reload | Backed for Meta only. |
+| Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded; Pyreal has no loot or meta editor. Save As, Rename and Move to Deleted are backed. |
+| Loaded files | Save, Save As, New, Rename, Move to Deleted (Buffs) | Buff profiles are entries of a list, not files. Open folder (the row's own folder under `RynthSuite/<ServerName>/`: `Nav`, `Loot`, `Meta`, `Buffs`, `Layout`, `Character/Profiles`) and Reload are backed for every row. |
 | Patrol | Start patrol, all Patrol settings, hazard cells, recorded hazards | Roam an Area has its own radius and revisit settings, not RynthAi's. |
-| Mini Remote | Item slots, Rebuff, Full CFB, Translate | Not in Pyreal. |
+| Mini Remote | Item slots, Translate | Not in Pyreal. |
 | My settings | Rows of the settings above | Greyed as in their own drawer. |
 
 ## Where the panel and RynthAi differ
@@ -65,6 +64,19 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
   shows a tooltip, takes a click or scrolls, and while it is open only its own tooltips show.
 - **Drawers at the screen's edge.** The dashboard never moves when a drawer opens. Against the
   screen's edge, the drawer reaches past it.
+- **Force rebuff.** The key beside the feature keys and the Mini Remote's Rebuff and Full CFB
+  all ask Auto-Buff to cast every buff again, item spells included, and a right-click cancels.
+  It works while Buffing is on. Pyreal's rules on fights hold, so it waits as other buffs do.
+- **Recharge drawer.** RynthAi keeps these on its settings window's Recharge tab, with No
+  recharge for now in its menu and two of them on Spell Combat. Here they are one drawer in two
+  columns, its tab on the right edge, writing Auto-Heal's own settings. No recharge for now is never saved.
+- **Heal, Re-stam and Infuse Others.** RynthAi saves these lines and never acts on them. Here they
+  work as Virindi Tank's helper lines did: a fellow or another of your own characters, in view
+  within 20 metres, is healed, revitalized or given mana with the Other spells under each line.
+  Your own vitals come first.
+- **Recovery Retry.** Pyreal casts at most once a second, so it runs from 1000 ms; RynthAi's 200
+  to 1000 are 1000 here.
+- **Pin list.** It shows a screenful of settings and scrolls to the rest.
 - **Footer version.** It reads "Pyreal" and the client's version.
 - **Window chrome.** None, as in RynthAi. The panel stands bare on its own ground, in the skin's
   colours, with its drawer tabs and drawers attached:

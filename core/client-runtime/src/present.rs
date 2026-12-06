@@ -444,6 +444,12 @@ pub trait Presentation: std::fmt::Debug {
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         let _ = ring;
     }
+    /// Lay the navigation marks on the ground at a route's points, in the route's order, for the
+    /// frames until the next call; none takes them away. A presentation with no world draws
+    /// nothing.
+    fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        let _ = marks;
+    }
     /// Aim an administrator's teleport at window pixel `at` and mark the surface drawn there, for
     /// the frames until the next call; `None` takes the mark away. A presentation with no world
     /// aims at nothing.
@@ -588,6 +594,7 @@ pub struct NullPresentation {
     counts: NullPresentationCounts,
     ground_markers: Vec<pyreal_client_contract::overlay::GroundMarker>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     /// Told when this presentation is dropped.
     #[cfg(test)]
     pub(crate) drop_log: Option<std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>>,
@@ -614,6 +621,7 @@ impl NullPresentation {
             counts: NullPresentationCounts::default(),
             ground_markers: Vec::new(),
             waypoint_ring: None,
+            nav_marks: Vec::new(),
             #[cfg(test)]
             drop_log: None,
             #[cfg(test)]
@@ -642,6 +650,12 @@ impl NullPresentation {
     #[must_use]
     pub const fn waypoint_ring(&self) -> Option<pyreal_client_contract::overlay::WaypointRing> {
         self.waypoint_ring
+    }
+
+    /// The navigation marks last asked for, as a world would draw them.
+    #[must_use]
+    pub fn nav_marks(&self) -> &[pyreal_client_contract::overlay::NavMark] {
+        &self.nav_marks
     }
 }
 
@@ -719,6 +733,10 @@ impl Presentation for NullPresentation {
     }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.waypoint_ring = ring;
+    }
+    fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        self.nav_marks.clear();
+        self.nav_marks.extend_from_slice(marks);
     }
 
     fn preview_ensure(

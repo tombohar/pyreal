@@ -112,6 +112,8 @@ pub enum Window {
     DungeonMap,
     WorldMap,
     Inventory,
+    /// The Items panel: the weapons and consumables the automation uses.
+    Items,
     Character,
     Plugins,
     Spells,
@@ -141,6 +143,24 @@ pub enum Setting {
     AvoidHazards,
     DistanceFromWalls,
     WalkIntoRooms,
+    HealAt,
+    EmergencyHealAt,
+    StaminaToHealthAt,
+    StaminaToHealthStamina,
+    RestamAt,
+    RestamTo,
+    GetManaAt,
+    TopHp,
+    TopStam,
+    TopMana,
+    NoHealthRecharge,
+    NoStaminaRecharge,
+    NoManaRecharge,
+    HealOthers,
+    RestamOthers,
+    InfuseOthers,
+    RecoveryRetry,
+    FailsafeRecall,
 }
 
 /// The Loaded files drawer's rows.
@@ -154,6 +174,49 @@ pub enum FileKind {
     Layout,
 }
 
+/// What a Loaded files row's file menu holds, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileVerb {
+    Save,
+    SaveAs,
+    New,
+    Rename,
+    /// Move to Deleted.
+    Delete,
+    /// Open folder.
+    Folder,
+    Reload,
+}
+
+impl FileVerb {
+    pub const ALL: [Self; 7] = [
+        Self::Save,
+        Self::SaveAs,
+        Self::New,
+        Self::Rename,
+        Self::Delete,
+        Self::Folder,
+        Self::Reload,
+    ];
+}
+
+/// What a file menu asks of the host for the file in use (Open folder and Reload are their own
+/// requests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileAct {
+    Save,
+    /// Under the name typed, which is then the one in use; over another file only with `replace`
+    /// (the player said yes), its old copy kept in Deleted.
+    SaveAs {
+        name: String,
+        replace: bool,
+    },
+    New(String),
+    Rename(String),
+    /// Move the file in use to the Deleted folder.
+    Delete,
+}
+
 /// A row of the Loaded files drawer: the files there are, the one in use, and what the host can
 /// do with them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -162,10 +225,34 @@ pub struct FileRow {
     pub chosen: Option<usize>,
     /// Why a file can't be chosen here, or `None` when it can.
     pub not: Option<String>,
-    /// The file menu's Open folder works.
-    pub folder: bool,
-    /// The file menu's Reload works.
-    pub reload: bool,
+    /// The file menu's verbs the host has: `None` when it can carry one out now, else why not. A
+    /// verb not here is greyed as not in Pyreal yet.
+    pub verbs: Vec<(FileVerb, Option<String>)>,
+}
+
+impl FileRow {
+    /// Whether the file menu's `v` can be used now.
+    #[must_use]
+    pub fn can(&self, v: FileVerb) -> bool {
+        self.verbs.iter().any(|(k, why)| *k == v && why.is_none())
+    }
+
+    /// Why the file menu's `v` can't be used, when the host says.
+    #[must_use]
+    pub fn why_not(&self, v: FileVerb) -> Option<&str> {
+        self.verbs
+            .iter()
+            .find(|(k, _)| *k == v)
+            .and_then(|(_, why)| why.as_deref())
+    }
+
+    /// The name of the file in use, when there is one.
+    #[must_use]
+    pub fn current(&self) -> Option<&str> {
+        self.chosen
+            .and_then(|i| self.items.get(i))
+            .map(String::as_str)
+    }
 }
 
 /// The Mini Remote drawer's numbers and lines.
@@ -189,6 +276,41 @@ pub struct Patrol {
     pub dungeon: Option<String>,
     /// The saved routes, by name.
     pub routes: Vec<String>,
+}
+
+/// The Outdoor Hunt window (RynthAi's, from a right-click on the Hunt launcher): what the hunt
+/// is doing and its settings as the host has them. A setting the host has none of is `None`, and
+/// its control is greyed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HuntWindow {
+    /// What the hunt does now: "Off.", "Walking to a monster.", "Roaming the area for monsters."
+    /// or "Waiting for a monster in range."
+    pub status: String,
+    /// The hunt's last note, shown under the status while it hunts.
+    pub note: Option<String>,
+    /// Hunt Range: how far it goes for the next monster, yards (metres, as RynthAi's are).
+    pub range: Option<f32>,
+    /// Hunt Radius: how far from where it started it may roam; 0 for anywhere.
+    pub radius: Option<f32>,
+    /// Roam when nothing is in range.
+    pub roam: Option<bool>,
+    /// Go for: 0 the nearest, 1 the biggest pack, 2 the most XP.
+    pub pick: Option<usize>,
+    /// Hunt On Login.
+    pub on_login: Switch,
+    /// Keep Hunting After Death.
+    pub after_death: Switch,
+}
+
+/// A change made in the Outdoor Hunt window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HuntSet {
+    Range(f32),
+    Radius(f32),
+    Roam(bool),
+    Pick(usize),
+    OnLogin(bool),
+    AfterDeath(bool),
 }
 
 /// What the host shows the panel each frame.
@@ -237,6 +359,8 @@ pub struct View {
     pub patrol: Patrol,
     /// The monster the player has selected, its name, for the Ranges drawer.
     pub selected: Option<String>,
+    /// The Outdoor Hunt window's status and settings.
+    pub hunt_window: HuntWindow,
 }
 
 impl View {
@@ -276,10 +400,18 @@ pub enum Request {
     Choose(FileKind, usize),
     OpenFolder(FileKind),
     Reload(FileKind),
+    /// A Loaded files row's Save, Save As, New, Rename or Move to Deleted.
+    File(FileKind, FileAct),
     /// A drawer's setting set to a value.
     Set(Setting, f32),
+    /// No recharge for now, for health, stamina and mana together, or recharge again.
+    NoRecharge(bool),
+    /// Cast every buff again now (true), or stop doing so.
+    ForceRebuff(bool),
     /// The Mini Remote's Reset: the session's numbers start again.
     ResetRates,
+    /// A setting of the Outdoor Hunt window changed.
+    Hunt(HuntSet),
 }
 
 /// A side of the panel: where a drawer's tab stands.
@@ -297,15 +429,17 @@ pub enum Drawer {
     Files,
     Patrol,
     Remote,
+    Recharge,
     Pinned,
 }
 
 impl Drawer {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ranges,
         Self::Files,
         Self::Patrol,
         Self::Remote,
+        Self::Recharge,
         Self::Pinned,
     ];
 
@@ -317,15 +451,17 @@ impl Drawer {
             Self::Files => "files",
             Self::Patrol => "patrol",
             Self::Remote => "remote",
+            Self::Recharge => "recharge",
             Self::Pinned => "quick",
         }
     }
 
-    /// The side its tab starts on: My settings on the right, the others on the left.
+    /// The side its tab starts on: Recharge and My settings on the right, the others on the
+    /// left. Recharge is wide: on the right it fits beside the panel where it first opens.
     #[must_use]
     pub const fn starts(self) -> Side {
         match self {
-            Self::Pinned => Side::Right,
+            Self::Recharge | Self::Pinned => Side::Right,
             _ => Side::Left,
         }
     }
@@ -376,7 +512,7 @@ impl Default for Prefs {
 }
 
 impl Setting {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 30] = [
         Self::MonsterRange,
         Self::NavReach,
         Self::RingRange,
@@ -389,6 +525,24 @@ impl Setting {
         Self::AvoidHazards,
         Self::DistanceFromWalls,
         Self::WalkIntoRooms,
+        Self::HealAt,
+        Self::EmergencyHealAt,
+        Self::StaminaToHealthAt,
+        Self::StaminaToHealthStamina,
+        Self::RestamAt,
+        Self::RestamTo,
+        Self::GetManaAt,
+        Self::TopHp,
+        Self::TopStam,
+        Self::TopMana,
+        Self::NoHealthRecharge,
+        Self::NoStaminaRecharge,
+        Self::NoManaRecharge,
+        Self::HealOthers,
+        Self::RestamOthers,
+        Self::InfuseOthers,
+        Self::RecoveryRetry,
+        Self::FailsafeRecall,
     ];
 
     /// Its name in the panel's file.
@@ -407,6 +561,24 @@ impl Setting {
             Self::AvoidHazards => "avoid-hazards",
             Self::DistanceFromWalls => "distance-from-walls",
             Self::WalkIntoRooms => "walk-into-rooms",
+            Self::HealAt => "heal-at",
+            Self::EmergencyHealAt => "emergency-heal-at",
+            Self::StaminaToHealthAt => "stamina-to-health-at",
+            Self::StaminaToHealthStamina => "stamina-to-health-min-stamina",
+            Self::RestamAt => "restam-at",
+            Self::RestamTo => "restam-to",
+            Self::GetManaAt => "get-mana-at",
+            Self::TopHp => "top-hp",
+            Self::TopStam => "top-stam",
+            Self::TopMana => "top-mana",
+            Self::NoHealthRecharge => "no-health-recharge",
+            Self::NoStaminaRecharge => "no-stamina-recharge",
+            Self::NoManaRecharge => "no-mana-recharge",
+            Self::HealOthers => "heal-others",
+            Self::RestamOthers => "restam-others",
+            Self::InfuseOthers => "infuse-others",
+            Self::RecoveryRetry => "recovery-retry",
+            Self::FailsafeRecall => "hp-failsafe-recall",
         }
     }
 }
@@ -499,8 +671,14 @@ pub enum Popup {
     Pick(FileKind),
     /// A Loaded files row's file menu.
     Files(FileKind),
+    /// A name typed for a file menu's Save As, New or Rename.
+    Name(FileKind, FileVerb),
+    /// A file menu's yes or no: Move to Deleted, Save As over another file, Reload over changes.
+    Confirm(FileKind, FileVerb),
     /// My settings' + list.
     Pins,
+    /// The Outdoor Hunt window, from the Hunt launcher's right-click.
+    Hunt,
 }
 
 /// The pointer over the popup, held back from what lies under it.
@@ -556,6 +734,9 @@ pub struct State {
     pub pick_search: String,
     pub pick_focus: u32,
     pub pick_for: Option<FileKind>,
+    /// The name being typed for a file menu, and its box's focus.
+    pub file_name: String,
+    pub file_focus: u32,
     /// The panel's controls this frame by name, and its texts, for tests.
     pub controls: Vec<(String, pyreal_ui_kit::draw::Rect)>,
     pub texts: Vec<String>,

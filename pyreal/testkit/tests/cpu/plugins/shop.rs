@@ -257,8 +257,8 @@ fn one_shop_sells_to_a_window_buyer_and_a_typing_buyer_by_trade_within_the_tell_
         (d.today_sales, d.today_takings.as_str()),
         (1, "240 pyreals")
     );
-    let ledger =
-        find_file(&dir.path().join("automation"), "Mira.shop-ledger.txt").expect("the ledger file");
+    let ledger = find_file(&super::suite::root(dir.path()), "Mira.shop-ledger.txt")
+        .expect("the ledger file");
     assert!(
         ledger.contains("\tKaelis\t2\t240\tpyreals\tSturdy Iron Key"),
         "{ledger}"
@@ -537,16 +537,13 @@ fn the_switch_settings_and_prices_are_kept_over_a_relog() {
     run.host()
         .set_automation_option(BotFeature::Shop, "confirm_each_sale", "no");
     run.advance(1.0);
-    let own = find_file(&f.join("automation"), "Mira.toml").expect("Mira's own file");
+    let own = find_file(&super::suite::root(&f), "Mira.toml").expect("Mira's own file");
     assert!(
         own.contains("[kept.shop]") && own.contains("confirm_each_sale"),
         "{own}"
     );
-    let list = find_file(
-        &f.join("automation").join("lists").join("shop"),
-        "default.toml",
-    )
-    .expect("the stock's list");
+    let list = std::fs::read_to_string(super::suite::file(&f, "Character/Lists/shop/default.toml"))
+        .expect("the stock's list");
     assert!(
         list.contains("Steel Key") && list.contains("notes"),
         "{list}"
@@ -713,11 +710,10 @@ fn buyers_asking_in_their_own_words_are_answered_by_claude_and_the_key_stays_out
         assert!(!holds_key(&bytes), "{} held the key", path.display());
     }
     // The shared spend counts the Shop's answers; the switch is kept for the character.
-    assert!(settings
-        .join("automation")
+    assert!(super::suite::root(&settings)
         .join("claude-spend.txt")
         .exists());
-    let own = find_file(&settings.join("automation"), "Mira.toml").expect("Mira's file");
+    let own = find_file(&super::suite::root(&settings), "Mira.toml").expect("Mira's file");
     assert!(own.contains("ai_on"), "{own}");
     // An export carries the stock but never the key, the switch or the conversation.
     use pyreal_plugin_host::automation::files::bundle::{NoNames, Part};

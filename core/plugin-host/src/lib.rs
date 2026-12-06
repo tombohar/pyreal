@@ -553,6 +553,8 @@ pub struct PluginHost {
     toasts_told: Vec<(String, String, f64)>,
     /// The settings folder: the automation log and settings live in its `automation` folder.
     automation_dir: Option<std::path::PathBuf>,
+    /// The suite folder the settings are kept in; `RynthSuite` inside `automation_dir` when none.
+    suite_dir: Option<std::path::PathBuf>,
     /// For a run on a simulated clock: the automation log's time of day at frame time 0.
     automation_wall: Option<u64>,
     /// For a simulation: the engine reads the frame time alone, with no real time added.
@@ -657,6 +659,7 @@ impl PluginHost {
             loading: false,
             entry_chunk: false,
             automation_dir: None,
+            suite_dir: None,
             automation_wall: None,
             automation_steady: false,
             automations_allowed: true,
@@ -690,6 +693,15 @@ impl PluginHost {
     #[must_use]
     pub fn with_automation_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.automation_dir = Some(dir);
+        self
+    }
+
+    /// The same host, keeping the automation settings in the suite folder `dir` (see
+    /// [`automation::files::suite::suite_dir`]); with none, `RynthSuite` inside the settings
+    /// folder.
+    #[must_use]
+    pub fn with_suite_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.suite_dir = Some(dir);
         self
     }
 
@@ -761,6 +773,23 @@ impl PluginHost {
         self.automation_dir.as_deref()
     }
 
+    /// The folder the automation's files are in: the folder of the server the character is on in
+    /// the suite, else the suite folder itself (`RynthSuite` inside the settings folder when the
+    /// host was not told another).
+    #[must_use]
+    pub fn rynthsuite_folder(&self) -> Option<std::path::PathBuf> {
+        self.shared
+            .automation
+            .as_ref()
+            .and_then(automation::Native::server_folder)
+            .or_else(|| self.suite_dir.clone())
+            .or_else(|| {
+                self.automation_dir
+                    .as_deref()
+                    .map(automation::files::suite::inside)
+            })
+    }
+
     /// What the Export Settings window shows.
     #[must_use]
     pub fn export_view(&self) -> automation::files::desk::ExportView {
@@ -815,8 +844,9 @@ impl PluginHost {
         let mut old = old;
         old.weakness.flush();
         drop(old);
-        let mut n = automation::Native::open_on(
+        let mut n = automation::Native::open_in(
             self.automation_dir.as_deref(),
+            self.suite_dir.as_deref(),
             &world,
             &character,
             self.automation_wall,
@@ -833,6 +863,50 @@ impl PluginHost {
             n.ask(automation::Ask::Switch(f, true));
         }
         self.shared.automation = Some(n);
+    }
+
+    /// The profiles or layouts to choose from and the one in use, while a character is in the
+    /// world ([`automation::files::named`]).
+    #[must_use]
+    pub fn named_list(
+        &self,
+        kind: automation::files::named::Kind,
+    ) -> Option<(Vec<String>, Option<String>)> {
+        self.shared.automation.as_ref()?.named_list(kind)
+    }
+
+    /// The folder a Loaded files row's files are in, while a character is in the world.
+    #[must_use]
+    pub fn named_folder(&self, kind: automation::files::named::Kind) -> Option<std::path::PathBuf> {
+        self.shared.automation.as_ref()?.named_folder(kind)
+    }
+
+    /// A Loaded files row's file menu or list, carried out and told in the chat. A profile loaded
+    /// is read into a new engine as an import is, the features that were on staying on. The
+    /// layout to put in place, when one was loaded; `layout_now` is the HUD and panel as they
+    /// are, for a layout saved.
+    pub fn named_file(
+        &mut self,
+        kind: automation::files::named::Kind,
+        act: automation::files::named::Act,
+        layout_now: Option<&automation::files::named::LayoutDoc>,
+    ) -> Option<automation::files::named::LayoutDoc> {
+        let n = self.shared.automation.as_mut()?;
+        match n.named(kind, act, layout_now) {
+            Ok(done) => {
+                if done.reload {
+                    self.reload_automation();
+                }
+                if let Some(n) = self.shared.automation.as_mut() {
+                    n.tell(done.line);
+                }
+                done.layout
+            }
+            Err(why) => {
+                n.tell(why);
+                None
+            }
+        }
     }
 
     /// The player's Keep and Junk marks on the items carried, for Auto-Loot and Auto-Sell.
@@ -867,6 +941,31 @@ impl PluginHost {
         }
     }
 
+    /// The player changed the summoner's or the pull's settings in the Monsters window.
+    pub fn set_pets_and_kite(&mut self, change: &automation::combat::PetsAndKite) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.set_pets_and_kite(change);
+        }
+    }
+
+    /// The Items window's lists as they are in force, while a character is in the world.
+    #[must_use]
+    pub fn item_lists(&self) -> Option<automation::items::ItemLists> {
+        self.shared
+            .automation
+            .as_ref()
+            .map(automation::Native::item_lists)
+    }
+
+    /// The player changed the Items window's lists; a refusal is told in the chat.
+    pub fn set_item_lists(&mut self, change: automation::items::ItemsChange) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            if let Err(why) = n.set_item_lists(change) {
+                n.tell(why);
+            }
+        }
+    }
+
     /// The player changed a setting on Auto-Loot's row; a refusal is told in the chat.
     pub fn set_automation_loot(&mut self, change: automation::LootChange) {
         if let Some(n) = self.shared.automation.as_mut() {
@@ -885,6 +984,25 @@ impl PluginHost {
         }
     }
 
+    /// The player changed an Auto-Heal setting in the window (see
+    /// [`automation::Native::set_heal`]); a refusal is told in the chat.
+    pub fn set_automation_heal(&mut self, key: &str, value: &str) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            if let Err(why) = n.set_heal(key, value) {
+                n.tell(why);
+            }
+        }
+    }
+
+    /// The player chose a buff profile in the window; a refusal is told in the chat.
+    pub fn set_automation_buff_profile(&mut self, name: &str) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            if let Err(why) = n.set_buff_profile(name) {
+                n.tell(why);
+            }
+        }
+    }
+
     /// The player changed the Auto-Combat tab's Staying Safe section.
     pub fn set_stay_safe(&mut self, s: automation::away::StaySafe) {
         if let Some(n) = self.shared.automation.as_mut() {
@@ -896,6 +1014,20 @@ impl PluginHost {
     pub fn set_where_to_hunt(&mut self, w: automation::hunt::WhereToHunt) {
         if let Some(n) = self.shared.automation.as_mut() {
             n.set_where_to_hunt(w);
+        }
+    }
+
+    /// The player changed one of Auto-Combat's ranges.
+    pub fn set_combat_range(&mut self, change: automation::RangeChange) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.set_combat_range(change);
+        }
+    }
+
+    /// The player changed how near a nav point is reached, in metres.
+    pub fn set_nav_reach(&mut self, metres: f32) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.set_nav_reach(metres);
         }
     }
 
@@ -924,6 +1056,13 @@ impl PluginHost {
             }
             Ok(None) => {}
             Err(why) => n.recorded = Some(why),
+        }
+    }
+
+    /// What the Navigation window asked of the route open in it; why not is kept for the window.
+    pub fn nav_ask(&mut self, ask: automation::route_edit::NavAsk) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.nav_ask(ask);
         }
     }
 
@@ -958,6 +1097,30 @@ impl PluginHost {
             .as_mut()
             .map(|n| n.test_monster(id))
             .unwrap_or_default()
+    }
+
+    /// A request of the loot editor's; with no character in the world there are no profiles to
+    /// edit, and it is refused.
+    pub fn loot_edit(
+        &mut self,
+        ask: automation::loot_edit::LootEdit,
+    ) -> automation::loot_edit::LootEdited {
+        match self.shared.automation.as_mut() {
+            Some(n) => n.loot_edit(ask),
+            None => automation::loot_edit::LootEdited {
+                said: "Loot profiles are edited once you are in the world.".into(),
+                failed: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// The loot editor's test, once carried out.
+    pub fn take_loot_tested(&mut self) -> Option<automation::loot_edit::LootTested> {
+        self.shared
+            .automation
+            .as_mut()
+            .and_then(automation::Native::take_loot_tested)
     }
 
     /// Whether the Auto-Combat tab is shown, which wants the monsters about and the weapons
@@ -1062,7 +1225,6 @@ impl PluginHost {
 
     /// A bot's command word the player typed, answered by the client's automation.
     fn bot_command(&mut self, verb: &str, words: &[String]) {
-        use botwords::Word;
         let word = match botwords::read(verb, words) {
             Ok(w) => w,
             Err(why) => {
@@ -1074,46 +1236,7 @@ impl PluginHost {
             self.tell("The client's automation starts once you are in the world.");
             return;
         };
-        let any_on = BotFeature::ALL.iter().any(|f| n.engine.is_on(*f));
-        // With the Automations switch off, a word that would start or carry on says so.
-        if !n.engine.is_allowed()
-            && matches!(
-                word,
-                Word::Start | Word::Set(_, true) | Word::MetaLoad(_) | Word::MetaState(_)
-            )
-        {
-            self.tell(pyreal_automation::AUTOMATIONS_OFF);
-            return;
-        }
-        let (ask, said) = match word {
-            Word::Start if !any_on => (
-                None,
-                "Nothing is switched on. Switch features on in the Automation window, or with /vt opt set EnableCombat true.".to_owned(),
-            ),
-            Word::Start => (Some(automation::Ask::Resume), "Automation carries on.".to_owned()),
-            Word::Stop => (
-                Some(automation::Ask::Pause),
-                format!("Automation is stopped until /{verb} start."),
-            ),
-            Word::Pause(secs) => (
-                Some(automation::Ask::PauseFor(secs)),
-                format!("Automation is paused for {secs} seconds."),
-            ),
-            Word::Panic => (Some(automation::Ask::Panic), "Automation is off, at peace.".to_owned()),
-            Word::Set(f, on) => (
-                Some(automation::Ask::Switch(f, on)),
-                format!("{} is switched {}.", f.name(), if on { "on" } else { "off" }),
-            ),
-            Word::Get(f) => (
-                None,
-                format!("{} is {}.", f.name(), if n.engine.is_on(f) { "on" } else { "off" }),
-            ),
-            Word::MetaLoad(name) => (None, n.meta_load(&name).unwrap_or_else(|why| why)),
-            Word::MetaState(state) => (None, n.meta_go_to(&state).unwrap_or_else(|why| why)),
-        };
-        if let Some(a) = ask {
-            n.ask(a);
-        }
+        let said = n.answer_word(verb, word, false).unwrap_or_else(|why| why);
         self.tell(&said);
     }
 
@@ -2798,8 +2921,9 @@ impl PluginHost {
                     let name = self.shared.character.clone().unwrap_or_default();
                     self.fights = combat_events::CombatTracker::new();
                     let world = self.shared.world.clone().unwrap_or_default();
-                    let mut n = automation::Native::open_on(
+                    let mut n = automation::Native::open_in(
                         self.automation_dir.as_deref(),
+                        self.suite_dir.as_deref(),
                         &world,
                         &name,
                         self.automation_wall,

@@ -112,7 +112,7 @@ pub(crate) fn view(
     import: bool,
     export: bool,
 ) -> FilesView {
-    let kept = host.automation_folder().map(|d| d.join("automation"));
+    let kept = host.rynthsuite_folder();
     FilesView {
         import: if import {
             import_page(host.import_view())

@@ -284,6 +284,13 @@ pub struct Toggle {
     pub tip: String,
 }
 
+/// A round of buffs under way, which Auto-Heal keeps out of the way of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BuffRun {
+    /// The mana a buff waits to have, in points, while one waits.
+    pub waits_for: Option<u32>,
+}
+
 /// How far a monster in sight counts as a fight, in metres: Auto-Combat's own reach by default.
 pub const FIGHT_RANGE: f32 = 20.0;
 
@@ -387,6 +394,12 @@ pub trait Activity<C> {
     }
     /// Its answers take [`GAVE_WAY`] as "choose again": an action of its own held back is dropped
     /// for an activity before it that wants a turn, rather than sent first.
+    /// The round of buffs it has under way, if it keeps one up: asked of each feature that is on
+    /// and running before any activity observes the tick.
+    fn buff_run(&mut self, _view: &View<'_>) -> Option<BuffRun> {
+        None
+    }
+
     fn replans(&self) -> bool {
         self.gives_way() || self.gives_way_to_heals()
     }

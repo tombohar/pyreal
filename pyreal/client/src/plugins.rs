@@ -738,7 +738,9 @@ impl DesktopPlugins {
                 .with_files(Box::new(DirFiles {
                     root: dir.join(DATA_DIR_NAME),
                 }))
-                .with_automation_dir(dir.clone());
+                .with_automation_dir(dir.clone())
+                // RynthSuite beside the settings folder, or where `PYREAL_RYNTHSUITE_DIR` says.
+                .with_suite_dir(pyreal_plugin_host::automation::files::suite::suite_dir(dir));
         }
         if let Some(dir) = &self.settings_dir {
             match LoopbackPeers::open(dir) {

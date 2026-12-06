@@ -74,22 +74,24 @@ mod tests;
 
 pub use action::{Action, ActionId, ActionKind, Body, RateLimits};
 pub use activity::{
-    Activity, ActivityState, After, Answer, Fight, IdleActivity, Page, Priority, Report, Signal,
-    Step, Toggle, View, Want, FIGHT_RANGE, GAVE_WAY, LET_GO, PLAYER_TOOK_OVER,
+    Activity, ActivityState, After, Answer, BuffRun, Fight, IdleActivity, Page, Priority, Report,
+    Signal, Step, Toggle, View, Want, FIGHT_RANGE, GAVE_WAY, LET_GO, PLAYER_TOOK_OVER,
 };
 pub use away::{keep_hunting, AwayHandle, AwaySettings, Recovering};
-pub use buff::{AutoBuff, BuffSettings, BuffedItem, Profile, Recharge};
+pub use buff::{AutoBuff, BuffNeed, BuffSettings, BuffedItem, Profile, Recharge};
 pub use buff_others::{buff_others, BuffOthersSettings, Desk, People, Person, Post, Tell};
 pub use character::{
-    Aim, Appraised, Catalogue, Character, Effect, Family, FamilyKey, Item, ItemSpell, ManaSource,
-    School, Skill, Spell, Spellbook, Stance,
+    buff_name, same_buff, Aim, Appraised, Catalogue, Character, Effect, Family, FamilyKey, Item,
+    ItemSpell, ManaSource, School, Skill, Spell, Spellbook, Stance,
 };
 pub use clock::{Budget, Clock, FakeClock, SystemClock, WallTime};
 pub use combat::{
     auto_combat, pick_damage, Ammo, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field,
-    Fixture, FixtureKind, Monster, MonsterRule, MonsterRules, NoTable, OffHand, Ranking, Shape,
-    Shield, SpellKind, Style, Unlist, Unlisted, Weaknesses, Weapon, WeaponChoice,
+    Fixture, FixtureKind, Matching, Monster, MonsterRule, MonsterRules, NoTable, OffHand, Pattern,
+    PetDevice, Ranking, Shape, Shield, SpellKind, Style, Unlist, Unlisted, Weaknesses, Weapon,
+    WeaponChoice, SUMMONING, TOP_PRIORITY,
 };
+pub use combat::{power, Power, PowerMode};
 pub use command::Command;
 pub use controller::{
     player_yield, Automation, Hold, InputKind, Keeper, Lease, LeaseNews, MetaSwitch, PlayerInput,

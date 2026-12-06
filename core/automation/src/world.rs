@@ -6,7 +6,7 @@ use std::time::Duration;
 use pyreal_plugin_api::{PolicyOrigin, WorldPolicy};
 
 use crate::action::{Action, ActionId};
-use crate::activity::{Fight, Signal};
+use crate::activity::{BuffRun, Fight, Signal};
 use crate::buff_others::{People, Tell};
 use crate::character::Character;
 use crate::clock::WallTime;
@@ -112,6 +112,8 @@ pub struct Observation {
     pub lagging_for: Duration,
     pub player_killer: bool,
     pub position: Option<Place>,
+    /// The way the character faces, degrees clockwise from north.
+    pub heading: Option<f32>,
     /// Deaths since the character logged in.
     pub deaths: u32,
     /// The vitae penalty, in percent (0 for none).
@@ -137,6 +139,9 @@ pub struct Observation {
     pub field: Option<Arc<Field>>,
     /// What the fights did since the last tick, monsters told by object id.
     pub combat: Vec<pyreal_plugin_api::CombatEvent>,
+    /// Lines of the server's since the last tick that tell of the character's blows and come as
+    /// no event of the fights': Dirty Fighting's.
+    pub fight_lines: Vec<String>,
     /// Tells to the character since the last tick.
     pub tells: Vec<Tell>,
     /// What lava, acid and the like did to the character since the last tick, as the server said.
@@ -160,6 +165,8 @@ pub struct Observation {
     pub recalling: bool,
     /// Whether the character is in a fight, filled by the controller each tick.
     pub fight: Fight,
+    /// Auto-Buff's round of buffs under way, filled by the controller each tick.
+    pub buff_run: Option<BuffRun>,
     /// The reachable monsters about and whether the fight is engaged, filled by the controller
     /// each tick.
     pub threat: crate::fight::Threat,
@@ -180,6 +187,7 @@ impl Default for Observation {
             lagging_for: Duration::ZERO,
             player_killer: false,
             position: None,
+            heading: None,
             deaths: 0,
             vitae: 0,
             experience: 0,
@@ -193,6 +201,7 @@ impl Default for Observation {
             party: None,
             field: None,
             combat: Vec::new(),
+            fight_lines: Vec::new(),
             tells: Vec::new(),
             hazard_hits: Vec::new(),
             kit_results: Vec::new(),
@@ -204,6 +213,7 @@ impl Default for Observation {
             portal_space: false,
             recalling: false,
             fight: Fight::None,
+            buff_run: None,
             threat: crate::fight::Threat::default(),
             heal_hold: false,
             wall: None,

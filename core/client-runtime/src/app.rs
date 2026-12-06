@@ -757,8 +757,11 @@ pub struct App<S: Shell> {
     /// run lock on is the player's.
     player_held: Vec<pyreal_client_contract::actions::ActionId>,
     player_run_lock: bool,
-    /// The first time the player moved the character or the camera since the frame hook last ran.
+    /// The first time the player moved the character since the frame hook last ran, or else the
+    /// camera.
     player_took: Option<crate::frame_hook::PlayerControl>,
+    /// The player turned or tilted the view since the orbit camera last faced the character.
+    player_looked: bool,
     /// Where the pointer was when mouse look began: it turns the camera for the player once it
     /// has gone a drag's distance from there.
     look_from: Option<(f64, f64)>,

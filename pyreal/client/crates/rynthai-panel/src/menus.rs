@@ -13,7 +13,8 @@ use crate::drawers::{self, NOT_YET};
 use crate::glyphs::Glyph;
 use crate::icons::Canvas;
 use crate::interface::{
-    Drawer, FileKind, Output, Popup, Request, Setting, Side, State, View, Window,
+    Drawer, FileAct, FileKind, FileRow, FileVerb, Output, Popup, Request, Setting, Side, State,
+    View, Window,
 };
 use crate::theme::Theme;
 use crate::ui::{Face, Ui};
@@ -31,8 +32,12 @@ enum Act {
     Ask(Request),
     Prefs(fn(&mut State)),
     Drawer(Drawer),
+    /// Open another popup where this one hangs, its name box holding the text given.
+    Open(Popup, String),
     /// Nothing behind it here.
     None,
+    /// Not usable now, and why (its tooltip).
+    Not(String),
 }
 
 /// A menu row.
@@ -103,7 +108,10 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
         }
         Popup::Pick(kind) => pick(ui, view, state, out, at, kind),
         Popup::Files(kind) => list(ui, state, out, at, 190.0, &file_items(view, kind)),
+        Popup::Name(kind, verb) => name_box(ui, view, state, out, at, kind, verb),
+        Popup::Confirm(kind, verb) => confirm(ui, view, state, out, at, kind, verb),
         Popup::Pins => pins(ui, state, out, at),
+        Popup::Hunt => crate::hunt::window(ui, view, state, out, at),
     };
     ui.ctx.input.popup(rect);
     state.popup_rect = Some(rect);
@@ -146,7 +154,7 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
     let t = ui.t;
     let h = ui.px(ITEM_H);
     let r = Rect::new(x, y, w, h);
-    let usable = !matches!(it.act, Act::None);
+    let usable = !matches!(it.act, Act::None | Act::Not(_));
     let hit = ui.hit(&format!("menu {}", it.label), r, usable);
     if hit.over {
         if usable {
@@ -156,7 +164,10 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
         } else {
             let mut lines: Vec<&str> = it.tip.split('\n').collect();
             let head = lines.remove(0);
-            lines.push(NOT_YET);
+            lines.push(match &it.act {
+                Act::Not(why) => why,
+                _ => NOT_YET,
+            });
             ui.tip(if head.is_empty() { &it.label } else { head }, &lines);
         }
     }
@@ -197,6 +208,12 @@ fn separator(ui: &Ui<'_, '_, '_>, c: &mut Canvas, x: f32, y: f32, w: f32) -> f32
 fn act(state: &mut State, out: &mut Output, a: Act) {
     match a {
         Act::Ask(r) => out.requests.push(r),
+        Act::Open(p, text) => {
+            let at = state.popup.map_or((0.0, 0.0), |(_, at)| at);
+            state.file_name = text;
+            state.file_focus = NAME_BOX;
+            state.popup = Some((p, at));
+        }
         Act::Prefs(f) => {
             f(state);
             out.prefs_changed = true;
@@ -211,7 +228,7 @@ fn act(state: &mut State, out: &mut Output, a: Act) {
                 drawers::toggle(state, d, out);
             }
         }
-        Act::None => {}
+        Act::None | Act::Not(_) => {}
     }
 }
 
@@ -245,8 +262,12 @@ fn list(
     show(ui, state, slot::POPUP_ART, &c.ops, r);
     ui.flush_text();
     if let Some(a) = chosen {
+        // A row that opens another popup leaves that one open, where this one hung.
+        let opens = matches!(a, Act::Open(..));
         act(state, out, a);
-        state.popup = None;
+        if !opens {
+            state.popup = None;
+        }
     }
     r
 }
@@ -305,13 +326,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "Combat debuffs each monster before attacking it.",
             Act::None,
         ),
-        Item::new(
-            Glyph::Battery,
-            "No recharge for now",
-            "",
-            "Stop recharging mana and stamina for a while.",
-            Act::None,
-        ),
+        no_recharge_item(view),
         Item::new(
             Glyph::Knife,
             "Active gear",
@@ -394,6 +409,38 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         ),
     ];
     (main, shows)
+}
+
+/// No recharge for now: health, stamina and mana held together, as RynthAi's menu does. SOME
+/// when the Recharge drawer holds only some of them.
+fn no_recharge_item(view: &View) -> Item {
+    let held: Vec<bool> = [
+        Setting::NoHealthRecharge,
+        Setting::NoStaminaRecharge,
+        Setting::NoManaRecharge,
+    ]
+    .into_iter()
+    .filter_map(|s| view.setting(s))
+    .map(|v| v > 0.5)
+    .collect();
+    let all = !held.is_empty() && held.iter().all(|h| *h);
+    let hint = match (held.is_empty(), all, held.contains(&true)) {
+        (true, ..) => "",
+        (_, true, _) => "ON",
+        (_, _, true) => "SOME",
+        _ => "OFF",
+    };
+    Item::new(
+        Glyph::Battery,
+        "No recharge for now",
+        hint,
+        "Health, stamina and mana aren't recharged until this is turned off. The settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer holds each on its own.",
+        if held.is_empty() {
+            Act::None
+        } else {
+            Act::Ask(Request::NoRecharge(!all))
+        },
+    )
 }
 
 fn options(
@@ -602,50 +649,387 @@ fn char_items(view: &View) -> Vec<Item> {
 
 // ── Loaded files ──────────────────────────────────────────────────────
 
+/// A file menu's verb as its row says it.
+#[must_use]
+pub const fn verb_words(v: FileVerb) -> &'static str {
+    match v {
+        FileVerb::Save => "Save",
+        FileVerb::SaveAs => "Save As",
+        FileVerb::New => "New",
+        FileVerb::Rename => "Rename",
+        FileVerb::Delete => "Move to Deleted",
+        FileVerb::Folder => "Open folder",
+        FileVerb::Reload => "Reload",
+    }
+}
+
+/// A row's file in words.
+#[must_use]
+pub const fn kind_words(k: FileKind) -> &'static str {
+    match k {
+        FileKind::Profile => "profile",
+        FileKind::Nav => "route",
+        FileKind::Loot => "loot profile",
+        FileKind::Meta => "meta",
+        FileKind::Buffs => "buff profile",
+        FileKind::Layout => "layout",
+    }
+}
+
+/// Whether Reload asks first: it puts back what changed since the file was saved.
+const fn reload_asks(k: FileKind) -> bool {
+    matches!(k, FileKind::Profile | FileKind::Layout)
+}
+
+/// The extensions a file's name may end in, left out where names are typed and compared.
+const EXTENSIONS: [&str; 5] = [".toml", ".nav", ".utl", ".met", ".af"];
+
+/// A file's name without its extension.
+#[must_use]
+pub fn stem(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for ext in EXTENSIONS {
+        if lower.len() > ext.len() && lower.ends_with(ext) {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
+}
+
+/// What the name typed comes to for a file menu's `verb` on `row`: `Ok(true)` when Save As would
+/// replace another file (it asks first), `Ok(false)` when it can be used as it is, else why not.
+///
+/// # Errors
+/// Nothing is typed, it is the file's name already, or New or Rename would take another's.
+pub fn name_check(
+    row: &FileRow,
+    kind: FileKind,
+    verb: FileVerb,
+    typed: &str,
+) -> Result<bool, String> {
+    let t = stem(typed.trim()).trim();
+    if t.is_empty() {
+        return Err("Type a name.".into());
+    }
+    let current = row.current().map(stem);
+    if current == Some(t) {
+        return Err(match verb {
+            FileVerb::SaveAs => "That is its name now: Save keeps it.".into(),
+            _ => "That is its name now.".into(),
+        });
+    }
+    let other = row
+        .items
+        .iter()
+        .enumerate()
+        .any(|(i, n)| Some(i) != row.chosen && stem(n).eq_ignore_ascii_case(t));
+    match (verb, other) {
+        (FileVerb::SaveAs, true) => Ok(true),
+        (_, true) => Err(format!(
+            "There is a {} of that name: pick another.",
+            kind_words(kind)
+        )),
+        _ => Ok(false),
+    }
+}
+
 fn file_items(view: &View, kind: FileKind) -> Vec<Item> {
     let row = view.file(kind).cloned().unwrap_or_default();
-    let mut items = vec![
-        Item::new(Glyph::Files, "Save", "", "Save this file.", Act::None),
+    let word = kind_words(kind);
+    let current = row.current().unwrap_or_default();
+    let act = |v: FileVerb, then: Act| {
+        if row.can(v) {
+            then
+        } else if let Some(why) = row.why_not(v) {
+            Act::Not(why.to_owned())
+        } else {
+            Act::None
+        }
+    };
+    let open = |p: Popup, text: &str| Act::Open(p, text.to_owned());
+    vec![
+        Item::new(
+            Glyph::Files,
+            "Save",
+            "",
+            &format!("Save the {word} in use to its file."),
+            act(FileVerb::Save, Act::Ask(Request::File(kind, FileAct::Save))),
+        ),
         Item::new(
             Glyph::Files,
             "Save As",
             "",
-            "Save it under another name.",
-            Act::None,
+            &format!("Save the {word} in use under another name; that one is in use after."),
+            act(
+                FileVerb::SaveAs,
+                open(Popup::Name(kind, FileVerb::SaveAs), ""),
+            ),
         ),
-        Item::new(Glyph::Plus, "New", "", "Start a new file.", Act::None),
-        Item::new(Glyph::Code, "Rename", "", "Rename this file.", Act::None),
+        Item::new(
+            Glyph::Plus,
+            "New",
+            "",
+            &format!("Start a new {word}."),
+            act(FileVerb::New, open(Popup::Name(kind, FileVerb::New), "")),
+        ),
+        Item::new(
+            Glyph::Code,
+            "Rename",
+            "",
+            &format!("Rename the {word} in use."),
+            act(
+                FileVerb::Rename,
+                open(Popup::Name(kind, FileVerb::Rename), stem(current)),
+            ),
+        ),
         Item::new(
             Glyph::X,
             "Move to Deleted",
             "",
-            "Move this file to the Deleted folder.",
-            Act::None,
+            &format!("Move the {word} in use to the Deleted folder beside it."),
+            act(
+                FileVerb::Delete,
+                open(Popup::Confirm(kind, FileVerb::Delete), ""),
+            ),
         ),
-    ];
-    items.push(Item::new(
-        Glyph::ArrowSquareOut,
-        "Open folder",
-        "",
-        "Open the folder these files are in.",
-        if row.folder {
-            Act::Ask(Request::OpenFolder(kind))
-        } else {
-            Act::None
-        },
-    ));
-    items.push(Item::new(
-        Glyph::ArrowsClockwise,
-        "Reload",
-        "",
-        "Read the files again from the folder.",
-        if row.reload {
-            Act::Ask(Request::Reload(kind))
-        } else {
-            Act::None
-        },
-    ));
-    items
+        Item::new(
+            Glyph::ArrowSquareOut,
+            "Open folder",
+            "",
+            "Open the folder these files are in.",
+            act(FileVerb::Folder, Act::Ask(Request::OpenFolder(kind))),
+        ),
+        Item::new(
+            Glyph::ArrowsClockwise,
+            "Reload",
+            "",
+            &format!("Read the {word} in use again from its file."),
+            act(
+                FileVerb::Reload,
+                if reload_asks(kind) {
+                    open(Popup::Confirm(kind, FileVerb::Reload), "")
+                } else {
+                    Act::Ask(Request::Reload(kind))
+                },
+            ),
+        ),
+    ]
+}
+
+/// The name box's focus id in the kit's terms.
+const NAME_BOX: u32 = 0x5259_4e03;
+
+/// Close a file popup, its box letting go of the keyboard.
+fn close_file_popup(state: &mut State) {
+    state.popup = None;
+    state.file_focus = 0;
+}
+
+/// Two keys at the foot of a popup: the first (yes) usable when `can`. Which was clicked.
+#[allow(clippy::too_many_arguments)]
+fn two_keys(
+    ui: &mut Ui<'_, '_, '_>,
+    yes: &str,
+    no: &str,
+    can: bool,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> (bool, bool) {
+    let h = ui.px(22.0);
+    let kw = ui.px(76.0);
+    let gap = ui.px(6.0);
+    let no_r = Rect::new(x + w - kw, y, kw, h);
+    let yes_r = Rect::new(no_r.x - gap - kw, y, kw, h);
+    let yes_hit = widgets::button(ui.p, ui.ctx, yes_r, yes, can);
+    ui.note("file yes", yes_r);
+    let no_hit = widgets::button(ui.p, ui.ctx, no_r, no, true);
+    ui.note("file no", no_r);
+    (yes_hit && can, no_hit)
+}
+
+/// The box a name is typed into for Save As, New or Rename: what the name comes to under it,
+/// OK and Cancel. Enter is OK and Escape Cancel. Save As over another file asks first.
+#[allow(clippy::too_many_arguments)]
+fn name_box(
+    ui: &mut Ui<'_, '_, '_>,
+    view: &View,
+    state: &mut State,
+    out: &mut Output,
+    at: (f32, f32),
+    kind: FileKind,
+    verb: FileVerb,
+) -> Rect {
+    let t = ui.t;
+    if ui.ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE) {
+        close_file_popup(state);
+        return Rect::new(at.0, at.1, 0.0, 0.0);
+    }
+    let row = view.file(kind).cloned().unwrap_or_default();
+    let w = ui.px(260.0);
+    let pad = ui.px(PAD) + ui.px(2.0);
+    let line_h = ui.px(18.0);
+    let box_h = ui.px(22.0);
+    let h = 2.0 * pad + line_h + box_h + line_h + ui.px(6.0) + ui.px(22.0);
+    let (x, y) = place(ui, at, w, h);
+    let r = Rect::new(x, y, w, h);
+    let mut g = Canvas::new();
+    ground(ui, &mut g, r);
+    show(ui, state, slot::POPUP, &g.ops, r);
+    let iw = w - 2.0 * pad;
+    let mut iy = y + pad;
+    let word = kind_words(kind);
+    let title = match verb {
+        FileVerb::SaveAs => format!("Save As: the {word}'s new name"),
+        FileVerb::Rename => format!("Rename the {word} to"),
+        _ => format!("New: the new {word}'s name"),
+    };
+    let tf = ui.style(Face::Narrow11, t.text, 0.0);
+    ui.text(tf, x + pad, iy, line_h, &title);
+    iy += line_h;
+    let field = Rect::new(x + pad, iy, iw, box_h);
+    let entered = widgets::text_box(
+        ui.p,
+        ui.ctx,
+        field,
+        &mut state.file_name,
+        &mut state.file_focus,
+        NAME_BOX,
+    );
+    ui.note("file name", field);
+    iy += box_h;
+    let check = name_check(&row, kind, verb, &state.file_name);
+    let (said, colour) = match &check {
+        Err(why) => (why.clone(), t.faint),
+        Ok(true) => (
+            "That name is taken: you'll be asked first.".to_owned(),
+            t.dim,
+        ),
+        Ok(false) => (
+            "Letters, digits, spaces, - _ and ' are kept.".to_owned(),
+            t.faint,
+        ),
+    };
+    let sf = ui.style(Face::Narrow10, colour, 0.0);
+    ui.text_clipped(sf, x + pad, iy, line_h, &said, r);
+    iy += line_h + ui.px(6.0);
+    let ok_word = match verb {
+        FileVerb::Rename => "Rename",
+        FileVerb::New => "Make",
+        _ => "Save",
+    };
+    let (ok, cancel) = two_keys(ui, ok_word, "Cancel", check.is_ok(), x + pad, iy, iw);
+    ui.flush_text();
+    if ok || (entered && check.is_ok()) {
+        let name = state.file_name.trim().to_owned();
+        match (verb, check) {
+            (FileVerb::SaveAs, Ok(true)) => {
+                state.popup = Some((Popup::Confirm(kind, FileVerb::SaveAs), at));
+                state.file_focus = 0;
+            }
+            (FileVerb::SaveAs, _) => {
+                out.requests.push(Request::File(
+                    kind,
+                    FileAct::SaveAs {
+                        name,
+                        replace: false,
+                    },
+                ));
+                close_file_popup(state);
+            }
+            (FileVerb::Rename, _) => {
+                out.requests
+                    .push(Request::File(kind, FileAct::Rename(name)));
+                close_file_popup(state);
+            }
+            _ => {
+                out.requests.push(Request::File(kind, FileAct::New(name)));
+                close_file_popup(state);
+            }
+        }
+    } else if cancel {
+        close_file_popup(state);
+    }
+    r
+}
+
+/// A file menu's yes or no: Move to Deleted, Save As over another file, Reload over changes.
+#[allow(clippy::too_many_arguments)]
+fn confirm(
+    ui: &mut Ui<'_, '_, '_>,
+    view: &View,
+    state: &mut State,
+    out: &mut Output,
+    at: (f32, f32),
+    kind: FileKind,
+    verb: FileVerb,
+) -> Rect {
+    let t = ui.t;
+    if ui.ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE) {
+        close_file_popup(state);
+        return Rect::new(at.0, at.1, 0.0, 0.0);
+    }
+    let row = view.file(kind).cloned().unwrap_or_default();
+    let current = row.current().unwrap_or("this file").to_owned();
+    let typed = state.file_name.trim().to_owned();
+    let (title, line, yes) = match verb {
+        FileVerb::Delete => (
+            format!("Move {current} to Deleted?"),
+            "It can be moved back out of the Deleted folder.",
+            "Move",
+        ),
+        FileVerb::SaveAs => (
+            format!("Replace {typed}?"),
+            "Its old copy is kept in the Deleted folder.",
+            "Replace",
+        ),
+        _ => (
+            format!("Read {current} again?"),
+            "What changed since it was last saved is put back.",
+            "Reload",
+        ),
+    };
+    let w = ui.px(270.0);
+    let pad = ui.px(PAD) + ui.px(2.0);
+    let line_h = ui.px(18.0);
+    let h = 2.0 * pad + 2.0 * line_h + ui.px(6.0) + ui.px(22.0);
+    let (x, y) = place(ui, at, w, h);
+    let r = Rect::new(x, y, w, h);
+    let mut g = Canvas::new();
+    ground(ui, &mut g, r);
+    show(ui, state, slot::POPUP, &g.ops, r);
+    let iw = w - 2.0 * pad;
+    let tf = ui.style(Face::Narrow11, t.text, 0.0);
+    ui.text_clipped(tf, x + pad, y + pad, line_h, &title, r);
+    let lf = ui.style(Face::Narrow10, t.dim, 0.0);
+    ui.text_clipped(lf, x + pad, y + pad + line_h, line_h, line, r);
+    let (ok, no) = two_keys(
+        ui,
+        yes,
+        "Cancel",
+        true,
+        x + pad,
+        y + pad + 2.0 * line_h + ui.px(6.0),
+        iw,
+    );
+    ui.flush_text();
+    if ok {
+        out.requests.push(match verb {
+            FileVerb::Delete => Request::File(kind, FileAct::Delete),
+            FileVerb::SaveAs => Request::File(
+                kind,
+                FileAct::SaveAs {
+                    name: typed,
+                    replace: true,
+                },
+            ),
+            _ => Request::Reload(kind),
+        });
+        close_file_popup(state);
+    } else if no {
+        close_file_popup(state);
+    }
+    r
 }
 
 /// The search box's focus id in the kit's terms.
@@ -778,20 +1162,8 @@ fn pick(
 
 // ── My settings' pins ─────────────────────────────────────────────────
 
-const ALL_SETTINGS: [Setting; 12] = [
-    Setting::MonsterRange,
-    Setting::NavReach,
-    Setting::RingRange,
-    Setting::ApproachRange,
-    Setting::Blast,
-    Setting::CorpseRange,
-    Setting::Coverage,
-    Setting::SightDistance,
-    Setting::SkipDeadEnds,
-    Setting::AvoidHazards,
-    Setting::DistanceFromWalls,
-    Setting::WalkIntoRooms,
-];
+/// The pin list shows this many rows at once; a longer one scrolls.
+const PINS_SHOWN: usize = 14;
 
 fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, f32)) -> Rect {
     let t = ui.t;
@@ -799,11 +1171,11 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
     let pad = ui.px(PAD);
     let ih = ui.px(22.0);
     let words = state.search.to_lowercase();
-    let shown: Vec<Setting> = ALL_SETTINGS
+    let shown: Vec<Setting> = Setting::ALL
         .into_iter()
         .filter(|s| words.is_empty() || drawers::spec(*s).0.to_lowercase().contains(&words))
         .collect();
-    let n = f32::from(u16::try_from(shown.len().max(1)).unwrap_or(12));
+    let n = f32::from(u16::try_from(shown.len().clamp(1, PINS_SHOWN)).unwrap_or(1));
     let h = 2.0 * pad + ui.px(26.0) + n * ih;
     let (x, y) = place(ui, (at.0 - w, at.1), w, h);
     let r = Rect::new(x, y, w, h);
@@ -821,11 +1193,20 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
     );
     ui.note("pin search", search);
     let mut c = Canvas::new();
-    let mut iy = y + pad + ui.px(26.0);
+    let area = Rect::new(x + pad, y + pad + ui.px(26.0), w - 2.0 * pad, n * ih);
+    let content = f32::from(u16::try_from(shown.len()).unwrap_or(u16::MAX)) * ih;
+    let off = widgets::scroll(ui.p, ui.ctx, area, content, &mut state.popup_scroll);
+    ui.p.list.push_clip(area);
+    let mut iy = area.y - off;
     let mut toggled = None;
     for s in shown {
+        // Only rows wholly in view.
+        if iy + 0.5 < area.y || iy + ih > area.bottom() + 0.5 {
+            iy += ih;
+            continue;
+        }
         let label = drawers::spec(s).0;
-        let ir = Rect::new(x + pad, iy, w - 2.0 * pad, ih);
+        let ir = Rect::new(area.x, iy, area.w - ui.px(8.0), ih);
         let hit = ui.hit(&format!("pin {label}"), ir, true);
         let pinned = state.prefs.pinned.contains(&s);
         if hit.over {
@@ -853,6 +1234,7 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
     }
     show(ui, state, slot::POPUP_ART, &c.ops, r);
     ui.flush_text();
+    ui.p.list.pop_clip();
     if let Some(s) = toggled {
         if let Some(i) = state.prefs.pinned.iter().position(|p| *p == s) {
             state.prefs.pinned.remove(i);
@@ -900,5 +1282,109 @@ mod tests {
         assert_eq!(names(&items, "RO"), ["Mid route"]);
         assert_eq!(names(&items, " l "), ["alpha run", "Zebra loop"]);
         assert!(names(&items, "xyz").is_empty());
+    }
+
+    use super::{file_items, name_check, stem, Act};
+    use crate::interface::{FileAct, FileKind, FileRow, FileVerb, Popup, Request, View};
+
+    fn row(items: &[&str], chosen: Option<usize>) -> FileRow {
+        FileRow {
+            items: items.iter().map(|s| (*s).to_owned()).collect(),
+            chosen,
+            not: None,
+            verbs: Vec::new(),
+        }
+    }
+
+    /// A file's stem drops the extensions these files use, and only those.
+    #[test]
+    fn a_files_stem_drops_its_extension() {
+        assert_eq!(stem("Main.toml"), "Main");
+        assert_eq!(stem("loop.NAV"), "loop");
+        assert_eq!(stem("hunt.met"), "hunt");
+        assert_eq!(stem("v2.5"), "v2.5");
+        assert_eq!(stem(".toml"), ".toml");
+    }
+
+    /// A name typed is refused when empty or the file's own; New and Rename refuse another's,
+    /// and Save As over another asks first.
+    #[test]
+    fn a_typed_name_is_checked_against_the_files() {
+        let r = row(&["Main.toml", "Tank.toml"], Some(0));
+        let k = FileKind::Profile;
+        assert!(name_check(&r, k, FileVerb::SaveAs, "  ").is_err());
+        assert!(name_check(&r, k, FileVerb::Rename, "Main").is_err());
+        assert!(name_check(&r, k, FileVerb::SaveAs, "Main.toml").is_err());
+        assert_eq!(name_check(&r, k, FileVerb::SaveAs, "tank"), Ok(true));
+        assert!(name_check(&r, k, FileVerb::New, "TANK").is_err());
+        assert!(name_check(&r, k, FileVerb::Rename, "Tank").is_err());
+        assert_eq!(name_check(&r, k, FileVerb::New, "Solo"), Ok(false));
+        assert_eq!(name_check(&r, k, FileVerb::Rename, "main two"), Ok(false));
+        // A case-only rename is the file's own name in other letters: it is allowed.
+        assert_eq!(name_check(&r, k, FileVerb::Rename, "MAIN"), Ok(false));
+    }
+
+    /// The menu's rows follow the host's verbs: a verb it can do acts, one it gives a reason for
+    /// is greyed with that reason, one it leaves out does nothing.
+    #[test]
+    fn the_file_menu_follows_the_hosts_verbs() {
+        let mut r = row(&["Main.toml"], Some(0));
+        r.verbs = vec![
+            (FileVerb::Save, None),
+            (FileVerb::SaveAs, None),
+            (FileVerb::Rename, None),
+            (FileVerb::Delete, None),
+            (FileVerb::Folder, None),
+            (FileVerb::Reload, None),
+            (FileVerb::New, Some("Not here.".into())),
+        ];
+        let mut view = View::default();
+        view.files.push((FileKind::Profile, r));
+        let items = file_items(&view, FileKind::Profile);
+        assert_eq!(items.len(), 7);
+        assert!(matches!(
+            &items[0].act,
+            Act::Ask(Request::File(FileKind::Profile, FileAct::Save))
+        ));
+        assert!(matches!(
+            &items[1].act,
+            Act::Open(Popup::Name(FileKind::Profile, FileVerb::SaveAs), t) if t.is_empty()
+        ));
+        assert!(matches!(&items[2].act, Act::Not(why) if why == "Not here."));
+        assert!(matches!(
+            &items[3].act,
+            Act::Open(Popup::Name(FileKind::Profile, FileVerb::Rename), t) if t == "Main"
+        ));
+        assert!(matches!(
+            &items[4].act,
+            Act::Open(Popup::Confirm(FileKind::Profile, FileVerb::Delete), _)
+        ));
+        assert!(matches!(
+            &items[5].act,
+            Act::Ask(Request::OpenFolder(FileKind::Profile))
+        ));
+        // A profile's Reload puts back what changed: it asks first.
+        assert!(matches!(
+            &items[6].act,
+            Act::Open(Popup::Confirm(FileKind::Profile, FileVerb::Reload), _)
+        ));
+        // A row the host gives no verbs has nothing usable in its menu.
+        let none = file_items(&View::default(), FileKind::Nav);
+        assert!(none.iter().all(|i| matches!(i.act, Act::None)));
+    }
+
+    /// The file key's tooltip names only the menu rows that can be used.
+    #[test]
+    fn the_file_keys_tooltip_names_what_can_be_used() {
+        let mut r = row(&["a.nav"], Some(0));
+        r.verbs = vec![
+            (FileVerb::Folder, None),
+            (FileVerb::Reload, None),
+            (FileVerb::Save, Some("no".into())),
+        ];
+        assert_eq!(
+            crate::drawers::file_menu_tip(&r),
+            "This file's menu: Open folder, Reload."
+        );
     }
 }

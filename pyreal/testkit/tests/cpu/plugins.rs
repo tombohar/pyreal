@@ -14,6 +14,9 @@ use pyreal_testkit::claims::note_asserted;
 use pyreal_testkit::conformance::{assert_case, CASES_DIR};
 use pyreal_testkit::plugins::{read_package, PluginRun};
 
+/// Where the automation keeps its files in a scratch settings folder.
+pub(crate) mod suite;
+
 /// Routes run smoothly, and what a movement leaves held for the next.
 pub(crate) mod routes;
 

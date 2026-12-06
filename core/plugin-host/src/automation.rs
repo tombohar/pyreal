@@ -32,14 +32,20 @@ pub mod away;
 pub mod buff_others;
 pub mod claude;
 pub mod combat;
+mod deaths;
 pub mod files;
 pub mod hunt;
 pub mod inventory;
+pub mod items;
 pub mod kept;
+pub mod loot_edit;
 pub mod metas;
+pub mod metawords;
 pub mod recall;
+pub mod route_edit;
 pub mod shop;
 pub mod spend;
+mod walks;
 pub mod weakness;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +64,7 @@ use pyreal_automation::{
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::{BotFeature, PolicyOrigin, Value, WorldPolicy};
 use pyreal_primitives::{CellId, Frame, ObjectId, Position, Quat, Vec3};
+use pyreal_rules::slots::loc;
 
 use crate::peers::PeerMessage;
 use pyreal_rules::weenie::item_type;
@@ -200,6 +207,17 @@ fn next_serial() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// One of Auto-Combat's ranges the player changed, in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RangeChange {
+    /// How far off a monster is fought.
+    Monster(f32),
+    /// How near monsters stand for a ring; 0 casts none.
+    Ring(f32),
+    /// How far out a blast counts monsters; 0 sets no limit of its own.
+    Blast(f32),
+}
+
 /// A change to Auto-Loot's settings from its row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LootChange {
@@ -231,6 +249,26 @@ pub enum SellChange {
         name: String,
         count: u32,
     },
+}
+
+/// Auto-Heal's settings as they are in force, for the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealInForce {
+    /// Each line in percent, by its name in the character's file.
+    pub lines: Vec<(&'static str, u32)>,
+    /// With the failsafe, Lifestone Recall is cast too.
+    pub failsafe_recall: bool,
+    /// No recharge for now: health, stamina and mana.
+    pub held: [bool; 3],
+}
+
+/// Auto-Heal's and Auto-Buff's settings the window shows and changes.
+#[derive(Debug, Default)]
+struct InForce {
+    heal: HealSettings,
+    /// No recharge for now: health, stamina and mana. Never kept.
+    held: [bool; 3],
+    buff: BuffSettings,
 }
 
 /// Buff Others' share of the host: what is kept per character, the settings asked from the
@@ -289,6 +327,7 @@ impl World for ClientWorld {
         self.obs.answers.clear();
         self.obs.signals.clear();
         self.obs.combat.clear();
+        self.obs.fight_lines.clear();
         self.obs.tells.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
@@ -615,9 +654,10 @@ pub fn spell_of(id: u32, b: &SpellBase) -> Option<Spell> {
 }
 
 /// Auto-Buff's settings for the character, from its `[auto_buff]` table: `profile`,
-/// `rebuff_minutes`, `idle_minutes`, `items`, `swap_to_caster`, `[[profiles]]` with `name` and
-/// `families`, `[recharge]` with `on`, `below_percent` and `sources`, `extra` and `skip`
-/// families, and `[[item]]` rows of `name` or `id`, `families` and `never`.
+/// `rebuff_minutes`, `idle_minutes`, `refresh_minutes`, `items`, `cast_over_item_buffs`,
+/// `swap_to_caster`, `[[profiles]]` with `name` and `families`, `[recharge]` with `on`,
+/// `below_percent` and `sources`, `extra` and `skip` families, and `[[item]]` rows of `name` or
+/// `id`, `families` and `never`.
 #[must_use]
 pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     let mut s = BuffSettings::default();
@@ -645,6 +685,9 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     if let Some(m) = int(&doc, "idle_minutes") {
         s.idle_top_up = minutes(m);
     }
+    if let Some(m) = int(&doc, "refresh_minutes") {
+        s.refresh_under = minutes(m);
+    }
     if let Some(m) = int(&doc, "skill_margin") {
         s.skill_margin = u32::try_from(m.clamp(0, 200)).unwrap_or(20);
     }
@@ -653,6 +696,12 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     }
     if let Some(b) = doc.get("items").and_then(toml::Value::as_bool) {
         s.items = b;
+    }
+    if let Some(b) = doc
+        .get("cast_over_item_buffs")
+        .and_then(toml::Value::as_bool)
+    {
+        s.cast_over_item_buffs = b;
     }
     if let Some(b) = doc.get("swap_to_caster").and_then(toml::Value::as_bool) {
         s.swap_to_caster = b;
@@ -732,7 +781,7 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
     }
     #[allow(clippy::cast_possible_truncation)]
     if let Some(r) = num("range") {
-        s.range = r.clamp(1.0, 30.0) as f32;
+        s.range = r.clamp(0.5, 30.0) as f32;
     }
     #[allow(clippy::cast_possible_truncation)]
     if let Some(r) = num("reach") {
@@ -757,8 +806,10 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
 /// `stamina_below` and `mana_below` in percent (the fight lines), the `_idle_below` and
 /// `_emergency_below` lines of each, `stamina_to_health_below`, `stamina_to_health_stamina` and
 /// `restam_to` in percent, `swap_to_caster`, `failsafe`, `failsafe_recall`, `methods` (an order of "kits", "spells", "potions"
-/// and "food"), `min_chance` in percent, `skill_margin`, and `[[item]]` rows naming the kits,
-/// potions and food to use first. A file without the newer keys keeps their defaults.
+/// and "food"), `min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
+/// potions and food to use first, `health_others_below`, `stamina_others_below` and
+/// `mana_others_below` in percent (Heal, Re-stam and Infuse Others; 0 off) and
+/// `recovery_retry_ms` (1000 to 5000). A file without the newer keys keeps their defaults.
 #[must_use]
 pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
     let mut s = HealSettings::default();
@@ -793,10 +844,20 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
             &mut s.stamina_to_health_stamina,
         ),
         ("restam_to", &mut s.restam_to),
+        ("health_others_below", &mut s.health_others_below),
+        ("stamina_others_below", &mut s.stamina_others_below),
+        ("mana_others_below", &mut s.mana_others_below),
     ] {
         if let Some(p) = percent(key) {
             *line = p;
         }
+    }
+    if let Some(ms) = doc
+        .get("recovery_retry_ms")
+        .and_then(toml::Value::as_integer)
+    {
+        let (lo, hi) = pyreal_automation::heal::RECOVERY_RETRY_MS.into_inner();
+        s.recovery_retry_ms = u32::try_from(ms.clamp(i64::from(lo), i64::from(hi))).unwrap_or(lo);
     }
     for (key, on) in [
         ("swap_to_caster", &mut s.swap_to_caster),
@@ -886,6 +947,8 @@ pub struct Native {
     /// when it was asked. A search holds no action and nothing stops it.
     rooms_found: BTreeMap<u16, Arc<pyreal_automation::hunt::Rooms>>,
     rooms_asking: Option<(u16, f64)>,
+    /// The walks the area hunt weighs monsters by, being found.
+    walks: walks::WalkAsking,
     /// Answers the host settled since the last tick.
     pub(crate) settled: Vec<(i64, Result<(), String>)>,
     /// Input since the last tick.
@@ -897,6 +960,8 @@ pub struct Native {
     /// Each buff's time left at the last frame, to see one land.
     last_effects: BTreeMap<u32, f64>,
     last_health: Option<u32>,
+    /// The character's deaths since it logged in.
+    deaths: deaths::DeathCount,
     hurt_at: Option<f64>,
     /// Requests asked since the last tick, each carried out once.
     asks: Vec<Ask>,
@@ -904,8 +969,11 @@ pub struct Native {
     frames: Option<Arc<FrameClock>>,
     /// Auto-Loot's and Auto-Sell's share of the frames.
     pub looting: inventory::Looting,
+    /// The loot editor's profiles and its test.
+    loot_edit: loot_edit::Desk,
     /// Changes when Auto-Loot's or Auto-Sell's settings do; no two engines share one.
     settings_serial: u64,
+    in_force: InForce,
     /// The inventory last built, and when (frame time).
     stocked: Option<f64>,
     /// Auto-Loot asked for the main pack to be tidied, for the interface to carry out.
@@ -935,6 +1003,10 @@ pub struct Native {
     /// The Auto-Combat tab is shown: the field is built while Auto-Combat is off too.
     pub page_shown: bool,
     buff: BuffHost,
+    /// Whether Auto-Buff has a buff due now, for a meta's NeedToBuff.
+    buff_need: pyreal_automation::BuffNeed,
+    /// A meta asked NeedToBuff: the character is read for it though nothing is switched on.
+    need_asked: std::sync::atomic::AtomicBool,
     shop: ShopHost,
     /// When the players in sight were last read (frame time).
     people_at: Option<f64>,
@@ -964,6 +1036,13 @@ pub struct Native {
     pub recorder: Option<hunt::Recorder>,
     /// What the last recording came to, for the window.
     pub recorded: Option<String>,
+    /// The route open in the Navigation window, the object selected in the game as it saw it,
+    /// and the dungeon whose rooms it waits for to make a route of them.
+    pub route_edit: route_edit::RouteEdit,
+    nav_picked: Option<route_edit::Picked>,
+    nav_dungeon_route: Option<u16>,
+    /// RynthAi's recall spells with their names in the world's spell table, once it is read.
+    pub nav_recalls: Vec<(u32, String)>,
     /// The way of hunting Test Mode turned on, to turn off with it.
     test_switched: Option<BotFeature>,
     /// Test Mode's switches, carried out as the player's are but never kept.
@@ -1018,9 +1097,10 @@ const REBUILD: f64 = 0.25;
 const ROOMS_TOO_LONG: f64 = 120.0;
 
 impl Native {
-    /// The engine for `character` on `world`, its log and settings in `dir`'s `automation` folder
-    /// (in memory with none, and the defaults), on the machine's clock with the local time's
-    /// offset. Earlier versions' settings files there are moved into the new layout first.
+    /// The engine for `character` on `world`, its log in `dir`'s `automation` folder and its
+    /// settings in the suite folder `RynthSuite` inside `dir` (in memory with none, and the
+    /// defaults). The suite's folders are made, and the files of the earlier `automation` folder
+    /// are copied into it, once ([`files::suite`]).
     #[must_use]
     pub fn open(dir: Option<&Path>, world: &str, character: &str) -> Self {
         Self::open_on(dir, world, character, None)
@@ -1035,6 +1115,19 @@ impl Native {
         character: &str,
         wall_start_ms: Option<u64>,
     ) -> Self {
+        Self::open_in(dir, None, world, character, wall_start_ms)
+    }
+
+    /// The same, the settings kept in the suite folder `suite` (`RynthSuite` inside `dir` when
+    /// none is given).
+    #[must_use]
+    pub fn open_in(
+        dir: Option<&Path>,
+        suite: Option<&Path>,
+        world: &str,
+        character: &str,
+        wall_start_ms: Option<u64>,
+    ) -> Self {
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
@@ -1044,10 +1137,27 @@ impl Native {
             None => FrameClock::new(offset),
         });
         let clock: Arc<dyn Clock> = frames.clone();
-        let log = dir.map_or_else(Log::in_memory, |d| Log::for_character(d, character));
-        let files = dir.map(|d| files::layout::Files::new(&d.join("automation"), world, character));
-        if let Some(f) = &files {
+        let mut log = dir.map_or_else(Log::in_memory, |d| Log::for_character(d, character));
+        let files = dir.map(|d| {
+            let root = suite.map_or_else(|| files::suite::inside(d), Path::to_owned);
+            files::layout::Files::new(&root, world, character).with_settings(d)
+        });
+        if let (Some(f), Some(d)) = (&files, dir) {
+            // Every folder of the server, then what the earlier folder had, then the loose files
+            // of still earlier versions.
+            let mut said = f.make_tree();
+            said.extend(files::suite::bring_across(
+                f,
+                &d.join(files::suite::OLD_FOLDER),
+            ));
             files::layout::migrate(f);
+            for line in said {
+                log.push(pyreal_automation::LogLine::new(
+                    clock.wall(),
+                    pyreal_automation::LineKind::Note,
+                    &line,
+                ));
+            }
         }
         let mut n = Self::with(clock, log, character, files);
         n.frames = Some(frames);
@@ -1069,12 +1179,21 @@ impl Native {
             .map(files::layout::Files::load)
             .unwrap_or_default();
         let dir = files.is_some().then_some(&doc);
-        let buff: BuffSettings = settings_file(dir, "auto-buff.toml", buff_settings);
+        let mut buff: BuffSettings = settings_file(dir, "auto-buff.toml", buff_settings);
         let mut heal: HealSettings = settings_file(dir, "auto-heal.toml", heal_settings);
         heal.items.extend(files::import::assist_names(&doc));
+        // The Items window's mana stones and charges are what Recharge Items refills from.
+        let listed = items::assist_rows(&doc.section("items"));
+        buff.recharge.sources = items::recharge_sources(&listed, &buff.recharge.sources);
         let fight = settings_file(dir, "auto-combat.toml", combat::combat_settings);
         let (fights, combat_handle) = pyreal_automation::auto_combat::<Command>(fight);
-        engine.add(Box::new(AutoBuff::new(buff)));
+        let in_force = InForce {
+            heal: heal.clone(),
+            held: [false; 3],
+            buff: buff.clone(),
+        };
+        let buff_need = pyreal_automation::BuffNeed::default();
+        engine.add(Box::new(AutoBuff::new(buff).with_need(buff_need.clone())));
         engine.add(Box::new(
             AutoHeal::new(heal).with_drain(Box::new(combat_handle.clone())),
         ));
@@ -1090,7 +1209,9 @@ impl Native {
         if let Some(name) = profile {
             let text = files.as_ref().and_then(|f| {
                 let kept = f.loot_dir().join(files::import::kept_name(&name, "utl"));
-                pyreal_client_runtime::platform::files::read_to_string(&kept).ok()
+                pyreal_client_runtime::platform::files::read(&kept)
+                    .ok()
+                    .map(|b| loot_edit::decode(&b).0)
             });
             looting.set_profile(&name, text.as_deref());
         }
@@ -1099,6 +1220,7 @@ impl Native {
         engine.add(Box::new(AutoSell::new(sell)));
         let tables = weakness::Tables::new(files.as_ref().map(|f| f.root.as_path()));
         combat_handle.set_weaknesses(tables.handle());
+        combat_handle.set_patterns(combat::match_patterns());
         for a in fights {
             engine.add(a);
         }
@@ -1236,6 +1358,18 @@ impl Native {
                 shop_host.ledger_file = Some(ledger_file);
             }
         }
+        // Hunt On Login (RynthAi's): Auto-Combat and Hunting an area go on at login, whatever
+        // was on when the character left, through the gate as the rest.
+        if where_to_hunt.on_login {
+            for f in [BotFeature::Combat, BotFeature::CombatRoam] {
+                if !asks
+                    .iter()
+                    .any(|a| matches!(a, Ask::Switch(g, true) if *g == f))
+                {
+                    asks.push(Ask::Switch(f, true));
+                }
+            }
+        }
         let _ = character;
         let mut metas_host = metas::Metas::default();
         metas_host.dir = files.as_ref().map(files::layout::Files::metas_dir);
@@ -1256,7 +1390,7 @@ impl Native {
                 Err(e) => tracing::warn!("{e}"),
             }
         }
-        Self {
+        let mut native = Self {
             engine,
             world: ClientWorld {
                 recall_way: recall_settings.after_death.clone(),
@@ -1268,6 +1402,7 @@ impl Native {
             hazards_hurt: Vec::new(),
             rooms_found: BTreeMap::new(),
             rooms_asking: None,
+            walks: walks::WalkAsking::default(),
             server_status: pyreal_automation::StatusOutbox::new(),
             settled: Vec::new(),
             inputs: Vec::new(),
@@ -1276,11 +1411,14 @@ impl Native {
             built: None,
             last_effects: BTreeMap::new(),
             last_health: None,
+            deaths: deaths::DeathCount::default(),
             hurt_at: None,
             asks,
             frames: None,
             looting,
+            loot_edit: loot_edit::Desk::default(),
             settings_serial: next_serial(),
+            in_force,
             stocked: None,
             tidy_asked: false,
             follow,
@@ -1297,6 +1435,8 @@ impl Native {
             tested: Vec::new(),
             page_shown: false,
             buff,
+            buff_need,
+            need_asked: std::sync::atomic::AtomicBool::new(false),
             shop: shop_host,
             people_at: None,
             ai,
@@ -1315,6 +1455,10 @@ impl Native {
             route_trouble,
             recorder: None,
             recorded: None,
+            route_edit: route_edit::RouteEdit::default(),
+            nav_picked: None,
+            nav_dungeon_route: None,
+            nav_recalls: Vec::new(),
             test_switched: None,
             quiet: Vec::new(),
             kept_written: kept_automation.clone(),
@@ -1323,7 +1467,10 @@ impl Native {
             pause_why,
             metas: metas_host,
             metas_kept: (chosen, meta_on),
-        }
+        };
+        // The Navigation window opens on the route Hunting a route follows.
+        native.nav_route_chosen();
+        native
     }
 
     /// Test Mode on or off: Auto-Combat says what it would fight and fights nothing, and with
@@ -1354,7 +1501,7 @@ impl Native {
         self.set_where_to_hunt(w);
     }
 
-    /// The route files in the automation folder, by name.
+    /// The route files in the server's `Nav/` folder, by name.
     #[must_use]
     pub fn route_names(&self) -> Vec<String> {
         self.files
@@ -1383,9 +1530,13 @@ impl Native {
             };
             self.hunt.set_route(route);
         }
+        let chosen = w.route != self.where_to_hunt.route;
         self.hunt.set_area(w.area());
         self.hunt.set_settings(w.settings());
         self.where_to_hunt = w;
+        if chosen {
+            self.nav_route_chosen();
+        }
         if let Err(e) = self
             .doc
             .set_feature_text(hunt::FILE, &hunt::where_to_hunt_toml(&self.where_to_hunt))
@@ -1395,6 +1546,47 @@ impl Native {
         }
         if let Err(e) = self.save() {
             tracing::warn!("Where to Hunt could not be kept: {e}");
+        }
+    }
+
+    /// How near a nav point is reached, in metres: a leader followed and a route's points both,
+    /// as RynthAi's one nav reach was.
+    #[must_use]
+    pub fn nav_reach(&self) -> f32 {
+        self.where_to_hunt.arrive
+    }
+
+    /// The player changed the nav reach: in force at once, and kept in the character's follow and
+    /// hunt settings.
+    pub fn set_nav_reach(&mut self, metres: f32) {
+        let (near, far) = hunt::NAV_REACH;
+        let metres = metres.clamp(near, far);
+        let tenths = (f64::from(metres) * 100.0).round() / 100.0;
+        self.follow.range = metres;
+        if let Err(why) = self
+            .engine
+            .set_option(BotFeature::Follow, "range", &tenths.to_string())
+        {
+            tracing::warn!("{why}");
+        }
+        self.where_to_hunt.arrive = metres;
+        self.hunt.set_settings(self.where_to_hunt.settings());
+        let mut follow: toml::Table = self
+            .doc
+            .feature_text("follow.toml")
+            .parse()
+            .unwrap_or_default();
+        follow.insert("range".into(), tenths.into());
+        let kept = self
+            .doc
+            .set_feature_text("follow.toml", &follow.to_string())
+            .and_then(|()| {
+                let hunt = hunt::where_to_hunt_toml(&self.where_to_hunt);
+                self.doc.set_feature_text(hunt::FILE, &hunt)
+            })
+            .and_then(|()| self.save().map_err(|e| e.to_string()));
+        if let Err(e) = kept {
+            tracing::warn!("The nav reach could not be kept: {e}");
         }
     }
 
@@ -1419,7 +1611,7 @@ impl Native {
         let f = self
             .files
             .as_ref()
-            .ok_or("There is no settings folder to keep the route in.")?;
+            .ok_or("There is no RynthSuite folder to keep the route in.")?;
         let dir = f.routes_dir();
         let name = hunt::recorded_name(&dir);
         let text = files::nav::write(&r.route())?;
@@ -1599,9 +1791,16 @@ impl Native {
         }
     }
 
+    /// The folder of the server this character is on, in the suite: where its routes, loot
+    /// profiles and the rest are. `None` with no settings folder.
+    #[must_use]
+    pub fn server_folder(&self) -> Option<PathBuf> {
+        self.files.as_ref().map(files::layout::Files::server_dir)
+    }
+
     /// The settings folder, where the logs are, when there is one.
     fn settings_root(&self) -> Option<&Path> {
-        self.files.as_ref().and_then(|f| f.root.parent())
+        self.files.as_ref().and_then(|f| f.settings_dir())
     }
 
     /// The patrol's search for a dungeon's rooms, in the background: asked of the travel once,
@@ -1632,7 +1831,10 @@ impl Native {
                         .insert(dungeon, Arc::new(hunt::rooms_of(&g, dungeon)));
                 }
                 // Said only of the dungeon the character still stands in; elsewhere it is asked again.
-                Err(why) if here == Some(asked) => self.hunt.rooms_not_found(asked, &why),
+                Err(why) if here == Some(asked) => {
+                    self.nav_rooms_not_found(asked, &why);
+                    self.hunt.rooms_not_found(asked, &why);
+                }
                 Err(_) => {}
             }
         }
@@ -1647,7 +1849,12 @@ impl Native {
                 self.world.obs.rooms = Some(Arc::clone(r));
             }
         }
-        let Some(wanted) = self.hunt.rooms_wanted().filter(|d| Some(*d) == here) else {
+        let Some(wanted) = self
+            .hunt
+            .rooms_wanted()
+            .or(self.nav_dungeon_route)
+            .filter(|d| Some(*d) == here)
+        else {
             return;
         };
         if self.rooms_found.contains_key(&wanted) {
@@ -1656,6 +1863,7 @@ impl Native {
         match self.rooms_asking {
             Some((d, at)) if d == wanted && now - at >= ROOMS_TOO_LONG => {
                 self.rooms_asking = None;
+                self.nav_rooms_not_found(wanted, "it took too long");
                 self.hunt.rooms_not_found(wanted, "it took too long");
             }
             Some((d, _)) if d == wanted => {}
@@ -1764,6 +1972,28 @@ impl Native {
         self.keep_combat_settings();
     }
 
+    /// The player changed one of Auto-Combat's ranges: in force at once, and kept in the
+    /// character's settings.
+    pub fn set_combat_range(&mut self, change: RangeChange) {
+        let mut s = self.combat.settings();
+        match change {
+            RangeChange::Monster(m) => s.range = m.clamp(2.0, combat::MAX_RANGE),
+            RangeChange::Ring(m) => s.ring_range = m.clamp(0.0, combat::MAX_RANGE),
+            RangeChange::Blast(m) => s.blast_range = m.clamp(0.0, combat::MAX_RANGE),
+        }
+        self.combat.set_settings(s);
+        self.keep_combat_settings();
+    }
+
+    /// The player changed the summoner's or the pull's settings in the Monsters window: in force
+    /// at once, and kept in the character's settings.
+    pub fn set_pets_and_kite(&mut self, change: &combat::PetsAndKite) {
+        let mut s = self.combat.settings();
+        change.apply(&mut s);
+        self.combat.set_settings(s);
+        self.keep_combat_settings();
+    }
+
     /// Auto-Combat's settings kept in the character's files.
     fn keep_combat_settings(&mut self) {
         let text = combat::combat_toml(&self.combat.settings());
@@ -1798,7 +2028,7 @@ impl Native {
         Some(why)
     }
 
-    /// The loot profiles in the automation folder, by file name, sorted.
+    /// The loot profiles in the server's `Loot/` folder, by file name, sorted.
     #[must_use]
     pub fn loot_profiles(&self) -> Vec<String> {
         let Some(f) = &self.files else {
@@ -1850,32 +2080,7 @@ impl Native {
         }
         let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
         let (key, value): (&str, toml::Value) = match &change {
-            LootChange::Profile(name) => {
-                match name {
-                    Some(n) => {
-                        let text = self.files.as_ref().and_then(|f| {
-                            pyreal_client_runtime::platform::files::read_to_string(
-                                &f.loot_dir().join(files::import::kept_name(n, "utl")),
-                            )
-                            .ok()
-                        });
-                        self.looting.set_profile(n, text.as_deref());
-                    }
-                    None => self.looting.clear_profile(),
-                }
-                self.stocked = None;
-                let mut t = self.doc.section("auto_loot");
-                match name {
-                    Some(n) => {
-                        t.insert("profile".into(), n.as_str().into());
-                    }
-                    None => {
-                        t.remove("profile");
-                    }
-                }
-                self.doc.set_section("auto_loot", t);
-                return self.keep_settings("Auto-Loot");
-            }
+            LootChange::Profile(name) => return self.point_loot_at(name.as_deref()),
             LootChange::Fellows(on) => ("fellows", (*on).into()),
             LootChange::Chests(on) => ("chests", (*on).into()),
             LootChange::Salvage(on) => ("salvage", (*on).into()),
@@ -1893,6 +2098,36 @@ impl Native {
             .set_option(BotFeature::Loot, key, &engine_value)?;
         let mut t = self.doc.section("auto_loot");
         t.insert(key.into(), value);
+        self.doc.set_section("auto_loot", t);
+        self.keep_settings("Auto-Loot")
+    }
+
+    /// Auto-Loot's profile is the file `name` in `loot/` (`None`: the Keep marks only), in force at
+    /// once and kept in the character's file. The loot editor's rename and Move to Deleted follow
+    /// the profile in use through here too.
+    fn point_loot_at(&mut self, name: Option<&str>) -> Result<(), String> {
+        match name {
+            Some(n) => {
+                let text = self.files.as_ref().and_then(|f| {
+                    let path = f.loot_dir().join(files::import::kept_name(n, "utl"));
+                    pyreal_client_runtime::platform::files::read(&path)
+                        .ok()
+                        .map(|b| loot_edit::decode(&b).0)
+                });
+                self.looting.set_profile(n, text.as_deref());
+            }
+            None => self.looting.clear_profile(),
+        }
+        self.stocked = None;
+        let mut t = self.doc.section("auto_loot");
+        match name {
+            Some(n) => {
+                t.insert("profile".into(), n.into());
+            }
+            None => {
+                t.remove("profile");
+            }
+        }
         self.doc.set_section("auto_loot", t);
         self.keep_settings("Auto-Loot")
     }
@@ -1966,6 +2201,104 @@ impl Native {
         }
         self.doc.set_section("auto_sell", t);
         self.keep_settings("Auto-Sell")
+    }
+
+    /// Auto-Heal's settings as they are in force.
+    #[must_use]
+    pub fn heal_in_force(&self) -> HealInForce {
+        let s = &self.in_force.heal;
+        // Mana's line follows the character's skills when the settings give none.
+        let mana = match &self.built {
+            Some((_, c)) => s.fight_line(Vital::Mana, c).unwrap_or(0),
+            None => s.mana_below.unwrap_or(pyreal_automation::heal::MANA_BELOW),
+        };
+        HealInForce {
+            lines: vec![
+                ("health_below", s.health_below),
+                ("health_emergency_below", s.health_emergency_below),
+                ("stamina_to_health_below", s.stamina_to_health_below),
+                ("stamina_to_health_stamina", s.stamina_to_health_stamina),
+                ("stamina_below", s.stamina_below),
+                ("restam_to", s.restam_to),
+                ("mana_below", mana),
+                ("health_idle_below", s.health_idle_below),
+                ("stamina_idle_below", s.stamina_idle_below),
+                ("mana_idle_below", s.mana_idle_below),
+                ("health_others_below", s.health_others_below),
+                ("stamina_others_below", s.stamina_others_below),
+                ("mana_others_below", s.mana_others_below),
+                ("recovery_retry_ms", s.recovery_retry_ms),
+            ],
+            failsafe_recall: s.failsafe_recall,
+            held: self.in_force.held,
+        }
+    }
+
+    /// The player changed an Auto-Heal setting in the window: in force at once and kept in the
+    /// character's file. `key` is its name there and `value` a percent, or `yes` or `no`.
+    /// `hold_recharge` and `resume_recharge` (`health`, `stamina`, `mana` or `all`) are No
+    /// recharge for now, which is never kept.
+    ///
+    /// # Errors
+    /// The world does not allow Auto-Heal (its words), or the setting was not taken.
+    pub fn set_heal(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if let Some(why) = self.refusal(BotFeature::Vitals) {
+            return Err(why);
+        }
+        self.engine.set_option(BotFeature::Vitals, key, value)?;
+        if key == "hold_recharge" || key == "resume_recharge" {
+            for (held, name) in self
+                .in_force
+                .held
+                .iter_mut()
+                .zip(["health", "stamina", "mana"])
+            {
+                if value == "all" || value == name {
+                    *held = key == "hold_recharge";
+                }
+            }
+            self.settings_serial = next_serial();
+            return Ok(());
+        }
+        self.in_force.heal.set(key, value)?;
+        let kept: toml::Value = match value {
+            "yes" | "true" => true.into(),
+            "no" | "false" => false.into(),
+            // Milliseconds, as the setting took them.
+            _ if key == "recovery_retry_ms" => {
+                i64::from(self.in_force.heal.recovery_retry_ms).into()
+            }
+            n => i64::from(n.parse::<u32>().map_or(0, |p| p.min(100))).into(),
+        };
+        let mut t = self.doc.section("auto_heal");
+        t.insert(key.into(), kept);
+        self.doc.set_section("auto_heal", t);
+        self.keep_settings("Auto-Heal")
+    }
+
+    /// The buff profiles to choose from and the one in use.
+    #[must_use]
+    pub fn buff_profiles(&self) -> (Vec<String>, String) {
+        let s = &self.in_force.buff;
+        (s.names(), s.chosen().name)
+    }
+
+    /// The player chose a buff profile in the window: in force at once and kept in the
+    /// character's file.
+    ///
+    /// # Errors
+    /// The world does not allow Auto-Buff (its words), or the name was not taken.
+    pub fn set_buff_profile(&mut self, name: &str) -> Result<(), String> {
+        if let Some(why) = self.refusal(BotFeature::SelfBuff) {
+            return Err(why);
+        }
+        self.engine
+            .set_option(BotFeature::SelfBuff, "profile", name)?;
+        self.in_force.buff.profile = name.to_owned();
+        let mut t = self.doc.section("auto_buff");
+        t.insert("profile".into(), name.into());
+        self.doc.set_section("auto_buff", t);
+        self.keep_settings("Auto-Buff")
     }
 
     /// Tell the player `line` in the chat, as the engine's own lines are.
@@ -2373,10 +2706,13 @@ impl Native {
             self.built = None;
         }
         self.observe(frame);
+        self.serve_loot_test(frame);
         self.rooms_answered(frame, nav);
+        self.walks_answered(frame, nav);
         if let (Some(r), Some(p)) = (self.recorder.as_mut(), frame.places.player()) {
             r.take(p);
         }
+        self.nav_frame(frame);
         self.say(frame, policy);
         for ask in std::mem::take(&mut self.quiet) {
             self.carry_ask(ask, false);
@@ -2423,7 +2759,7 @@ impl Native {
         let root = self
             .files
             .as_ref()
-            .and_then(|f| f.root.parent().map(Path::to_owned));
+            .and_then(|f| f.settings_dir().map(Path::to_owned));
         self.away_host.follow(
             self.engine.is_on(BotFeature::CombatUnattended),
             root.as_deref(),
@@ -2871,6 +3207,20 @@ impl Native {
                 }
                 continue;
             }
+            // A turn to face a monster: at once, as the host steers; a trip of the player's keeps
+            // its own heading.
+            if let Command::Face(heading) = cmd {
+                let answer = if nav.trip_under_way() {
+                    Err("travelling".to_owned())
+                } else {
+                    frame.nav(pyreal_client_runtime::frame_hook::NavRequest::Heading(
+                        heading,
+                    ));
+                    Ok(())
+                };
+                self.world.obs.answers.push((id, answer));
+                continue;
+            }
             // A hunt's walk: straight where the body walks the line, else a journey on foot, which
             // walks the route round walls and portals and opens the doors on the way.
             if let Command::Walk { to, within } = &cmd {
@@ -3040,6 +3390,13 @@ impl Native {
             pyreal_client_runtime::frame_hook::SessionPhase::Disconnected => false,
             _ => frame.view.player().is_some(),
         };
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            obs.heading = frame
+                .places
+                .player()
+                .map(|p| crate::places::heading(&p) as f32);
+        }
         obs.position = frame.places.player().map(|p| Place {
             cell: p.cell.0,
             x: p.frame.origin.x,
@@ -3050,9 +3407,13 @@ impl Native {
             obs.experience = u64::try_from(total).unwrap_or(0);
         }
         obs.luminance = u64::try_from(view.luminance().0).unwrap_or(0);
-        // Integer property 43, the character's count of deaths, which the server raises at each.
-        if let Some(q) = world.player_qualities() {
-            obs.deaths = u32::try_from(q.inq_int(43)).unwrap_or(0);
+        if let Some(me) = world.player {
+            let name = world.weenie(me).map_or("", |w| w.pwd.name.as_str());
+            // The character's row is made with no properties; its description fills them.
+            let described = world.login_player_desc().and(world.player_qualities());
+            if let Some(n) = self.deaths.since_login(me, name, described) {
+                obs.deaths = n;
+            }
         }
         obs.vitae = view.vitae().map_or(0, |m| {
             let percent =
@@ -3111,9 +3472,14 @@ impl Native {
                     .filter_map(|l| pyreal_automation::heal::KitResult::read(&l.body)),
             );
         }
-        if in_use && due {
+        // A meta's NeedToBuff reads the character too.
+        let read = in_use || self.need_asked.load(std::sync::atomic::Ordering::Relaxed);
+        if read && due {
             if let Some(c) = self.character(frame) {
-                if self.engine.is_on(BotFeature::Follow) || !self.asks.is_empty() {
+                // Follow and Assist's leader, and Auto-Heal's Heal, Re-stam and Infuse Others.
+                let others = self.engine.is_on(BotFeature::Vitals)
+                    && self.in_force.heal.heals_others();
+                if self.engine.is_on(BotFeature::Follow) || others || !self.asks.is_empty() {
                     self.world.obs.party = Some(Arc::new(self.party(frame)));
                 }
                 let c = Arc::new(c);
@@ -3135,12 +3501,12 @@ impl Native {
             .is_none_or(|t| frame.local_time - t >= REBUILD || frame.local_time < t)
             || !self.world.obs.answers.is_empty();
         if fighting && due {
-            self.fighting
-                .set_reach(if self.engine.is_on(BotFeature::CombatRoam) {
-                    combat::HUNT_LOOK
-                } else {
-                    combat::LOOK_RANGE
-                });
+            let look = if self.engine.is_on(BotFeature::CombatRoam) {
+                combat::HUNT_LOOK
+            } else {
+                combat::LOOK_RANGE
+            };
+            self.fighting.set_reach(look, self.combat.kept_range());
             self.world.obs.field = Some(Arc::new(self.fighting.build(frame)));
             self.fielded = Some(frame.local_time);
         } else if !fighting && self.world.obs.field.is_some() {
@@ -3164,6 +3530,15 @@ impl Native {
             self.world.obs.trade = Some(Arc::new(shop::trade_seen(frame, self.shop.completed)));
         } else if self.world.obs.trade.is_some() {
             self.world.obs.trade = None;
+        }
+        if self.engine.is_on(BotFeature::Combat) {
+            self.world.obs.fight_lines.extend(
+                frame
+                    .chat
+                    .iter()
+                    .filter(|l| l.body.starts_with(pyreal_automation::power::EFFECT_LINE))
+                    .map(|l| l.body.clone()),
+            );
         }
         if bot || selling {
             self.world.obs.tells.extend(buff_others::tells(frame));
@@ -3373,7 +3748,7 @@ impl Native {
             })
             .collect();
         let mut equipped = Vec::new();
-        let (mut caster, mut weapon) = (None, None);
+        let (mut caster, mut weapon, mut off_hand) = (None, None, None);
         let mut pack_casters = Vec::new();
         // Casters not yet appraised, whose wield requirements aren't known: after the rest.
         let mut unread_casters = Vec::new();
@@ -3398,9 +3773,13 @@ impl Native {
                     appraised: appraised_of(view, table, id, true),
                     unenchantable: unenchantable(world, id),
                 });
+                let at = w.pwd.location.unwrap_or(0);
                 if t & item_type::CASTER != 0 {
                     caster = Some(id.0);
-                } else if t & item_type::WEAPON != 0 {
+                } else if at & loc::SHIELD != 0 {
+                    off_hand = Some(id.0);
+                } else if t & item_type::WEAPON != 0 && at & loc::MISSILE_AMMO == 0 {
+                    // Arrows worn are of a weapon's type, and no weapon in hand.
                     weapon = Some(id.0);
                 }
             } else if in_pack(w) {
@@ -3410,7 +3789,7 @@ impl Native {
                         Some(false) => {}
                         None => unread_casters.push(id.0),
                     }
-                } else if t & item_type::WEAPON != 0 {
+                } else if t & item_type::WEAPON != 0 || w.pwd.combat_use == Some(4) {
                     stowed.push(Item {
                         id: id.0,
                         name: w.pwd.name.clone(),
@@ -3467,6 +3846,7 @@ impl Native {
             equipped,
             caster,
             weapon,
+            off_hand,
             pack_casters,
             stowed,
             mana_sources,
@@ -3568,6 +3948,7 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
         ),
         Command::Appraise(id) => ("act.appraise", Value::map().with("id", id)),
         Command::Wield(id) => ("items.wield", Value::map().with("id", id)),
+        Command::WieldOff(id) => return Ok(crate::actions::wield_off_hand(ObjectId(id))),
         Command::MoveTo { .. } | Command::Follow { .. } => {
             return Err("a movement goes to the host's navigation".into())
         }
@@ -3627,6 +4008,7 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
         | Command::Journey(_)
         | Command::Walk { .. }
         | Command::Jump { .. }
+        | Command::Face(_)
         | Command::UseNamed { .. }
         | Command::WalkThrough(_) => {
             return Err("not an action of the host's queue".into());
@@ -3742,6 +4124,8 @@ mod tests {
         assert_eq!(why, None);
         assert_eq!(s.leader.as_deref(), Some("Hamar"));
         assert!((s.range - 30.0).abs() < 1e-6, "at most 30 metres");
+        let near = follow_settings("range = 0\n").0.range;
+        assert!((near - 0.5).abs() < 1e-6, "at least half a metre");
         assert!((s.reach - 10.0).abs() < 1e-6, "at least 10 metres");
         assert!(!s.assist);
         assert_eq!((s.heal_below, s.stamina_below, s.mana_below), (100, 20, 0));
