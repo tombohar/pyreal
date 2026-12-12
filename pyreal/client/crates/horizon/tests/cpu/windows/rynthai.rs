@@ -1026,6 +1026,22 @@ fn a_launcher_opens_the_rynthai_settings_window() {
 }
 
 #[test]
+fn a_right_click_on_the_settings_launcher_opens_the_rynthai_settings_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let r = control(&h, "launcher Settings");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert!(!h.ui.windows.is_open(WindowId::Options));
+}
+
+#[test]
 fn the_options_menu_opens_and_shuts_the_command_buttons_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);

@@ -1236,7 +1236,7 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Gear,
         label: "Settings",
-        tip: "Settings",
+        tip: "Settings. Click or right-click: the Settings window.",
     },
     Launcher {
         icon: Glyph::MapPin,
@@ -1368,6 +1368,8 @@ fn launchers(
                 "Char" => state.popup = Some((Popup::Char, ui.ctx.input.mouse)),
                 // RynthAi's Outdoor Hunt window (a second right-click closes it).
                 "Hunt" => state.popup = Some((Popup::Hunt, ui.ctx.input.mouse)),
+                // Settings opens on either button, as the rest of the panel's windows do.
+                "Settings" if usable => out.requests.push(Request::Toggle(Window::Settings)),
                 _ => {}
             }
         }
