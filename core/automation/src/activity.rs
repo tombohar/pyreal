@@ -350,6 +350,12 @@ pub trait Activity<C> {
     /// Told which features are running before each tick, for one that goes with whichever of
     /// several is on: [`Self::feature`] then answers with that one.
     fn follow(&mut self, _running: &dyn Fn(BotFeature) -> bool) {}
+    /// A feature besides its own that it also runs under, doing only part of its work while its
+    /// own is off (Auto-Buff's Recharge Items runs with Auto-Heal). [`Self::follow`] tells it
+    /// which of the two runs.
+    fn runs_under(&self) -> Option<BotFeature> {
+        None
+    }
     /// What counts as progress for it; one with none is never escalated.
     fn signals(&self) -> &[Signal] {
         &[]

@@ -1553,6 +1553,8 @@ pub struct AutoBuff {
     used: BTreeMap<&'static str, Used>,
     /// No buff item is used before then.
     item_next: Duration,
+    /// Auto-Buff is off and Auto-Heal on: only Recharge Items runs, and nothing is cast.
+    recharge_only: bool,
 }
 
 impl AutoBuff {
@@ -1610,6 +1612,7 @@ impl AutoBuff {
             job_dispelled: false,
             used: BTreeMap::new(),
             item_next: Duration::ZERO,
+            recharge_only: false,
         }
     }
 
@@ -1723,6 +1726,10 @@ impl AutoBuff {
         self.empty_sources.retain(|_, until| *until > now);
         if self.hold_casting.as_ref().is_some_and(|(t, _)| *t <= now) {
             self.hold_casting = None;
+        }
+        if self.recharge_only {
+            self.look_recharge_only(c);
+            return;
         }
         // The early top up only while idle: a fight brings the line back to Rebuff With
         // (BuffManager.IdleTopOffNow, EndIdleTopOffRun).
@@ -2281,6 +2288,39 @@ impl AutoBuff {
         true
     }
 
+    /// With Auto-Buff off and Auto-Heal on: Recharge Items alone, no buff cast or item used.
+    fn look_recharge_only(&mut self, c: &Character) {
+        let mut notes = Vec::new();
+        self.job = self.recharge_job(c, &mut notes);
+        self.round = None;
+        self.unread.clear();
+        self.due_on_timer = false;
+        self.job_dispelled = false;
+        self.mana_line = None;
+        self.mana_needed = None;
+        self.need.set(false);
+        let doing = match &self.job {
+            Some(Job::Recharge { item, source, .. }) => {
+                let it = c.item(*item).map_or("an item", |i| i.name.as_str());
+                let src = c
+                    .mana_sources
+                    .iter()
+                    .find(|m| m.id == *source)
+                    .map_or("a mana stone", |m| m.name.as_str());
+                Some(format!("Refilling {it} from {src}."))
+            }
+            _ if self.settings.recharge.on => {
+                Some("Auto-Buff is off: only Recharge Items runs, with Auto-Heal.".to_owned())
+            }
+            _ => None,
+        };
+        self.report = Report {
+            doing,
+            notes,
+            ..Report::default()
+        };
+    }
+
     /// A worn item under the line and a source to refill it from.
     fn recharge_job(&mut self, c: &Character, notes: &mut Vec<String>) -> Option<Job> {
         let r = &self.settings.recharge;
@@ -2433,6 +2473,23 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::SelfBuff)
+    }
+
+    // Recharge Items goes on while the bot runs: with Auto-Buff off, Auto-Heal keeps it going.
+    fn runs_under(&self) -> Option<BotFeature> {
+        Some(BotFeature::Vitals)
+    }
+
+    // Told before each tick; while Auto-Buff is on but waits, the controller holds it whole.
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        let only = !running(BotFeature::SelfBuff) && running(BotFeature::Vitals);
+        if std::mem::replace(&mut self.recharge_only, only) != only {
+            self.last_look = None;
+            if only {
+                self.job = None;
+                self.showing = None;
+            }
+        }
     }
 
     fn gives_way_to_heals(&self) -> bool {

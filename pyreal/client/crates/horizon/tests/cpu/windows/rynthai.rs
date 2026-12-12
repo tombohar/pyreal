@@ -370,12 +370,31 @@ fn a_greyed_control_asks_for_nothing() {
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
-    // Nothing is on: RUN is greyed; Force rebuff has nothing behind it.
-    for c in ["run", "force rebuff"] {
-        let r = control(&h, c);
-        click(&mut h, &state, r);
-    }
+    // Force rebuff has nothing behind it while nothing is on.
+    let r = control(&h, "force rebuff");
+    click(&mut h, &state, r);
     assert!(h.ui.windows.automation.take_requests().is_empty());
+}
+
+#[test]
+fn run_with_nothing_on_starts_auto_heal_so_the_bot_runs_with_every_key_off() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "run");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert_eq!(
+        asked,
+        [
+            AutomationRequest::Switch {
+                feature: BotFeature::Vitals,
+                on: true
+            },
+            AutomationRequest::Resume
+        ]
+    );
 }
 
 #[test]

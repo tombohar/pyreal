@@ -1005,11 +1005,9 @@ impl<W: World> Automation<W> {
             s.activity.follow(&running);
         }
         self.check_gates(world, &obs, now);
-        for s in &mut self.slots {
-            let live = s.activity.feature().is_some_and(|f| {
-                self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
-            });
-            s.activity.set_live(live);
+        for i in 0..self.slots.len() {
+            let live = self.slots[i].activity.feature().is_some() && self.runs(i);
+            self.slots[i].activity.set_live(live);
         }
         let view = View { now, world: &obs };
         let on = &self.on;
@@ -1024,7 +1022,13 @@ impl<W: World> Automation<W> {
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {
                 None => !self.on.is_empty(),
-                Some(f) => self.on.contains(&f),
+                Some(f) => {
+                    self.on.contains(&f)
+                        || self.slots[i]
+                            .activity
+                            .runs_under()
+                            .is_some_and(|u| self.on.contains(&u))
+                }
             };
             if on {
                 self.slots[i].activity.observe(&view);
@@ -1036,7 +1040,8 @@ impl<W: World> Automation<W> {
         let view = View { now, world: &obs };
         let on = &self.on;
         for s in &mut self.slots {
-            if s.activity.feature().is_some_and(|f| on.contains(&f)) {
+            let under = s.activity.runs_under().is_some_and(|u| on.contains(&u));
+            if s.activity.feature().is_some_and(|f| on.contains(&f)) || under {
                 s.activity.see(&view);
             }
         }
@@ -1616,32 +1621,39 @@ impl<W: World> Automation<W> {
         world.tell(&text);
     }
 
-    /// Stop `f`'s activities and leave them in `state`.
+    /// Stop `f`'s activities, and those running under it alone, and leave them in `state`.
     fn drop_feature(&mut self, world: &mut W, f: BotFeature, state: &ActivityState) {
-        let was_current = self.current_feature() == Some(f);
-        if self
-            .in_flight
-            .as_ref()
-            .is_some_and(|fl| self.slots[fl.slot].activity.feature() == Some(f))
-        {
+        let hit: Vec<bool> = self
+            .slots
+            .iter()
+            .map(|s| {
+                let a = &s.activity;
+                a.feature() == Some(f)
+                    || (a.runs_under() == Some(f)
+                        && a.feature().is_none_or(|own| !self.on.contains(&own)))
+            })
+            .collect();
+        let was_current = self.current.is_some_and(|i| hit[i]);
+        if self.in_flight.as_ref().is_some_and(|fl| hit[fl.slot]) {
             self.in_flight = None;
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| self.slots[p.slot].activity.feature() == Some(f))
-        {
+        if self.pending.as_ref().is_some_and(|p| hit[p.slot]) {
             self.pending = None;
         }
         // A feature that only rests stays on.
         let off = !self.on.contains(&f);
-        for s in &mut self.slots {
+        for (s, hit) in self.slots.iter_mut().zip(hit) {
+            if !hit {
+                continue;
+            }
+            s.activity.reset();
+            if off && s.activity.feature() == Some(f) {
+                s.activity.switched_off();
+            }
             if s.activity.feature() == Some(f) {
-                s.activity.reset();
-                if off {
-                    s.activity.switched_off();
-                }
                 s.state = state.clone();
+            } else {
+                s.state = ActivityState::Idle;
             }
         }
         if was_current {
@@ -1674,10 +1686,20 @@ impl<W: World> Automation<W> {
         }
         match a.feature() {
             None => !self.on.is_empty(),
-            Some(f) => {
-                self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
-            }
+            Some(_) => self.runs(i),
         }
+    }
+
+    /// Whether activity `i`'s feature runs (on, not away and not resting), or, with its own
+    /// switched off, the feature it also runs under does. One whose own is on but waits (away,
+    /// resting) waits whole.
+    fn runs(&self, i: usize) -> bool {
+        let running = |f: BotFeature| {
+            self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
+        };
+        let a = &self.slots[i].activity;
+        let own_off = a.feature().is_none_or(|f| !self.on.contains(&f));
+        a.feature().is_some_and(running) || (own_off && a.runs_under().is_some_and(running))
     }
 
     /// The server's answer to the action in flight, or its timeout.

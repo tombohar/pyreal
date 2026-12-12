@@ -657,8 +657,10 @@ impl Windows {
             colours: self.options_page.rynth_colours.custom().copied(),
             in_world: state.in_world,
             run,
+            // With nothing on, Run starts Auto-Heal alone: the bot runs, healing and recharging
+            // items, with none of the keys on.
             run_not: match a.run {
-                RunState::Off => Some("Nothing is on: turn a feature on with its key.".to_owned()),
+                RunState::Off | RunState::Stopped => switch(BotFeature::Vitals).not,
                 _ => None,
             },
             run_line: a.run_line.clone(),
@@ -1128,7 +1130,17 @@ impl Windows {
 
     fn rynthai_request(&mut self, state: &GameState, now: f64, r: Request, out: &mut Outcome) {
         match r {
-            Request::Run(true) => self.automation.request(AutomationRequest::Resume),
+            Request::Run(true) => {
+                if matches!(self.automation.view.run, RunState::Off | RunState::Stopped) {
+                    let f = BotFeature::Vitals;
+                    self.automation.view.features.entry(f).or_default().on = true;
+                    self.automation.request(AutomationRequest::Switch {
+                        feature: f,
+                        on: true,
+                    });
+                }
+                self.automation.request(AutomationRequest::Resume);
+            }
             Request::Run(false) => self.automation.request(AutomationRequest::Pause),
             Request::Switch(Key::Meta, on) => {
                 self.automation

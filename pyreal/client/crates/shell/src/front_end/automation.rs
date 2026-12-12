@@ -1486,9 +1486,14 @@ mod tests {
             .set_feature(&mut n.world, BotFeature::SelfBuff, true)
             .expect("allowed");
         assert_eq!(s.view_of(&n.status()).run, RunState::Running);
-        // Switched off by the player: nothing to read.
+        // Switched off by the player: Auto-Heal, which came with it, keeps the bot running...
         n.engine
             .set_feature(&mut n.world, BotFeature::SelfBuff, false)
+            .expect("off");
+        assert_eq!(s.view_of(&n.status()).run, RunState::Running);
+        // ...until it goes off too: nothing to read.
+        n.engine
+            .set_feature(&mut n.world, BotFeature::Vitals, false)
             .expect("off");
         assert_eq!(s.view_of(&n.status()).run, RunState::Off);
     }
