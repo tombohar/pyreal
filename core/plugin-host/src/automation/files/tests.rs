@@ -1691,7 +1691,7 @@ fn rynthai_top_off_emergency_and_stamina_to_health_lines_come_into_auto_heal() {
 #[test]
 fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     let (kind, v) = rynth::read(
-        r#"{"ApproachRange": 4, "T2Speed": 1.0, "MineOnly": true,
+        r#"{"MChargesWhenOff": true, "T2Speed": 1.0, "MineOnly": true,
             "AmmoRules": [], "MacroSettingsIdx": 1, "WindowX": 3}"#,
     )
     .expect("reads");
@@ -2831,4 +2831,31 @@ fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unask
         b.sections["auto_loot"]["rynth_pickup_chests"].as_bool(),
         Some(false)
     );
+}
+
+#[test]
+fn rynthai_weapons_back_dispels_approach_and_the_salvage_panel_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"RearmAfterVitals": true, "CastDispelSelf": true, "ApproachRange": 6,
+            "SalvageWithoutPanel": false, "UseDispelItems": true}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["weapons_back"].as_bool(), Some(true));
+    assert_eq!(heal["cast_dispel_self"].as_bool(), Some(true));
+    // Dispel items are used up: a file may turn them off, never on.
+    assert!(!heal.contains_key("use_dispel_items"));
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(left, ["UseDispelItems"]);
+    // RynthAi's combat yards are the game's metres.
+    assert_eq!(b.sections["auto_combat"]["approach"].as_float(), Some(6.0));
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_salvage_without_panel"].as_bool(),
+        Some(false)
+    );
+    let text = toml::to_string(heal).expect("text");
+    let (s, why) = crate::automation::heal_settings(&text);
+    assert_eq!(why, None);
+    assert!(s.weapons_back && s.cast_dispel_self && !s.use_dispel_items);
 }

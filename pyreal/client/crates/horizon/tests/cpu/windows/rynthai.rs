@@ -388,6 +388,11 @@ fn the_ranges_ask_the_client() {
         blast: 0,
         nav_tenths: 30,
     });
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("combat.approach", "2".to_owned());
     open(&mut h, &state);
     let tab = control(&h, "tab ranges");
     click(&mut h, &state, tab);
@@ -424,16 +429,16 @@ fn the_ranges_ask_the_client() {
         matches!(asked[..], [CombatRequest::Reach(ReachAsk::Blast(m)), ..] if m > 20),
         "{asked:?}"
     );
-    assert!(
-        !h.ui
-            .windows
-            .rynthai
-            .state
-            .controls
-            .iter()
-            .any(|(n, _)| n == "setting Approach range"),
-        "Approach range is gone"
-    );
+    // Approach range is Auto-Combat's own setting, kept by the client.
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "setting Approach range");
+    click(&mut h, &state, Rect::new(r.x + r.w * 0.7, r.y, 2.0, r.h));
+    let asked = h.ui.windows.automation.take_requests();
+    let metres = match &asked[..] {
+        [AutomationRequest::Knob("combat.approach", w), ..] => w.parse::<f32>().expect("a number"),
+        _ => panic!("{asked:?}"),
+    };
+    assert!(metres > 20.0, "{metres}");
 }
 
 #[test]

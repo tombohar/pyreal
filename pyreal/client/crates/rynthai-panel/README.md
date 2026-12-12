@@ -31,6 +31,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Character menu | Item Count, Characters | Not mapped to a window yet. |
 | Ranges | Monster range, Nav point reach, Ring range, Blast | No such settings in Automation. |
 | Ranges | Corpse range | Backed: Auto-Loot's range (metres shown as yards). |
+| Ranges | Approach range | Backed: Auto-Combat's Approach Range, how near the walk round to a monster out of sight comes (RynthAi's combat yards are the game's metres). |
 | Loaded files | Profile, Layout rows | Backed: named profiles in `RynthSuite/<ServerName>/Character/Profiles/`, named layouts (HUD and panel) in `RynthSuite/<ServerName>/Layout/`, the one in use kept per character. Greyed only with no character in the world. |
 | Loaded files | Loot mode star | No rares-only loot mode. |
 | Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded; Pyreal has no loot or meta editor. Save As, Rename and Move to Deleted are backed. |
@@ -42,8 +43,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 ## Left out because Pyreal does it its own way
 
 The Lua launcher, the Map launcher's ACMAPS right-click, the Options menu's Pop out and ACMAPS
-maps, the Ranges drawer's Approach range (RynthAi's own combat never reads it) and the Mini
-Remote's item slots are not drawn.
+maps and the Mini Remote's item slots are not drawn.
 
 ## Where the panel and RynthAi differ
 

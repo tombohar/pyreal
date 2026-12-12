@@ -136,6 +136,7 @@ pub enum Setting {
     MonsterRange,
     NavReach,
     RingRange,
+    ApproachRange,
     Blast,
     CorpseRange,
     Coverage,
@@ -528,10 +529,11 @@ impl Default for Prefs {
 
 impl Setting {
     /// The drawers' settings, which My settings can pin.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::MonsterRange,
         Self::NavReach,
         Self::RingRange,
+        Self::ApproachRange,
         Self::Blast,
         Self::CorpseRange,
         Self::Coverage,
@@ -567,6 +569,7 @@ impl Setting {
             Self::MonsterRange => "monster-range",
             Self::NavReach => "nav-reach",
             Self::RingRange => "ring-range",
+            Self::ApproachRange => "approach-range",
             Self::Blast => "blast",
             Self::CorpseRange => "corpse-range",
             Self::Coverage => "coverage",

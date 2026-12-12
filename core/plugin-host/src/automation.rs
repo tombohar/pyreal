@@ -512,10 +512,17 @@ pub fn catalogue_with_burn(
         .iter()
         .filter_map(|(id, b)| other_vital_spell_of(*id, b))
         .collect();
+    let dispels: Vec<pyreal_automation::heal::DispelSpell> = table
+        .spells
+        .iter()
+        .filter_map(|(id, b)| dispel_spell_of(*id, b))
+        .collect();
     for b in vitals
         .iter()
         .chain(&others)
-        .filter_map(|v| table.spells.get(&v.id))
+        .map(|v| v.id)
+        .chain(dispels.iter().map(|d| d.id))
+        .filter_map(|id| table.spells.get(&id))
     {
         comps.extend(b.comps.iter().copied());
     }
@@ -533,6 +540,7 @@ pub fn catalogue_with_burn(
         .with_burn(burn)
         .with_vital_spells(vitals)
         .with_other_vital_spells(others)
+        .with_dispels(dispels)
         .with_fellowship_spells(shared)
 }
 
@@ -585,6 +593,20 @@ pub fn vital_spell_of(id: u32, b: &SpellBase) -> Option<VitalSpell> {
         effect,
         component_loss: pyreal_rules::magic::ten_thousandths(b.component_loss),
     })
+}
+
+/// One spell table row as Cast Dispel Self's spell: [`pyreal_automation::heal::DISPEL_SPELL`].
+#[must_use]
+pub fn dispel_spell_of(id: u32, b: &SpellBase) -> Option<pyreal_automation::heal::DispelSpell> {
+    b.name
+        .trim()
+        .eq_ignore_ascii_case(pyreal_automation::heal::DISPEL_SPELL)
+        .then(|| pyreal_automation::heal::DispelSpell {
+            id,
+            name: b.name.trim().to_owned(),
+            difficulty: u32::try_from(b.power.max(0)).unwrap_or(0),
+            mana: u32::try_from(b.base_mana.max(0)).unwrap_or(0),
+        })
 }
 
 /// A spell's level, I to VIII, from its power component as the spell bar shows it.
@@ -863,7 +885,8 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
 /// Auto-Heal's settings for the character, from its `[auto_heal]` table: `health_below`,
 /// `stamina_below` and `mana_below` in percent (the fight lines), the `_idle_below` and
 /// `_emergency_below` lines of each, `stamina_to_health_below`, `stamina_to_health_stamina` and
-/// `restam_to` in percent, `swap_to_caster`, `kits_in_magic`, `failsafe`, `failsafe_recall`,
+/// `restam_to` in percent, `swap_to_caster`, `kits_in_magic`, `weapons_back`, `cast_dispel_self`,
+/// `use_dispel_items`, `failsafe`, `failsafe_recall`,
 /// `methods` (an order of "kits", "spells", "potions" and "food"), `min_chance` and
 /// `stamina_kit_min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
 /// potions and food to use first, `health_others_below`, `stamina_others_below` and
@@ -922,6 +945,9 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
         ("swap_to_caster", &mut s.swap_to_caster),
         ("use_potions", &mut s.use_potions),
         ("kits_in_magic", &mut s.kits_in_magic),
+        ("weapons_back", &mut s.weapons_back),
+        ("cast_dispel_self", &mut s.cast_dispel_self),
+        ("use_dispel_items", &mut s.use_dispel_items),
         ("failsafe", &mut s.failsafe),
         ("failsafe_recall", &mut s.failsafe_recall),
     ] {
@@ -3690,6 +3716,7 @@ impl Native {
         let mut mana_sources = Vec::new();
         let mut restoratives = Vec::new();
         let mut buff_items = Vec::new();
+        let mut dispel_items = Vec::new();
         let combat_settings = self.combat.settings();
         let listed = combat_settings.weapons.clone();
         // Where a caster stands on the weapons list, for the order casters are held in.
@@ -3768,6 +3795,12 @@ impl Native {
                 {
                     buff_items.push((id.0, w.pwd.name.clone()));
                 }
+                if pyreal_automation::heal::DISPEL_ITEMS
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
+                {
+                    dispel_items.push((id.0, w.pwd.name.clone()));
+                }
                 if let Some(r) = restorative_of(world, id, w) {
                     restoratives.push(r);
                 }
@@ -3793,6 +3826,7 @@ impl Native {
         // With nothing seen to fight with, nothing is known and no buff is left out.
         let arms = (arms.physical || arms.caster).then_some(arms);
         buff_items.sort_unstable();
+        dispel_items.sort_unstable();
         let vital = |v| view.vital(me, v).unwrap_or_default();
         let mana = vital(pyreal_client_contract::Vital::Mana);
         let kit_rules = match view.era().map(|e| e.era) {
@@ -3841,6 +3875,7 @@ impl Native {
             items_ready: world.ready_for_inventory_request().is_ok(),
             arms,
             buff_items,
+            dispel_items,
             in_fellowship: view.fellowship().is_some(),
         })
     }
@@ -4004,6 +4039,11 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
                 .with("count", count),
         ),
         Command::Salvage(items) => ("items.salvage", Value::map().with("ids", ids(&items))),
+        Command::OpenSalvagePanel => ("items.open_salvage", Value::map()),
+        Command::SalvageInPanel(items) => (
+            "items.salvage",
+            Value::map().with("ids", ids(&items)).with("panel", true),
+        ),
         Command::Sell(items) => ("vendor.sell", Value::map().with("ids", ids(&items))),
         Command::Buy(rows) => (
             "vendor.buy",
@@ -4136,6 +4176,21 @@ mod tests {
         assert!(n.meta_setting("LootPriorityBoost", "true").is_ok());
         assert!(n.meta_setting("ReadUnknownScrolls", "false").is_ok());
         assert!(n.meta_setting("CorpseApproachRange-Max", "10").is_ok());
+    }
+
+    /// A meta's ApproachDistance, CastDispelSelf and UseDispelItems are Pyreal's own now.
+    #[test]
+    fn a_metas_approach_distance_and_dispels_set_combat_and_auto_heal() {
+        let mut n = native();
+        assert_eq!(
+            n.meta_setting("ApproachDistance", "7").as_deref(),
+            Ok("Auto-Combat's approach range is 7 metres.")
+        );
+        assert!((n.combat.settings().approach - 7.0).abs() < f32::EPSILON);
+        assert!(n.meta_setting("CastDispelSelf", "true").is_ok());
+        assert!(n.meta_setting("UseDispelItems", "true").is_ok());
+        let heal = &n.in_force.heal;
+        assert!(heal.cast_dispel_self && heal.use_dispel_items);
     }
 
     /// The engine's world takes only a tell to a plain name for a chat line: no other command,

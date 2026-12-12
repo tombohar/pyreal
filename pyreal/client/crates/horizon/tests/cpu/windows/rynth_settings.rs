@@ -163,6 +163,8 @@ fn fed(h: &mut Harness) {
         .collect();
     // The looter's corpse range, which the dashboard's Corpse Max shows in yards.
     a.knobs.insert("rynth.range_max_yards", "20".to_owned());
+    // Auto-Combat's Approach Range, which the dashboard's Ranges drawer shows.
+    a.knobs.insert("combat.approach", "2".to_owned());
     a.recharge = Some(RechargeView {
         lines: LINES.iter().map(|k| (*k, 40)).collect(),
         failsafe_recall: false,
@@ -308,9 +310,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // RynthAi's 362, the 12 of Pyreal's own looter section, the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
-    // Pyreal's own No melee on monsters in lava or acid; less the 107 rows that can never do
+    // Pyreal's own No melee on monsters in lava or acid; less the 102 rows that can never do
     // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way.
-    assert_eq!(rows, 362 + 12 + 5 + 4 + 1 + 1 + 1 - 107);
+    assert_eq!(rows, 362 + 12 + 5 + 4 + 1 + 1 + 1 - 102);
     let sections: usize = tabs
         .iter()
         .map(|t| {

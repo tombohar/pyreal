@@ -78,13 +78,24 @@ const fn setting(name: &'static str, target: Target, unit: Unit) -> Setting {
 }
 
 /// VTank's options beyond the four switches that set one of Pyreal's own settings.
-pub const SETTINGS: [Setting; 25] = [
+pub const SETTINGS: [Setting; 28] = [
     setting(
         "idlepeacemode",
         Target::Combat("peace_when_idle"),
         Unit::Bool,
     ),
     setting("attackdistance", Target::Combat("range"), Unit::Metres),
+    setting("approachdistance", Target::Combat("approach"), Unit::Metres),
+    setting(
+        "castdispelself",
+        Target::Heal("cast_dispel_self"),
+        Unit::Bool,
+    ),
+    setting(
+        "usedispelitems",
+        Target::Heal("use_dispel_items"),
+        Unit::Bool,
+    ),
     setting(
         "defaultmeleeattackheight",
         Target::Combat("height"),
@@ -163,7 +174,7 @@ pub const SETTINGS: [Setting; 25] = [
 ];
 
 /// VTank's options metas set that Pyreal has nothing for, and why, lower case.
-pub const UNAVAILABLE: [(&str, &str); 9] = [
+pub const UNAVAILABLE: [(&str, &str); 8] = [
     (
         "dooropenrange",
         "the door range is Door Detection Range in RynthSuite Settings",
@@ -177,10 +188,6 @@ pub const UNAVAILABLE: [(&str, &str); 9] = [
     (
         "autocram",
         "Auto-Loot's Tidy sorts the main pack but doesn't cram items into side packs",
-    ),
-    (
-        "approachdistance",
-        "Auto-Combat has no approach distance of its own; AttackDistance sets its range",
     ),
     (
         "stopmacroondeath",
@@ -635,6 +642,11 @@ impl Native {
                             .max(1);
                         format!("A pet is summoned with {} monsters near.", c.pet_monsters)
                     }
+                    "approach" => {
+                        let (near, far) = super::combat::APPROACH_RANGE;
+                        c.approach = (num() as f32).clamp(near, far);
+                        format!("Auto-Combat's approach range is {} metres.", c.approach)
+                    }
                     "peace_when_idle" => {
                         c.peace_when_idle = v == "yes";
                         format!(
@@ -941,6 +953,9 @@ mod tests {
     fn every_option_the_metas_set_is_a_setting_a_switch_or_says_why_not() {
         for name in [
             "AttackDistance",
+            "ApproachDistance",
+            "CastDispelSelf",
+            "UseDispelItems",
             "SummonPets",
             "LootPriorityBoost",
             "NavCloseStopRange",

@@ -511,6 +511,15 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             },
             "How far a ring spell reaches round the character.",
         ),
+        Setting::ApproachRange => (
+            "Approach range",
+            Kind::Range {
+                lo: 1.0,
+                hi: 50.0,
+                step: 1.0,
+            },
+            "How near the walk round to a monster out of sight comes.",
+        ),
         Setting::Blast => (
             "Blast (0 = off)",
             Kind::Range {
@@ -703,6 +712,7 @@ pub const fn unit(s: Setting) -> &'static str {
         Setting::MonsterRange
         | Setting::NavReach
         | Setting::RingRange
+        | Setting::ApproachRange
         | Setting::Blast
         | Setting::CorpseRange
         | Setting::SightDistance
@@ -1002,10 +1012,11 @@ fn setting_row(
 // ── Ranges ────────────────────────────────────────────────────────────
 
 const MONSTER_H: f32 = 34.0;
-const RANGES: [Setting; 5] = [
+const RANGES: [Setting; 6] = [
     Setting::MonsterRange,
     Setting::NavReach,
     Setting::RingRange,
+    Setting::ApproachRange,
     Setting::Blast,
     Setting::CorpseRange,
 ];

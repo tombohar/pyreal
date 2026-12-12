@@ -1858,3 +1858,95 @@ fn cramming_never_takes_an_item_back_out_of_a_side_pack() {
     e.run(60);
     assert!(e.commands().is_empty(), "{:?}", e.commands());
 }
+
+/// What went to the salvage panel and what went straight to the server, in order.
+fn salvage_route(e: &Errands) -> Vec<String> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::OpenSalvagePanel => Some("open".to_owned()),
+            Command::SalvageInPanel(ids) => Some(format!("panel {}", ids.len())),
+            Command::Salvage(ids) => Some(format!("direct {}", ids.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn two_goblets() -> Inventory {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![
+            salvage(SWORD, "Gold Goblet", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+        ],
+    );
+    inv
+}
+
+#[test]
+fn salvage_without_the_panel_is_on_by_default_and_never_opens_the_panel() {
+    assert!(RynthSettings::default().salvage_without_panel);
+    let mut e = errands(two_goblets());
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["direct 2"]);
+}
+
+#[test]
+fn with_salvage_without_the_panel_off_the_panel_opens_and_the_batch_goes_through_it() {
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, two_goblets());
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["open", "panel 2"]);
+    assert!(!e.inv.items.contains_key(&SWORD));
+    assert!(!e.inv.items.contains_key(&RING));
+}
+
+#[test]
+fn through_the_panel_a_batch_holds_one_material() {
+    let mut inv = two_goblets();
+    inv.items.get_mut(&RING).expect("ring").extra.material = GOLD + 1;
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(120);
+    // The goblet and the ring of another material go in two batches (the second with the bag
+    // the first made, of its own material).
+    let route = salvage_route(&e);
+    assert_eq!(
+        route.iter().filter(|r| r.starts_with("panel")).count(),
+        2,
+        "{route:?}"
+    );
+    assert_eq!(
+        route.iter().filter(|r| *r == "open").count(),
+        1,
+        "{route:?}"
+    );
+    assert!(!route.iter().any(|r| r.starts_with("direct")), "{route:?}");
+}
+
+#[test]
+fn a_salvage_panel_that_does_not_open_sends_the_batch_to_the_server_instead() {
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, two_goblets());
+    e.refuse.push((UST, "You can't do that now".into()));
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["open", "direct 2"]);
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("salvage panel did not open")),
+        "{:?}",
+        notes(&e)
+    );
+}

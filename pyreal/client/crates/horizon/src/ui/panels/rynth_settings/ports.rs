@@ -189,6 +189,7 @@ pub static PORTS: &[Port] = &[
     port("general/on-death/recall-spell", Bind::Engine("recall.spell", Code::Words(&["48"])), ""),
     port("general/on-death/recall-item", Bind::Engine("recall.item", Code::Text), "The item's name, or a part of it, as your packs show it."),
     port("general/between-fights/peace-mode-when-idle", Bind::Engine("combat.peace_when_idle", Code::Flag), "With Auto-Combat on, peace mode two seconds after the last fight. On until turned off."),
+    port("general/between-fights/weapons-back-after-heals", Bind::Engine("heal.weapons_back", Code::Flag), "Auto-Heal's: the weapons held last in a melee or missile stance go back after its own heal, restam or remana spell, a second on, with nothing to fight. It gives up after 15 seconds."),
     port("general/fellowship/auto-fellowship-management", Bind::Engine("fellow.manage", Code::Flag), "Only the setting below uses it. No one is invited or dismissed. Off until turned on."),
     port("general/fellowship/open-fellowship-on-create", Bind::Engine("fellow.open_on_create", Code::Flag), "A fellowship a meta creates is opened once you lead it."),
     // Recharge.
@@ -264,9 +265,12 @@ pub static PORTS: &[Port] = &[
     port("spell-combat/wall-spell-override/wall-range-yd", Bind::Engine("combat.wall_range", Code::Num), COMBAT_METRES),
     port("spell-combat/wall-spell-override/min-wall-targets", Bind::Engine("combat.wall_targets", Code::Num), ""),
     port("spell-combat/casting/attack-spell-delay-ms", Bind::Engine("combat.spell_delay_ms", Code::Num), "Debuff casts are spaced by it too. A new target waits a third of a second at the most."),
+    port("spell-combat/casting/cast-dispel-self", Bind::Engine("heal.cast_dispel_self", Code::Flag), "Auto-Heal casts it, after its own vitals and before others'. RynthAi only saves it for metas; this is VTank's rule."),
+    port("spell-combat/casting/use-dispel-items", Bind::Engine("heal.use_dispel_items", Code::Flag), "Auto-Heal uses them, after Cast Dispel Self. RynthAi only saves it for metas; this is VTank's rule."),
     // Ranges.
     pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES),
     pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES),
+    pinned("ranges/standard-ranges-yards/approach-range", Setting::ApproachRange, COMBAT_METRES),
     port("ranges/standard-ranges-yards/disengage-range", Bind::Engine("combat.disengage", Code::Num), COMBAT_METRES),
     pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, "Kept in yards, as RynthAi does."),
     port("ranges/corpse-acquisition-yards/corpse-min-yd", Bind::Engine("rynth.range_min_yards", Code::Num), "How near the looter walks to a corpse, never farther than Corpse Max.").range((0.5, 20.0, 0.5)),
@@ -565,6 +569,7 @@ pub static PORTS: &[Port] = &[
     rynth_press("inventory/aetheria/unbox-aetheria-now", Press::UnboxNow, "Auto-Loot must be on."),
     port("inventory/salvage/combine-salvage-bags", Bind::Loot(LootField::CombineBags), ""),
     rynth("inventory/salvage/combine-bags-during-salvage", "rynth.combine_during_salvage", Code::Flag, ""),
+    rynth("inventory/salvage/salvage-without-the-panel", "rynth.salvage_without_panel", Code::Flag, "Off: Pyreal's own salvage panel opens and each batch, one material at a time, goes through it."),
     rynth("inventory/salvage-carried/salvage-carried-items", "rynth.salvage_carried", Code::Flag, ""),
     rynth("inventory/salvage-carried/only-from-main-pack", "rynth.salvage_main_only", Code::Flag, ""),
     rynth_press("inventory/salvage-carried/list-what-would-go", Press::Word(&["autosalvage"]), ""),

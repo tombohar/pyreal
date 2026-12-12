@@ -2,21 +2,21 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing.
 
-260 of 279 settings are ported; 19 are not.
+265 of 284 settings are ported; 19 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
 | Interface | 17 | 18 |
 | Game Client | 1 | 1 |
-| General | 16 | 17 |
+| General | 17 | 18 |
 | Recharge | 14 | 16 |
 | Combat | 43 | 52 |
-| Spell Combat | 21 | 21 |
-| Ranges | 5 | 5 |
+| Spell Combat | 23 | 23 |
+| Ranges | 6 | 6 |
 | Navigation | 39 | 39 |
 | Buffing | 37 | 37 |
 | Looting | 38 | 41 |
-| Inventory | 13 | 14 |
+| Inventory | 14 | 15 |
 | Vendoring | 15 | 15 |
 | Diagnostics | 1 | 3 |
 
@@ -49,13 +49,14 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | --- | --- | --- | --- |
 | Performance: Video patch | Choice of Off, World when unfocused, World (keep AC's UI), All (session only), default Off | yes | the Low-Power Mode switch. Pyreal's Low-Power Mode in the background, kept for this character: a small card stands in for the world only while Auto-Buff or Keep Hunting While I Am Away runs. Greyed choice World (keep AC's UI): Pyreal saves drawing only while another window is active. Greyed choice All (session only): Pyreal saves drawing only while another window is active. |
 
-## General (16 of 17 ported)
+## General (17 of 18 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Starting Up: Patrol On Login | On/off, default off | yes | Where to Hunt: on login. One switch with Hunt On Login in Pyreal: ticking either ticks both. In a dungeon the hunt patrols its rooms. |
 | Starting Up: Hunt On Login | On/off, default off | yes | Where to Hunt: on login. Where to Hunt's On Login: an area hunt with Auto-Combat starts at login. |
 | Between Fights: Peace Mode When Idle | On/off, default off | yes | Auto-Combat (combat.peace_when_idle). With Auto-Combat on, peace mode two seconds after the last fight. On until turned off. |
+| Between Fights: Weapons Back After Heals | On/off, default off | yes | Auto-Heal (heal.weapons_back). Auto-Heal's: the weapons held last in a melee or missile stance go back after its own heal, restam or remana spell, a second on, with nothing to fight. It gives up after 15 seconds. |
 | Safety Stops: Escape Acid and Lava | On/off, default on | yes | Staying Safe (safe.escape_hazards). A hunt walks back out of lava and acid. |
 | Safety Stops: Stop Macro On Death | On/off, default off | yes | Staying Safe: after a death is Stop. Staying Safe's After a death: Stop. Off picks "Rebuff, go back and take the corpse back". |
 | Safety Stops: Leave Game On Death | Choice of Off, Log out, Exit the game, default Off | yes | Staying Safe (safe.leave_on_death). Log out sets Staying Safe's After a death to Stop and logs out after the minutes set there, one at the least. That log out follows other stops you didn't ask for too. Greyed choice Exit the game: Pyreal logs the character out; it has no choice to close the game. |
@@ -149,7 +150,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Pets: Pet Min Monsters | Whole number 1 to 20, default 1 | yes | Auto-Combat (combat.pet_monsters) |
 | Pets: Pet Range | Whole number 1 to 50, default 5 | yes | Auto-Combat (combat.pet_range) |
 
-## Spell Combat (21 of 21 ported)
+## Spell Combat (23 of 23 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -161,6 +162,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Attack Spell Shapes (Default monster): Use walls when monsters line up | On/off, default off | yes | The monster rule for anything else (shape.wall). Whether the monster rule for anything else may cast this shape. With every shape ticked Pyreal picks among them all, preferring none by these ticks. |
 | Attack Spell Shapes (Default monster): Per monster | Button "Open Monsters" | yes | opens the Monsters window. Opens Pyreal's Monsters window. |
 | Casting: Attack Spell Delay (ms) | Whole number 0 to 5000, default 1500 | yes | Auto-Combat (combat.spell_delay_ms). Debuff casts are spaced by it too. A new target waits a third of a second at the most. |
+| Casting: Cast Dispel Self | On/off, default off | yes | Auto-Heal (heal.cast_dispel_self). Auto-Heal casts it, after its own vitals and before others'. RynthAi only saves it for metas; this is VTank's rule. |
+| Casting: Use Dispel Items | On/off, default off | yes | Auto-Heal (heal.use_dispel_items). Auto-Heal uses them, after Cast Dispel Self. RynthAi only saves it for metas; this is VTank's rule. |
 | Ring Spell Override: Min Ring Targets | Whole number 1 to 20, default 4 | yes | Auto-Combat (combat.ring_targets) |
 | Blast Spell Override: Blast Range (yd) | Whole number 0 to 100, default 0 | yes | the dashboard's blast. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Blast Spell Override: Min Blast Targets | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.blast_targets) |
@@ -175,12 +178,13 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Spell Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Combat (combat.level_7) |
 | Spell Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Combat (combat.level_8) |
 
-## Ranges (5 of 5 ported)
+## Ranges (6 of 6 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Standard Ranges (Yards): Monster Range | Whole number 1 to 200, default 50 | yes | the dashboard's monster-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Standard Ranges (Yards): Ring Range | Whole number 1 to 50, default 5 | yes | the dashboard's ring-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
+| Standard Ranges (Yards): Approach Range | Whole number 1 to 50, default 2 | yes | the dashboard's approach-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Standard Ranges (Yards): Disengage Range | Whole number 0 to 200, default 0 | yes | Auto-Combat (combat.disengage). RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Kept in yards, as RynthAi does. |
 | Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How near the looter walks to a corpse, never farther than Corpse Max. |
@@ -317,7 +321,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Loot Timers (ms): Corpse Open Retry | Whole number 0 to 10000, default 1500 | yes | The Rynth looter (rynth.open_retry_ms) |
 | Loot Timers (ms): Corpse Timeout | Whole number 0 to 60000, default 12000 | yes | The Rynth looter (rynth.corpse_timeout_ms) |
 
-## Inventory (13 of 14 ported)
+## Inventory (14 of 15 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -329,6 +333,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Aetheria: Unbox Aetheria Now | Button "Unbox" | yes | the Rynth looter unboxes Aetheria. Auto-Loot must be on. |
 | Salvage: Combine Salvage Bags | On/off, default on | yes | Auto-Loot: combine bags |
 | Salvage: Combine Bags During Salvage | On/off, default on | yes | The Rynth looter (rynth.combine_during_salvage) |
+| Salvage: Salvage Without The Panel | On/off, default on | yes | The Rynth looter (rynth.salvage_without_panel). Off: Pyreal's own salvage panel opens and each batch, one material at a time, goes through it. |
 | Salvage What You Carry: Salvage Carried Items | On/off, default off | yes | The Rynth looter (rynth.salvage_carried) |
 | Salvage What You Carry: Only From Main Pack | On/off, default off | yes | The Rynth looter (rynth.salvage_main_only) |
 | Salvage What You Carry: List What Would Go | Button "List" | yes | sends the Rynth looter a command |

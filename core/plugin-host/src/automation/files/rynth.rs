@@ -534,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 91] = [
+const OPTIONS: [(&str, &str, &str, Conv); 95] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -664,6 +664,13 @@ const OPTIONS: [(&str, &str, &str, Conv); 91] = [
         "kits_in_magic",
         Conv::Bool,
     ),
+    ("RearmAfterVitals", "auto_heal", "weapons_back", Conv::Bool),
+    (
+        "CastDispelSelf",
+        "auto_heal",
+        "cast_dispel_self",
+        Conv::Bool,
+    ),
     (
         "HealOthersAt",
         "auto_heal",
@@ -697,6 +704,7 @@ const OPTIONS: [(&str, &str, &str, Conv); 91] = [
         Conv::Metres,
     ),
     ("RingRange", "auto_combat", "ring_range", Conv::Metres),
+    ("ApproachRange", "auto_combat", "approach", Conv::Metres),
     (
         "MinRingTargets",
         "auto_combat",
@@ -870,6 +878,12 @@ const OPTIONS: [(&str, &str, &str, Conv); 91] = [
         "EnableCombineSalvage",
         "auto_loot",
         "rynth_combine_salvage",
+        Conv::Bool,
+    ),
+    (
+        "SalvageWithoutPanel",
+        "auto_loot",
+        "rynth_salvage_without_panel",
         Conv::Bool,
     ),
     ("FollowNavMin", "follow", "range", Conv::NavReach),
@@ -1153,13 +1167,14 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
 }
 
 /// Switches that use or take items unasked: a file may turn one off, never on.
-const OFF_UNTIL_ASKED: [(&str, &str, &str); 2] = [
+const OFF_UNTIL_ASKED: [(&str, &str, &str); 3] = [
     ("UseBuffItems", "auto_buff", "use_buff_items"),
+    ("UseDispelItems", "auto_heal", "use_dispel_items"),
     ("LootChestsMacroOff", "auto_loot", "rynth_pickup_chests"),
 ];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
-const INERT: [&str; 31] = [
+const INERT: [&str; 28] = [
     "MacroSettingsIdx",
     "T11ItemAugsOverride",
     "FeatureServerNames",
@@ -1167,10 +1182,7 @@ const INERT: [&str; 31] = [
     "HandlerRingEvade",
     "AdvancedOptions",
     "ShowEditor",
-    "CastDispelSelf",
-    "UseDispelItems",
     "MChargesWhenOff",
-    "ApproachRange",
     "MaxMonRange",
     "ShowTerrainPassability",
     "NavShortcutYards",

@@ -337,7 +337,8 @@ const EXPLORE_ROW: &str = "Dungeon explore";
 
 /// The Patrol drawer's and the Options menu's settings that are engine settings, as the Settings
 /// window binds them: each one's key and how its value is written.
-const KNOB_SETTINGS: [(Setting, &str, Code); 4] = [
+const KNOB_SETTINGS: [(Setting, &str, Code); 5] = [
+    (Setting::ApproachRange, "combat.approach", Code::Num),
     (Setting::AvoidHazards, "hunt.avoid_floors", Code::Flag),
     (Setting::DistanceFromWalls, "hunt.wall_metres", Code::Num),
     (Setting::FightSelected, "combat.selected_first", Code::Flag),
@@ -1110,6 +1111,8 @@ impl Windows {
         } else if s == Setting::FailsafeRecall {
             RechargeAsk::FailsafeRecall(on)
         } else {
+            // A drawer setting kept as a client setting (Approach range from the Settings window).
+            self.rynthai_knob(s, v);
             return;
         };
         if let Some(r) = &mut self.automation.view.recharge {

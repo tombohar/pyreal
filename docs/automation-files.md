@@ -544,10 +544,12 @@ item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaper
 `SpellCastIntervalMs` and `UseFellowshipBuffs` to Auto-Buff's `recast_dispelled`, `skip_unusable`,
 `cast_interval_ms` and `fellowship_buffs`; `AutoFellowMgmt` and `OpenFellowOnCreate` to
 `fellowship.manage` and `open_on_create`; `LootChestsMacroOffLeaveOpen` to
-`auto_loot.rynth_pickup_leave_open`. `UseBuffItems` and `LootChestsMacroOff` come in only when off:
-one that is on is listed as left out, for you to turn on yourself. Options RynthAi saves and never reads
-itself (`ApproachRange`, the Tier 2 tuning and the like) are passed over without a
-mention.
+`auto_loot.rynth_pickup_leave_open`; `RearmAfterVitals` and `CastDispelSelf` to Auto-Heal's
+`weapons_back` and `cast_dispel_self`; `ApproachRange` to Auto-Combat's `approach` (its yards are
+metres); `SalvageWithoutPanel` to `auto_loot.rynth_salvage_without_panel`. `UseBuffItems`,
+`UseDispelItems` and `LootChestsMacroOff` come in only when off: one that is on is listed as left
+out, for you to turn on yourself. Options RynthAi saves and never reads itself (the Tier 2 tuning
+and the like) are passed over without a mention.
 
 ## Command words
 
@@ -580,6 +582,8 @@ files.
 | VTank option | Sets |
 |---|---|
 | `AttackDistance` | Auto-Combat's range |
+| `ApproachDistance` | Auto-Combat's Approach Range: how near the walk round to a monster out of sight comes |
+| `CastDispelSelf`, `UseDispelItems` | Auto-Heal's Cast Dispel Self and Use Dispel Items |
 | `DefaultMeleeAttackHeight` | Auto-Combat's attack height (1 high, 2 medium, 3 low) |
 | `SummonPets`, `PetMonsterDensity` | Auto-Combat's pet summoning, and how many monsters bring a pet out |
 | `AutoAttackPower` | Auto-Combat's power: automatic, or set |
@@ -593,7 +597,7 @@ files.
 
 Asked of an option Pyreal has nothing for, the answer says so and why: `DoorOpenRange`,
 `DoorIDRange`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
-`ApproachDistance`, `StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
+`StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
 UtilityBelt's `/ub opt set vtank.patchexpressionengine` needs nothing here and is taken as done.
 
 A meta's own lines answer more words than the chat bar does: the words that act on the world go

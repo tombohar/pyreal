@@ -394,7 +394,13 @@ impl Errands {
                     take_out(inv, *item);
                 }
             }
-            Command::Salvage(items) => {
+            Command::OpenSalvagePanel => {
+                let tool = inv.salvage_tool?;
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| *i == tool) {
+                    return Some(Err(why.clone()));
+                }
+            }
+            Command::Salvage(items) | Command::SalvageInPanel(items) => {
                 let mut units = 0;
                 for i in items {
                     if take_out(inv, *i).is_some() {

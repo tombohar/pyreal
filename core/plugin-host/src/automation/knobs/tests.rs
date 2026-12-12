@@ -101,6 +101,7 @@ const VALUES: &[(&str, &str)] = &[
     ("recall.low_scarabs", "9"),
     ("hunt.coverage", "sweep"),
     ("hunt.wall_metres", "1.5"),
+    ("combat.approach", "6"),
     ("routes.portal_pause_ms", "2500"),
     ("routes.breadcrumb_spacing", "4.5"),
     ("routes.breadcrumbs_most", "600"),

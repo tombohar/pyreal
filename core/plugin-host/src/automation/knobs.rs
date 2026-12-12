@@ -688,6 +688,7 @@ pub static KNOBS: &[Knob] = &[
     wholes!("combat.ring_targets", Combat, combat.ring_targets, 1, 20),
     wholes!("combat.blast_targets", Combat, combat.blast_targets, 1, 20),
     reals!("combat.wall_range", Combat, combat.wall_range, 0.0, 200.0),
+    reals!("combat.approach", Combat, combat.approach, 1.0, 50.0),
     wholes!("combat.wall_targets", Combat, combat.wall_targets, 1, 20),
     shapes!("shape.bolt", Bolt),
     shapes!("shape.streak", Streak),
@@ -698,6 +699,9 @@ pub static KNOBS: &[Knob] = &[
     // Auto-Heal: the keys after "heal." are its own.
     flags!("heal.use_potions", Heal, heal.use_potions),
     flags!("heal.kits_in_magic", Heal, heal.kits_in_magic),
+    flags!("heal.weapons_back", Heal, heal.weapons_back),
+    flags!("heal.cast_dispel_self", Heal, heal.cast_dispel_self),
+    flags!("heal.use_dispel_items", Heal, heal.use_dispel_items),
     wholes!("heal.min_chance", Heal, heal.min_chance, 0, 100),
     wholes!(
         "heal.stamina_kit_min_chance",
@@ -989,6 +993,11 @@ pub static KNOBS: &[Knob] = &[
         "rynth.combine_during_salvage",
         "rynth_combine_during_salvage",
         |r| yes(r.combine_during_salvage)
+    ),
+    rynth_knob!(
+        "rynth.salvage_without_panel",
+        "rynth_salvage_without_panel",
+        |r| yes(r.salvage_without_panel)
     ),
     rynth_knob!("rynth.salvage_carried", "rynth_salvage_carried", |r| yes(
         r.salvage_carried
