@@ -537,7 +537,7 @@ fn a_corpse_that_never_opens_is_given_up_and_the_next_one_looted() {
 }
 
 #[test]
-fn the_looter_is_switched_while_it_runs() {
+fn the_looter_takes_only_its_own_options_while_it_runs() {
     let mut inv = inventory(20);
     add_corpse(
         &mut inv,
@@ -546,17 +546,11 @@ fn the_looter_is_switched_while_it_runs() {
     );
     let mut e = errands(inv);
     let set = |e: &mut Errands, key, value| e.engine.set_option(BotFeature::Loot, key, value);
-    set(&mut e, "looter", "pyreal").expect("taken");
-    set(&mut e, "rynth_boost", "yes").expect("the Rynth looter's own");
-    set(&mut e, "tidy", "no").expect("Pyreal's own");
-    assert!(set(&mut e, "looter", "vtank").is_err());
+    set(&mut e, "rynth_boost", "yes").expect("the looter's own");
+    // There is one looter now: nothing picks another.
+    assert!(set(&mut e, "looter", "pyreal").is_err());
+    assert!(set(&mut e, "tidy", "no").is_err());
     assert!(set(&mut e, "rynth_nothing", "yes").is_err());
-    e.run(5);
-    assert!(
-        !e.commands().contains(&Command::Appraise(CORPSE)),
-        "Pyreal's looter opens its own kill without appraising it"
-    );
-    set(&mut e, "looter", "rynth").expect("taken");
     e.run(60);
     assert_eq!(taken(&e), [SWORD]);
 }
@@ -852,6 +846,27 @@ fn rares_mode_takes_rares_and_needed_mana_stones_only() {
     let mut got = taken(&e);
     got.sort_unstable();
     assert_eq!(got, [RING, CLOAK]);
+}
+
+#[test]
+fn rares_mode_still_takes_the_own_death_corpse_back_whole() {
+    let mut inv = inventory(20);
+    let mut mine = corpse(CORPSE, "Corpse of Me", 2.0);
+    mine.source = Source::Mine;
+    add_corpse(
+        &mut inv,
+        mine,
+        vec![thing(SWORD, "Sword", CORPSE), thing(CLOAK, "Cloak", CORPSE)],
+    );
+    let settings = RynthSettings {
+        rares_mode: true,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(80);
+    let mut got = taken(&e);
+    got.sort_unstable();
+    assert_eq!(got, [SWORD, CLOAK]);
 }
 
 #[test]
@@ -1232,11 +1247,11 @@ fn switching_auto_loot_off_ends_a_chest_run() {
 }
 
 #[test]
-fn picking_the_other_looter_ends_an_unboxing_asked_for() {
+fn switching_looting_off_ends_an_unboxing_asked_for() {
     let mut e = errands(boxed());
     option(&mut e, "rynth_unbox_now", "now");
-    option(&mut e, "looter", "pyreal");
-    option(&mut e, "looter", "rynth");
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e.switch(BotFeature::Loot, true).expect("allowed");
     e.run(100);
     assert!(drains(&e).is_empty(), "{:?}", e.commands());
 }

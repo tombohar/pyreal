@@ -35,27 +35,6 @@ pub struct Port {
     pub range: Option<(f64, f64, f64)>,
     /// A button's caption where RynthAi's would say something Pyreal does not do.
     pub caption: Option<&'static str>,
-    /// Which of Auto-Loot's two looters the row is for.
-    pub looter: Looter,
-}
-
-/// Which of Auto-Loot's two looters, Pyreal's or the Rynth looter, a row is for.
-#[derive(Debug, Clone, Copy)]
-pub enum Looter {
-    /// Either, or the row is nothing to do with looting.
-    Either,
-    /// The row's bind is Pyreal's looter's; while the Rynth looter is picked it is this setting
-    /// instead, with its range (for a number) and its note.
-    Instead {
-        key: &'static str,
-        code: Code,
-        range: Option<(f64, f64, f64)>,
-        note: &'static str,
-    },
-    /// Pyreal's looter's alone: held while the Rynth looter is picked, saying this.
-    Pyreal(&'static str),
-    /// The Rynth looter's alone: held while Pyreal's is picked.
-    Rynth,
 }
 
 impl Port {
@@ -78,45 +57,11 @@ impl Port {
         self.caption = Some(caption);
         self
     }
-
-    /// While the Rynth looter is picked the row is its setting `key`.
-    const fn rynth(mut self, key: &'static str, code: Code, note: &'static str) -> Self {
-        self.looter = Looter::Instead {
-            key,
-            code,
-            range: None,
-            note,
-        };
-        self
-    }
-
-    /// [`Self::rynth`] for a number with a range of its own.
-    const fn rynth_number(
-        mut self,
-        key: &'static str,
-        range: (f64, f64, f64),
-        note: &'static str,
-    ) -> Self {
-        self.looter = Looter::Instead {
-            key,
-            code: Code::Num,
-            range: Some(range),
-            note,
-        };
-        self
-    }
-
-    const fn pyreal_only(mut self, why: &'static str) -> Self {
-        self.looter = Looter::Pyreal(why);
-        self
-    }
 }
 
-/// A row of the Rynth looter's alone, over its setting `key`.
+/// A row of the looter's, over its setting `key`.
 const fn rynth(id: &'static str, key: &'static str, code: Code, note: &'static str) -> Port {
-    let mut p = port(id, Bind::Engine(key, code), note);
-    p.looter = Looter::Rynth;
-    p
+    port(id, Bind::Engine(key, code), note)
 }
 
 const fn port(id: &'static str, bind: Bind, note: &'static str) -> Port {
@@ -129,15 +74,12 @@ const fn port(id: &'static str, bind: Bind, note: &'static str) -> Port {
         items: &[],
         range: None,
         caption: None,
-        looter: Looter::Either,
     }
 }
 
-/// A button of the Rynth looter's alone.
+/// A button of the looter's.
 const fn rynth_press(id: &'static str, press: Press, note: &'static str) -> Port {
-    let mut p = port(id, Bind::Press(press), note);
-    p.looter = Looter::Rynth;
-    p
+    port(id, Bind::Press(press), note)
 }
 
 /// A row that is one of the dashboard's own settings: it can be pinned to My settings.
@@ -147,7 +89,6 @@ const fn pinned(id: &'static str, s: Setting, note: &'static str) -> Port {
     p
 }
 
-const METRES: &str = "Pyreal keeps whole metres: a yard here is 0.9144 of one.";
 const COMBAT_METRES: &str = "RynthAi's combat \"yards\" are the game's metres, as Pyreal's are.";
 const WHOLE_MINUTES: &str = "Pyreal keeps whole minutes, so this steps by sixty seconds.";
 const SKIPPED: &str = "Unticked, Auto-Buff never casts it.";
@@ -327,8 +268,8 @@ pub static PORTS: &[Port] = &[
     pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES),
     pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES),
     port("ranges/standard-ranges-yards/disengage-range", Bind::Engine("combat.disengage", Code::Num), COMBAT_METRES),
-    pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, METRES).rynth_number("rynth.range_max_yards", (1.0, 60.0, 0.5), "The Rynth looter keeps yards, as RynthAi does."),
-    port("ranges/corpse-acquisition-yards/corpse-min-yd", Bind::Engine("loot.walk_within", Code::Yards), "Auto-Loot walks up to a corpse until it is this near, and never stops farther off than the corpse opens from. Kept in metres, half a metre at the least.").range((0.55, 20.0, 0.5)).rynth_number("rynth.range_min_yards", (0.5, 20.0, 0.5), "How near the Rynth looter walks to a corpse, never farther than Corpse Max."),
+    pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, "Kept in yards, as RynthAi does."),
+    port("ranges/corpse-acquisition-yards/corpse-min-yd", Bind::Engine("rynth.range_min_yards", Code::Num), "How near the looter walks to a corpse, never farther than Corpse Max.").range((0.5, 20.0, 0.5)),
     // Navigation.
     pinned(
         "navigation/top/nav-point-reach-yd",
@@ -577,8 +518,6 @@ pub static PORTS: &[Port] = &[
     port("buffing/banes-untick-to-skip/piercing-bane", Bind::Engine("buff.cast.piercing_bane", Code::Flag), SKIPPED),
     port("buffing/banes-untick-to-skip/bludgeoning-bane", Bind::Engine("buff.cast.bludgeoning_bane", Code::Flag), SKIPPED),
     // Looting.
-    // Pyreal's own looter section.
-    port("looting/looter/looter", Bind::Loot(LootField::Looter), "Pyreal's is the usual one."),
     rynth("looting/looter/peace-before-opening", "rynth.peace_before_open", Code::Flag, ""),
     rynth("looting/looter/drain-into-mana-stones", "rynth.mana_tapping", Code::Flag, "As in RynthAi, while it is on every corpse item waits for its appraisal, which carries its mana. Pyreal takes an item to drain only from a corpse you or a fellow killed, or a chest, and never anything you have worn or wielded."),
     rynth("looting/looter/drain-mana-at-least", "rynth.mana_tap_min", Code::Num, ""),
@@ -586,46 +525,45 @@ pub static PORTS: &[Port] = &[
     rynth_press("looting/looter/why-not-looted", Press::Word(&["loot", "why"]), ""),
     rynth_press("looting/looter/stack-now", Press::Word(&["autostack"]), ""),
     rynth_press("looting/looter/cram-now", Press::Word(&["autocram"]), ""),
-    port("looting/looter/level-viii-scrolls", Bind::Press(Press::Scrolls), "Works with either looter."),
+    port("looting/looter/level-viii-scrolls", Bind::Press(Press::Scrolls), ""),
     rynth_press("looting/looter/use-as-chest", Press::Word(&["itemtool", "chest", "set"]), ""),
     rynth_press("looting/looter/use-as-key", Press::Word(&["itemtool", "chest", "key"]), ""),
     rynth_press("looting/looter/start-chest-looter", Press::Word(&["itemtool", "chest", "start"]), ""),
     rynth_press("looting/looter/stop-chest-looter", Press::Word(&["itemtool", "chest", "stop"]), ""),
-    port("looting/top/loot-profile", Bind::Loot(LootField::Profile), "The first choice is Pyreal's Keep marks only, with no profile. Both looters use it."),
-    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "Off until turned on. It only takes, by the Rynth looter's rules and with either looter picked, from a chest you open while Looting is off."),
+    port("looting/top/loot-profile", Bind::Loot(LootField::Profile), "The first choice is Pyreal's Keep marks only, with no profile."),
+    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "Off until turned on. It only takes, by the looter's rules, from a chest you open while Looting is off."),
     port("looting/top/leave-the-chest-open", Bind::Engine("rynth.pickup_leave_open", Code::Flag), ""),
-    port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch, for whichever looter is picked under Looter."),
-    port("looting/top/boost-loot-priority", Bind::Engine("loot.boost", Code::Flag), "").rynth("rynth.boost", Code::Flag, ""),
-    port("looting/top/loot-mode", Bind::Engine("loot.mode", Code::Words(&["profile", "rares"])), "Pyreal's looter takes only rares, and no mana stones. It opens no chest in that mode.").rynth("rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
+    port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch."),
+    rynth("looting/top/boost-loot-priority", "rynth.boost", Code::Flag, ""),
+    rynth("looting/top/loot-mode", "rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
     rynth("looting/top/loot-only-rare-corpses", "rynth.only_rare_corpses", Code::Flag, ""),
-    port("looting/top/learn-unknown-spells", Bind::Engine("loot.learn_spells", Code::Flag), "").rynth("rynth.read_unknown_scrolls", Code::Flag, ""),
-    port("looting/top/loot-nearby-chests", Bind::Loot(LootField::Chests), "Auto-Loot's Open and loot chests too.").pyreal_only("The Rynth looter loots a chest you open yourself. It doesn't go and open nearby ones."),
-    port("looting/top/chest-relock-wait-s", Bind::Engine("loot.chest_reset_seconds", Code::Num), "How long before a chest already looted is opened again.").rynth_number("rynth.chest_relock_seconds", (5.0, 600.0, 5.0), "The wait of the chest looter with keys, on Auto-Loot's row."),
+    rynth("looting/top/learn-unknown-spells", "rynth.read_unknown_scrolls", Code::Flag, ""),
+    rynth("looting/top/chest-relock-wait-s", "rynth.chest_relock_seconds", Code::Num, "The wait of the chest looter with keys.").range((5.0, 600.0, 5.0)),
     rynth("looting/top/stop-looting-when-pack-full", "rynth.stop_when_pack_full", Code::Flag, ""),
     rynth("looting/top/loot-items-on-ground", "rynth.ground_loot", Code::Flag, ""),
     rynth("looting/loot-by-name/names", "rynth.loot_names", Code::Text, ""),
     rynth("looting/loot-by-name/radius-yd", "rynth.loot_name_radius_yards", Code::Num, ""),
-    port("looting/corpse-ownership/loot-from", Bind::Engine("loot.from", Code::Words(&["mine", "fellows", "all"])), "").rynth("rynth.loot_from", Code::Words(&["my kills", "fellowship", "all corpses"]), ""),
-    port("looting/corpse-ownership/recover-my-corpse", Bind::Engine("loot.own_corpse", Code::Flag), "").rynth("rynth.own_corpse", Code::Flag, ""),
+    rynth("looting/corpse-ownership/loot-from", "rynth.loot_from", Code::Words(&["my kills", "fellowship", "all corpses"]), ""),
+    rynth("looting/corpse-ownership/recover-my-corpse", "rynth.own_corpse", Code::Flag, ""),
     port("looting/corpse-ownership/travel-back-to-my-corpse", Bind::Engine("safe.travel_back", Code::Flag), "On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse."),
     port("looting/corpse-ownership/where-is-my-corpse", Bind::Press(Press::MarkCorpse), "Sets the map's waypoint on your last corpse and opens the map.").caption("Mark on map"),
     port("looting/corpse-ownership/go-to-my-corpse", Bind::Press(Press::GoToCorpse), "Only a corpse outdoors. Navigate plans the way there and walks it once."),
     port("looting/corpse-ownership/stop-going-to-my-corpse", Bind::Press(Press::StopCorpse), ""),
     rynth_press("looting/loot-timers-ms/optimized-defaults", Press::LootTimers, "Sets the six loot timers the Rynth looter reads to RynthAi's defaults."),
     rynth("looting/loot-timers-ms/content-settle", "rynth.content_settle_ms", Code::Num, "").range((50.0, 5000.0, 25.0)),
-    port("looting/loot-timers-ms/empty-corpse-wait", Bind::Engine("loot.empty_wait_ms", Code::Num), "How long Auto-Loot waits for an opened corpse to show what it holds.").range((500.0, 10000.0, 100.0)).rynth_number("rynth.empty_corpse_ms", (200.0, 10000.0, 25.0), ""),
-    port("looting/loot-timers-ms/assess-window", Bind::Engine("loot.assess_wait_ms", Code::Num), "How long Auto-Loot waits for an item's appraisal.").range((500.0, 10000.0, 100.0)).rynth_number("rynth.assess_window_ms", (100.0, 10000.0, 25.0), ""),
+    rynth("looting/loot-timers-ms/empty-corpse-wait", "rynth.empty_corpse_ms", Code::Num, "").range((200.0, 10000.0, 25.0)),
+    rynth("looting/loot-timers-ms/assess-window", "rynth.assess_window_ms", Code::Num, "").range((100.0, 10000.0, 25.0)),
     rynth("looting/loot-timers-ms/loot-retry-timeout", "rynth.retry_timeout_ms", Code::Num, "").range((150.0, 10000.0, 100.0)),
-    port("looting/loot-timers-ms/corpse-open-retry", Bind::Engine("loot.open_retry_ms", Code::Num), "How long before a corpse that would not open is tried again.").range((1000.0, 60000.0, 1000.0)).rynth_number("rynth.open_retry_ms", (500.0, 60000.0, 100.0), ""),
+    rynth("looting/loot-timers-ms/corpse-open-retry", "rynth.open_retry_ms", Code::Num, "").range((500.0, 60000.0, 100.0)),
     rynth("looting/loot-timers-ms/corpse-timeout", "rynth.corpse_timeout_ms", Code::Num, "").range((2000.0, 60000.0, 500.0)),
     // Inventory.
-    port("inventory/packs/enable-autostack", Bind::Engine("loot.tidy", Code::Flag), "Auto-Loot's tidy: after looting it joins part stacks in the main pack and puts the pack in order.").rynth("rynth.auto_stack", Code::Flag, "The Rynth looter joins part stacks."),
+    rynth("inventory/packs/enable-autostack", "rynth.auto_stack", Code::Flag, "The looter joins part stacks."),
     rynth("inventory/packs/enable-autocram", "rynth.auto_cram", Code::Flag, ""),
     port("inventory/packs/tidy-packs-now", Bind::Press(Press::TidyNow), "Tidies the main pack: part stacks joined and the pack put in order; while loot sorting is on, items its rules name go to their side packs.").caption("Tidy"),
     port("inventory/packs/floating-huds", Bind::Press(Press::ItemCounts), "Turns on Pyreal's Item Counts and opens the inventory: right-click an item and choose to count it on screen.").caption("Item Counts"),
     rynth("inventory/aetheria/unbox-aetheria-when-idle", "rynth.unbox_aetheria", Code::Flag, ""),
     rynth_press("inventory/aetheria/unbox-aetheria-now", Press::UnboxNow, "Auto-Loot must be on."),
-    port("inventory/salvage/combine-salvage-bags", Bind::Loot(LootField::CombineBags), "Auto-Loot's Combine salvage bags of one material.").rynth("rynth.combine_salvage", Code::Flag, ""),
+    port("inventory/salvage/combine-salvage-bags", Bind::Loot(LootField::CombineBags), ""),
     rynth("inventory/salvage/combine-bags-during-salvage", "rynth.combine_during_salvage", Code::Flag, ""),
     rynth("inventory/salvage-carried/salvage-carried-items", "rynth.salvage_carried", Code::Flag, ""),
     rynth("inventory/salvage-carried/only-from-main-pack", "rynth.salvage_main_only", Code::Flag, ""),
@@ -716,7 +654,12 @@ pub static GAPS: &[Gap] = &[
     gap(
         "looting/top/jump",
         "Jump when looting",
-        "Neither looter jumps when looting. The walk to a corpse takes its place.",
+        "The looter doesn't jump when looting. The walk to a corpse takes its place.",
+    ),
+    gap(
+        "looting/top/loot-nearby-chests",
+        "Chest looting",
+        "The looter loots a chest you open yourself. It doesn't go and open nearby ones.",
     ),
     // Inventory.
     gap(

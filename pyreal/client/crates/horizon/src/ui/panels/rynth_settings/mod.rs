@@ -407,10 +407,6 @@ pub(super) struct Data {
     pub held: HashMap<&'static str, String>,
     /// Lists whose items come from the engine.
     pub items: HashMap<&'static str, Vec<String>>,
-    /// Numbers whose range the looter picked changes.
-    pub ranges: HashMap<&'static str, (f64, f64, f64)>,
-    /// Rows whose note the looter picked changes.
-    pub notes: HashMap<&'static str, &'static str>,
     pub pinned: Vec<Setting>,
 }
 

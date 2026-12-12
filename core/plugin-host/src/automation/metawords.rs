@@ -49,6 +49,9 @@ pub enum Target {
     Combat(&'static str),
     /// A feature's setting the engine takes (`Automation::set_option`).
     Engine(BotFeature, &'static str),
+    /// One of the looter's settings, by its `rynth_` key; `fellows` and `all_corpses` are
+    /// VTank's two switches, which together make its Loot From.
+    Loot(&'static str),
     /// One of Auto-Heal's lines.
     Heal(&'static str),
     /// The nav reach: how near a route's point (or a leader followed) is reached.
@@ -94,34 +97,22 @@ pub const SETTINGS: [Setting; 25] = [
         Unit::Count,
     ),
     setting("autoattackpower", Target::Combat("power_auto"), Unit::Bool),
-    setting(
-        "lootpriorityboost",
-        Target::Engine(BotFeature::Loot, "boost"),
-        Unit::Bool,
-    ),
-    setting(
-        "lootfellowcorpses",
-        Target::Engine(BotFeature::Loot, "fellows"),
-        Unit::Bool,
-    ),
-    setting(
-        "lootallcorpses",
-        Target::Engine(BotFeature::Loot, "all_corpses"),
-        Unit::Bool,
-    ),
+    setting("lootpriorityboost", Target::Loot("rynth_boost"), Unit::Bool),
+    setting("lootfellowcorpses", Target::Loot("fellows"), Unit::Bool),
+    setting("lootallcorpses", Target::Loot("all_corpses"), Unit::Bool),
     setting(
         "combinesalvage",
-        Target::Engine(BotFeature::Loot, "combine_bags"),
+        Target::Loot("rynth_combine_salvage"),
         Unit::Bool,
     ),
     setting(
         "readunknownscrolls",
-        Target::Engine(BotFeature::Loot, "learn_spells"),
+        Target::Loot("rynth_read_unknown_scrolls"),
         Unit::Bool,
     ),
     setting(
         "corpseapproachrange-max",
-        Target::Engine(BotFeature::Loot, "range"),
+        Target::Loot("rynth_range_max_yards"),
         Unit::Metres,
     ),
     setting("navclosestoprange", Target::NavReach, Unit::Metres),
@@ -364,6 +355,7 @@ pub fn asker(word: &Word) -> Asker {
         Word::Setting(name, _) => match setting_of(name).map(|s| s.target) {
             Some(Target::Combat(_)) => BotFeature::Combat,
             Some(Target::Engine(f, _)) => f,
+            Some(Target::Loot(_)) => BotFeature::Loot,
             Some(Target::Heal(_)) => BotFeature::Vitals,
             Some(Target::NavReach | Target::Hunt(_)) => BotFeature::CombatRoute,
             Some(Target::IdleTopUp) => BotFeature::SelfBuff,
@@ -499,20 +491,8 @@ impl Native {
                 .or_else(|_| v.parse::<f64>().map(toml::Value::Float))
                 .unwrap_or_else(|_| toml::Value::String(v.to_owned())),
         };
-        if let LootWord::Looter(rynth) = word {
-            self.set_looter(rynth)?;
-            return Ok(if rynth {
-                "RynthAi's looter is picked.".to_owned()
-            } else {
-                "Pyreal's looter is picked.".to_owned()
-            });
-        }
-        let (settings, rynth) = self.rynth_loot_choice();
-        if !rynth {
-            return Err("That is the Rynth looter's: pick it with /ra looter rynth.".to_owned());
-        }
+        let settings = self.rynth_loot_choice();
         match word {
-            LootWord::Looter(_) => Ok(String::new()),
             LootWord::Why => {
                 let frame = frame.ok_or(TYPE_IT)?;
                 let item = frame.view.selection().ok_or("Select an item first.")?;
@@ -673,14 +653,43 @@ impl Native {
                 self.combat.set_settings(c);
                 Ok(said)
             }
-            Target::Engine(f, key) => {
-                // The Rynth looter has its own switch for combining.
-                let taken_by = if key == "combine_bags" && self.looting.rynth() {
-                    "rynth_combine_salvage"
-                } else {
-                    key
+            Target::Loot(key) => {
+                let (key, v) = match key {
+                    "rynth_range_max_yards" => {
+                        (key, ((num() / 0.9144 * 10.0).round() / 10.0).to_string())
+                    }
+                    "fellows" | "all_corpses" => {
+                        let on = v == "yes";
+                        if key == "fellows" {
+                            self.vtank_loot_from.0 = Some(on);
+                        } else {
+                            self.vtank_loot_from.1 = Some(on);
+                        }
+                        let was = self.rynth_loot_choice().loot_from;
+                        let all = self
+                            .vtank_loot_from
+                            .1
+                            .unwrap_or(was == pyreal_automation::LootFrom::AllCorpses);
+                        let fellows = self
+                            .vtank_loot_from
+                            .0
+                            .unwrap_or(was != pyreal_automation::LootFrom::MyKills);
+                        let from = if all {
+                            "all corpses"
+                        } else if fellows {
+                            "fellowship"
+                        } else {
+                            "my kills"
+                        };
+                        ("rynth_loot_from", from.to_owned())
+                    }
+                    _ => (key, v),
                 };
-                self.engine.set_option(f, taken_by, &v)?;
+                self.engine.set_option(BotFeature::Loot, key, &v)?;
+                Ok(format!("Auto-Loot's {key} is {v}."))
+            }
+            Target::Engine(f, key) => {
+                self.engine.set_option(f, key, &v)?;
                 if f == BotFeature::SelfBuff {
                     let d = std::time::Duration::from_secs_f64((num() * 60.0).max(0.0));
                     if key == "rebuff_minutes" {

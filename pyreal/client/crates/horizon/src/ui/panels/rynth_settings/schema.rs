@@ -392,7 +392,6 @@ Off: it is fought where it stands, and a monster within 3 m is struck whatever l
             Row::spacer(),
             // Pyreal's own: which looter runs, and what only RynthAi's looter needs.
             Row::section("Looter"),
-            Row::combo("looting/looter/looter", "Looter", "Which looter Auto-Loot uses. RynthAi's follows RynthAi's rules and the settings on this tab.", 0, &["Pyreal's", "RynthAi's"], Cond::Always),
             Row::boolean("looting/looter/peace-before-opening", "Peace Before Opening", "Leaves combat mode before it opens a corpse, when no fight is on.", true, Cond::Always),
             Row::boolean("looting/looter/drain-into-mana-stones", "Drain Into Mana Stones", "While you carry an empty mana stone, it takes an item no rule wants that holds enough mana, and drains it. Draining destroys the item. Items already in your pack are never drained.", true, Cond::Always),
             Row::int("looting/looter/drain-mana-at-least", "Drain Mana At Least", "An item must hold at least this much mana to be taken and drained.", 2500, (0, 1_000_000, 500), Cond::Always),

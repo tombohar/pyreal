@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing.
 
-262 of 280 settings are ported; 18 are not.
+260 of 279 settings are ported; 19 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Ranges | 5 | 5 |
 | Navigation | 39 | 39 |
 | Buffing | 37 | 37 |
-| Looting | 40 | 42 |
+| Looting | 38 | 41 |
 | Inventory | 13 | 14 |
 | Vendoring | 15 | 15 |
 | Diagnostics | 1 | 3 |
@@ -182,8 +182,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Standard Ranges (Yards): Monster Range | Whole number 1 to 200, default 50 | yes | the dashboard's monster-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Standard Ranges (Yards): Ring Range | Whole number 1 to 50, default 5 | yes | the dashboard's ring-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Standard Ranges (Yards): Disengage Range | Whole number 0 to 200, default 0 | yes | Auto-Combat (combat.disengage). RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
-| Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Pyreal keeps whole metres: a yard here is 0.9144 of one. With the Rynth looter: rynth.range_max_yards. The Rynth looter keeps yards, as RynthAi does. |
-| Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | Auto-Loot (loot.walk_within). Auto-Loot walks up to a corpse until it is this near, and never stops farther off than the corpse opens from. Kept in metres, half a metre at the least. With the Rynth looter: rynth.range_min_yards. How near the Rynth looter walks to a corpse, never farther than Corpse Max. |
+| Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Kept in yards, as RynthAi does. |
+| Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How near the looter walks to a corpse, never farther than Corpse Max. |
 
 ## Navigation (39 of 39 ported)
 
@@ -271,70 +271,69 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Buff Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Buff (buff.level_7) |
 | Buff Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Buff (buff.level_8) |
 
-## Looting (40 of 42 ported)
+## Looting (38 of 41 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Loot Profile | Choice of (the loot profiles), default (the loot profiles) | yes | Auto-Loot: profile. The first choice is Pyreal's Keep marks only, with no profile. Both looters use it. |
-| Enable Looting | On/off, default off | yes | the Auto-Loot switch. Auto-Loot's switch, for whichever looter is picked under Looter. |
-| Boost Loot Priority | On/off, default off | yes | Auto-Loot (loot.boost). With the Rynth looter: rynth.boost. |
-| Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | Auto-Loot (loot.mode). Pyreal's looter takes only rares, and no mana stones. It opens no chest in that mode. With the Rynth looter: rynth.loot_mode. |
-| Loot Only Rare Corpses | On/off, default off | yes | The Rynth looter (rynth.only_rare_corpses). The Rynth looter only. |
-| Learn Unknown Spells | On/off, default on | yes | Auto-Loot (loot.learn_spells). With the Rynth looter: rynth.read_unknown_scrolls. |
-| Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). Off until turned on. It only takes, by the Rynth looter's rules and with either looter picked, from a chest you open while Looting is off. |
+| Loot Profile | Choice of (the loot profiles), default (the loot profiles) | yes | Auto-Loot: profile. The first choice is Pyreal's Keep marks only, with no profile. |
+| Enable Looting | On/off, default off | yes | the Auto-Loot switch. Auto-Loot's switch. |
+| Boost Loot Priority | On/off, default off | yes | The Rynth looter (rynth.boost) |
+| Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | The Rynth looter (rynth.loot_mode) |
+| Loot Only Rare Corpses | On/off, default off | yes | The Rynth looter (rynth.only_rare_corpses) |
+| Learn Unknown Spells | On/off, default on | yes | The Rynth looter (rynth.read_unknown_scrolls) |
+| Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). Off until turned on. It only takes, by the looter's rules, from a chest you open while Looting is off. |
 | Leave the chest open | On/off, default off | yes | The Rynth looter (rynth.pickup_leave_open) |
-| Loot Nearby Chests | On/off, default off | yes | Auto-Loot: chests. Auto-Loot's Open and loot chests too. Pyreal's looter only. The Rynth looter loots a chest you open yourself. It doesn't go and open nearby ones. |
-| Chest relock wait (s) | Whole number 5 to 600, default 125 | yes | Auto-Loot (loot.chest_reset_seconds). How long before a chest already looted is opened again. With the Rynth looter: rynth.chest_relock_seconds. The wait of the chest looter with keys, on Auto-Loot's row. |
-| Stop Looting When Pack Full | On/off, default on | yes | The Rynth looter (rynth.stop_when_pack_full). The Rynth looter only. |
-| Jump When Looting | On/off, default off | no | Neither looter jumps when looting. The walk to a corpse takes its place. |
-| Jump Height | Whole number 1 to 100, default 10 | no | Neither looter jumps when looting. The walk to a corpse takes its place. |
-| Loot Items On Ground | On/off, default off | yes | The Rynth looter (rynth.ground_loot). The Rynth looter only. |
-| Looter: Looter | Choice of Pyreal's, RynthAi's, default Pyreal's | yes | Auto-Loot: which looter. Pyreal's is the usual one. |
-| Looter: Peace Before Opening | On/off, default on | yes | The Rynth looter (rynth.peace_before_open). The Rynth looter only. |
-| Looter: Drain Into Mana Stones | On/off, default on | yes | The Rynth looter (rynth.mana_tapping). As in RynthAi, while it is on every corpse item waits for its appraisal, which carries its mana. Pyreal takes an item to drain only from a corpse you or a fellow killed, or a chest, and never anything you have worn or wielded. The Rynth looter only. |
-| Looter: Drain Mana At Least | Whole number 0 to 1000000, default 2500 | yes | The Rynth looter (rynth.mana_tap_min). The Rynth looter only. |
-| Looter: Mana Stones To Keep | Whole number 0 to 999, default 5 | yes | The Rynth looter (rynth.mana_stones_keep). The Rynth looter only. |
-| Looter: Why Not Looted | Button "Why Not Looted?" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Looter: Stack Now | Button "Stack Now" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Looter: Cram Now | Button "Cram Now" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Looter: Level VIII Scrolls | Button "Open" | yes | opens the Level VIII Scrolls window. Works with either looter. |
-| Chest Looter With Keys: Chest | Button "Use as Chest" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Chest Looter With Keys: Key | Button "Use as Key" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Chest Looter With Keys: Start | Button "Start" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Chest Looter With Keys: Stop | Button "Stop" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Loot By Name: Names | Text, default empty | yes | The Rynth looter (rynth.loot_names). The Rynth looter only. |
-| Loot By Name: Radius (yd) | Number 3 to 200, default 30 | yes | The Rynth looter (rynth.loot_name_radius_yards). The Rynth looter only. |
-| Corpse Ownership: Loot From | Choice of My Kills Only, Fellowship Kills, All Corpses, default My Kills Only | yes | Auto-Loot (loot.from). With the Rynth looter: rynth.loot_from. |
-| Corpse Ownership: Recover My Corpse | On/off, default on | yes | Auto-Loot (loot.own_corpse). With the Rynth looter: rynth.own_corpse. |
+| Loot Nearby Chests | On/off, default off | no | The looter loots a chest you open yourself. It doesn't go and open nearby ones. |
+| Chest relock wait (s) | Whole number 5 to 600, default 125 | yes | The Rynth looter (rynth.chest_relock_seconds). The wait of the chest looter with keys. |
+| Stop Looting When Pack Full | On/off, default on | yes | The Rynth looter (rynth.stop_when_pack_full) |
+| Jump When Looting | On/off, default off | no | The looter doesn't jump when looting. The walk to a corpse takes its place. |
+| Jump Height | Whole number 1 to 100, default 10 | no | The looter doesn't jump when looting. The walk to a corpse takes its place. |
+| Loot Items On Ground | On/off, default off | yes | The Rynth looter (rynth.ground_loot) |
+| Looter: Peace Before Opening | On/off, default on | yes | The Rynth looter (rynth.peace_before_open) |
+| Looter: Drain Into Mana Stones | On/off, default on | yes | The Rynth looter (rynth.mana_tapping). As in RynthAi, while it is on every corpse item waits for its appraisal, which carries its mana. Pyreal takes an item to drain only from a corpse you or a fellow killed, or a chest, and never anything you have worn or wielded. |
+| Looter: Drain Mana At Least | Whole number 0 to 1000000, default 2500 | yes | The Rynth looter (rynth.mana_tap_min) |
+| Looter: Mana Stones To Keep | Whole number 0 to 999, default 5 | yes | The Rynth looter (rynth.mana_stones_keep) |
+| Looter: Why Not Looted | Button "Why Not Looted?" | yes | sends the Rynth looter a command |
+| Looter: Stack Now | Button "Stack Now" | yes | sends the Rynth looter a command |
+| Looter: Cram Now | Button "Cram Now" | yes | sends the Rynth looter a command |
+| Looter: Level VIII Scrolls | Button "Open" | yes | opens the Level VIII Scrolls window |
+| Chest Looter With Keys: Chest | Button "Use as Chest" | yes | sends the Rynth looter a command |
+| Chest Looter With Keys: Key | Button "Use as Key" | yes | sends the Rynth looter a command |
+| Chest Looter With Keys: Start | Button "Start" | yes | sends the Rynth looter a command |
+| Chest Looter With Keys: Stop | Button "Stop" | yes | sends the Rynth looter a command |
+| Loot By Name: Names | Text, default empty | yes | The Rynth looter (rynth.loot_names) |
+| Loot By Name: Radius (yd) | Number 3 to 200, default 30 | yes | The Rynth looter (rynth.loot_name_radius_yards) |
+| Corpse Ownership: Loot From | Choice of My Kills Only, Fellowship Kills, All Corpses, default My Kills Only | yes | The Rynth looter (rynth.loot_from) |
+| Corpse Ownership: Recover My Corpse | On/off, default on | yes | The Rynth looter (rynth.own_corpse) |
 | Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse. |
 | Corpse Ownership: Where Is My Corpse | Button "Say in chat" | yes | sets the map's waypoint on your corpse. Sets the map's waypoint on your last corpse and opens the map. |
 | Corpse Ownership: Go To My Corpse | Button "Go" | yes | walks to your corpse. Only a corpse outdoors. Navigate plans the way there and walks it once. |
 | Corpse Ownership: Stop Going To My Corpse | Button "Stop" | yes | stops the walk to your corpse |
-| Loot Timers (ms): Optimized defaults | Button "Use optimized defaults" | yes | sets the Rynth looter's loot timers to their defaults. Sets the six loot timers the Rynth looter reads to RynthAi's defaults. The Rynth looter only. |
-| Loot Timers (ms): Content Settle | Whole number 0 to 5000, default 100 | yes | The Rynth looter (rynth.content_settle_ms). The Rynth looter only. |
-| Loot Timers (ms): Empty Corpse Wait | Whole number 0 to 5000, default 300 | yes | Auto-Loot (loot.empty_wait_ms). How long Auto-Loot waits for an opened corpse to show what it holds. With the Rynth looter: rynth.empty_corpse_ms. |
-| Loot Timers (ms): Assess Window | Whole number 0 to 5000, default 200 | yes | Auto-Loot (loot.assess_wait_ms). How long Auto-Loot waits for an item's appraisal. With the Rynth looter: rynth.assess_window_ms. |
-| Loot Timers (ms): Loot Retry Timeout | Whole number 0 to 10000, default 500 | yes | The Rynth looter (rynth.retry_timeout_ms). The Rynth looter only. |
-| Loot Timers (ms): Corpse Open Retry | Whole number 0 to 10000, default 1500 | yes | Auto-Loot (loot.open_retry_ms). How long before a corpse that would not open is tried again. With the Rynth looter: rynth.open_retry_ms. |
-| Loot Timers (ms): Corpse Timeout | Whole number 0 to 60000, default 12000 | yes | The Rynth looter (rynth.corpse_timeout_ms). The Rynth looter only. |
+| Loot Timers (ms): Optimized defaults | Button "Use optimized defaults" | yes | sets the Rynth looter's loot timers to their defaults. Sets the six loot timers the Rynth looter reads to RynthAi's defaults. |
+| Loot Timers (ms): Content Settle | Whole number 0 to 5000, default 100 | yes | The Rynth looter (rynth.content_settle_ms) |
+| Loot Timers (ms): Empty Corpse Wait | Whole number 0 to 5000, default 300 | yes | The Rynth looter (rynth.empty_corpse_ms) |
+| Loot Timers (ms): Assess Window | Whole number 0 to 5000, default 200 | yes | The Rynth looter (rynth.assess_window_ms) |
+| Loot Timers (ms): Loot Retry Timeout | Whole number 0 to 10000, default 500 | yes | The Rynth looter (rynth.retry_timeout_ms) |
+| Loot Timers (ms): Corpse Open Retry | Whole number 0 to 10000, default 1500 | yes | The Rynth looter (rynth.open_retry_ms) |
+| Loot Timers (ms): Corpse Timeout | Whole number 0 to 60000, default 12000 | yes | The Rynth looter (rynth.corpse_timeout_ms) |
 
 ## Inventory (13 of 14 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Packs: Enable Autostack | On/off, default on | yes | Auto-Loot (loot.tidy). Auto-Loot's tidy: after looting it joins part stacks in the main pack and puts the pack in order. With the Rynth looter: rynth.auto_stack. The Rynth looter joins part stacks. |
-| Packs: Enable Autocram | On/off, default off | yes | The Rynth looter (rynth.auto_cram). The Rynth looter only. |
+| Packs: Enable Autostack | On/off, default on | yes | The Rynth looter (rynth.auto_stack). The looter joins part stacks. |
+| Packs: Enable Autocram | On/off, default off | yes | The Rynth looter (rynth.auto_cram) |
 | Packs: Tidy Packs Now | Button "Stack and cram" | yes | tidies the main pack. Tidies the main pack: part stacks joined and the pack put in order; while loot sorting is on, items its rules name go to their side packs. |
 | Packs: Floating HUDs | Button "Inventory HUDs..." | yes | turns on Item Counts and opens the inventory. Turns on Pyreal's Item Counts and opens the inventory: right-click an item and choose to count it on screen. |
-| Aetheria: Unbox Aetheria When Idle | On/off, default off | yes | The Rynth looter (rynth.unbox_aetheria). The Rynth looter only. |
-| Aetheria: Unbox Aetheria Now | Button "Unbox" | yes | the Rynth looter unboxes Aetheria. Auto-Loot must be on. The Rynth looter only. |
-| Salvage: Combine Salvage Bags | On/off, default on | yes | Auto-Loot: combine bags. Auto-Loot's Combine salvage bags of one material. With the Rynth looter: rynth.combine_salvage. |
-| Salvage: Combine Bags During Salvage | On/off, default on | yes | The Rynth looter (rynth.combine_during_salvage). The Rynth looter only. |
-| Salvage What You Carry: Salvage Carried Items | On/off, default off | yes | The Rynth looter (rynth.salvage_carried). The Rynth looter only. |
-| Salvage What You Carry: Only From Main Pack | On/off, default off | yes | The Rynth looter (rynth.salvage_main_only). The Rynth looter only. |
-| Salvage What You Carry: List What Would Go | Button "List" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Salvage What You Carry: Salvage Them Now | Button "Salvage" | yes | sends the Rynth looter a command. The Rynth looter only. |
-| Salvage What You Carry: Salvage Status | Button "Say in chat" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Aetheria: Unbox Aetheria When Idle | On/off, default off | yes | The Rynth looter (rynth.unbox_aetheria) |
+| Aetheria: Unbox Aetheria Now | Button "Unbox" | yes | the Rynth looter unboxes Aetheria. Auto-Loot must be on. |
+| Salvage: Combine Salvage Bags | On/off, default on | yes | Auto-Loot: combine bags |
+| Salvage: Combine Bags During Salvage | On/off, default on | yes | The Rynth looter (rynth.combine_during_salvage) |
+| Salvage What You Carry: Salvage Carried Items | On/off, default off | yes | The Rynth looter (rynth.salvage_carried) |
+| Salvage What You Carry: Only From Main Pack | On/off, default off | yes | The Rynth looter (rynth.salvage_main_only) |
+| Salvage What You Carry: List What Would Go | Button "List" | yes | sends the Rynth looter a command |
+| Salvage What You Carry: Salvage Them Now | Button "Salvage" | yes | sends the Rynth looter a command |
+| Salvage What You Carry: Salvage Status | Button "Say in chat" | yes | sends the Rynth looter a command |
 | Giving And Trading: Give Interval (ms) | Whole number 50 to 2000, default 150 | no | Pyreal has no give interval to set. |
 
 ## Vendoring (15 of 15 ported)
@@ -377,9 +376,15 @@ Rows: Combat: Missile Response; Combat: Magic Response; Combat: Hits to trip; Co
 
 ### Jump when looting (2 rows)
 
-Neither looter jumps when looting. The walk to a corpse takes its place.
+The looter doesn't jump when looting. The walk to a corpse takes its place.
 
 Rows: Looting: Jump When Looting; Looting: Jump Height.
+
+### Chest looting (1 rows)
+
+The looter loots a chest you open yourself. It doesn't go and open nearby ones.
+
+Rows: Looting: Loot Nearby Chests.
 
 ### Dashboard look (1 rows)
 

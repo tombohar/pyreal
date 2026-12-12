@@ -2188,25 +2188,20 @@ fn starting_a_patrol_stops_the_route_and_the_route_list_can_be_set_to_none() {
     assert!(sent.contains("Patrol(false)"), "{sent}");
 }
 
-/// The Loaded files drawer's loot row with two profiles, Pyreal's looter picked, in the profile's
-/// mode.
+/// The Loaded files drawer's loot row with two profiles, in the profile's mode.
 fn with_loot(h: &mut Harness) {
     use pyreal_horizon::ui::panels::automation::LootView;
     let v = &mut h.ui.windows.automation.view;
     v.loot = Some(LootView {
         profiles: vec!["Standard".into(), "Rares".into()],
         profile: Some("Standard".into()),
-        chests: false,
         combine_bags: true,
-        range: 20,
-        rynth: false,
     });
-    v.knobs.insert("loot.mode", "profile".into());
     v.knobs.insert("rynth.loot_mode", "profile".into());
 }
 
 #[test]
-fn the_loot_mode_star_sets_the_picked_looters_mode() {
+fn the_loot_mode_star_sets_the_looters_mode() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     with_loot(&mut h);
@@ -2215,23 +2210,13 @@ fn the_loot_mode_star_sets_the_picked_looters_mode() {
     click(&mut h, &state, star);
     assert_eq!(
         h.ui.windows.automation.take_requests(),
-        [AutomationRequest::Knob("loot.mode", "rares".into())]
+        [AutomationRequest::Knob("rynth.loot_mode", "rares".into())]
     );
     // Shown at once: the next press goes back to the profile.
     click(&mut h, &state, star);
     assert_eq!(
         h.ui.windows.automation.take_requests(),
-        [AutomationRequest::Knob("loot.mode", "profile".into())]
-    );
-    // With the Rynth looter picked, its own mode.
-    if let Some(l) = h.ui.windows.automation.view.loot.as_mut() {
-        l.rynth = true;
-    }
-    h.frame(&state);
-    click(&mut h, &state, star);
-    assert_eq!(
-        h.ui.windows.automation.take_requests(),
-        [AutomationRequest::Knob("rynth.loot_mode", "rares".into())]
+        [AutomationRequest::Knob("rynth.loot_mode", "profile".into())]
     );
 }
 

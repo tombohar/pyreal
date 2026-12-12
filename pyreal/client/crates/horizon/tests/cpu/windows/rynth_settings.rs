@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use ports::Looter;
 use pyreal_horizon::art::Art;
 use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
@@ -89,13 +88,9 @@ fn row_of(port: &Port) -> &'static Row {
         .expect("its row")
 }
 
-/// The least and most of a number row over the setting `key`, where Pyreal's or RynthAi's.
-fn range_of(port: &Port, key: &str) -> Option<(f64, f64)> {
-    let own = match port.looter {
-        Looter::Instead { key: k, range, .. } if k == key => range,
-        _ => port.range,
-    };
-    if let Some((lo, hi, _)) = own {
+/// The least and most of a number row, where Pyreal's or RynthAi's.
+fn range_of(port: &Port, _key: &str) -> Option<(f64, f64)> {
+    if let Some((lo, hi, _)) = port.range {
         return Some((lo, hi));
     }
     match row_of(port).kind {
@@ -141,21 +136,12 @@ fn word_of(port: &Port, key: &str, code: Code) -> String {
     }
 }
 
-/// The engine rows with the looter picked, with their keys and how they are worded.
-fn rows_for(rynth: bool) -> impl Iterator<Item = (&'static Port, &'static str, Code)> {
-    ports::PORTS
-        .iter()
-        .filter_map(move |p| match (p.looter, p.bind) {
-            (Looter::Rynth, Bind::Engine(key, code)) => rynth.then_some((p, key, code)),
-            (Looter::Instead { key, code, .. }, _) if rynth => Some((p, key, code)),
-            (_, Bind::Engine(key, code)) => Some((p, key, code)),
-            _ => None,
-        })
-}
-
-/// The engine rows as a character starts, with Pyreal's looter.
+/// The engine rows, with their keys and how they are worded.
 fn engine_rows() -> impl Iterator<Item = (&'static Port, &'static str, Code)> {
-    rows_for(false)
+    ports::PORTS.iter().filter_map(|p| match p.bind {
+        Bind::Engine(key, code) => Some((p, key, code)),
+        _ => None,
+    })
 }
 
 /// A character in the world whose run controller has told every view the window reads.
@@ -170,15 +156,13 @@ fn fed(h: &mut Harness) {
     a.loot = Some(LootView {
         profiles: vec!["Standard".into(), "Rares".into()],
         profile: Some("Rares".into()),
-        chests: true,
         combine_bags: true,
-        range: 20,
-        rynth: false,
     });
-    a.knobs = rows_for(false)
-        .chain(rows_for(true))
+    a.knobs = engine_rows()
         .map(|(p, key, code)| (key, word_of(p, key, code)))
         .collect();
+    // The looter's corpse range, which the dashboard's Corpse Max shows in yards.
+    a.knobs.insert("rynth.range_max_yards", "20".to_owned());
     a.recharge = Some(RechargeView {
         lines: LINES.iter().map(|k| (*k, 40)).collect(),
         failsafe_recall: false,
@@ -321,12 +305,12 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         .iter()
         .map(|t| t.rows.iter().filter(|r| r.is_setting()).count())
         .sum();
-    // RynthAi's 362, the 13 of Pyreal's own looter section, the 5 for salvaging what you
+    // RynthAi's 362, the 12 of Pyreal's own looter section, the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
     // Pyreal's own No melee on monsters in lava or acid; less the 107 rows that can never do
     // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way.
-    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1 - 107);
+    assert_eq!(rows, 362 + 12 + 5 + 4 + 1 + 1 + 1 - 107);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -628,9 +612,12 @@ fn ranges_hunting_and_the_corpse_range_write_through_in_their_own_units() {
     h.frame(&state);
     h.frame(&state);
     let asks = asked(&mut h);
-    assert!(
-        matches!(&asks[..], [AutomationRequest::Loot(LootAsk::Range(46))]),
-        "{asks:?}"
+    assert_eq!(
+        asks,
+        [AutomationRequest::Knob(
+            "rynth.range_max_yards",
+            "50".into()
+        )]
     );
     tab(&mut h, &state, "Navigation");
     click(&mut h, &state, "navigation/outdoor-hunt/hunt-range-yd up");
@@ -667,11 +654,6 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
         }]
     );
     tab(&mut h, &state, "Looting");
-    click(&mut h, &state, "looting/top/loot-nearby-chests");
-    assert_eq!(
-        asked(&mut h),
-        [AutomationRequest::Loot(LootAsk::Chests(false))]
-    );
     // The profile list is the folder's, with the Keep marks only first.
     click(&mut h, &state, "looting/top/loot-profile");
     assert!(
@@ -690,7 +672,10 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
     press(&mut h, &state, "looting/corpse-ownership/loot-from item 2");
     assert_eq!(
         asked(&mut h),
-        [AutomationRequest::Knob("loot.from", "all".into())]
+        [AutomationRequest::Knob(
+            "rynth.loot_from",
+            "all corpses".into()
+        )]
     );
     // Targeting: RynthAi's four rankings and Pyreal's own.
     tab(&mut h, &state, "Combat");
@@ -962,20 +947,9 @@ fn another(port: &Port, key: &str, code: Code, shown: &Val) -> Val {
 fn every_engine_row_reads_the_engines_value_and_asks_for_the_new_one() {
     let (mut h, state) = opened();
     let mut rows = 0;
-    let picked = [false, true];
-    for (rynth, port, key, code) in picked
-        .into_iter()
-        .flat_map(|r| rows_for(r).map(move |(p, k, c)| (r, p, k, c)))
-    {
-        // As the character's file starts, with the looter picked.
+    for (port, key, code) in engine_rows() {
+        // As the character's file starts.
         fed(&mut h);
-        h.ui.windows
-            .automation
-            .view
-            .loot
-            .as_mut()
-            .expect("fed")
-            .rynth = rynth;
         let live = h.ui.windows.rynth_live(&state);
         let word = word_of(port, key, code);
         let shown = live.get(port.id).expect("read").clone();
@@ -1004,39 +978,8 @@ fn every_engine_row_reads_the_engines_value_and_asks_for_the_new_one() {
         }
         rows += 1;
     }
-    assert_eq!(rows, rows_for(false).count() + rows_for(true).count());
+    assert_eq!(rows, engine_rows().count());
     assert!(rows > 160, "{rows}");
-}
-
-#[test]
-fn a_row_of_the_looter_not_picked_is_greyed_and_changes_nothing() {
-    let (mut h, state) = opened();
-    for rynth in [false, true] {
-        h.ui.windows
-            .automation
-            .view
-            .loot
-            .as_mut()
-            .expect("fed")
-            .rynth = rynth;
-        let mut found = 0;
-        for port in ports::PORTS {
-            let other = match port.looter {
-                Looter::Rynth => !rynth,
-                Looter::Pyreal(_) => rynth,
-                _ => false,
-            };
-            if !other {
-                continue;
-            }
-            found += 1;
-            let mut out = Outcome::default();
-            h.ui.windows
-                .rynth_write(&state, port.id, &Val::Bool(true), 0.0, &mut out);
-            assert!(asked(&mut h).is_empty(), "{}", port.id);
-        }
-        assert!(found > 0);
-    }
 }
 
 #[test]
@@ -1463,15 +1406,14 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
         (ColourScheme::ThroneOfDestiny, "throne", false),
         (ColourScheme::Horizon, "custom", true),
     ] {
-        for (name, rynth, list) in [
-            ("Recharge", false, None),
-            ("Combat", false, None),
-            ("Combat", false, Some("combat/targeting/targeting")),
-            ("Navigation", false, None),
-            ("Looting", false, None),
-            ("Interface", false, None),
-            ("Looting", true, None),
-            ("Inventory", true, None),
+        for (name, list) in [
+            ("Recharge", None),
+            ("Combat", None),
+            ("Combat", Some("combat/targeting/targeting")),
+            ("Navigation", None),
+            ("Looting", None),
+            ("Interface", None),
+            ("Inventory", None),
         ] {
             let (mut h, art) = harness_and_art(scheme);
             if own {
@@ -1483,13 +1425,6 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             h.ui.windows.open_by_name("rynth-settings");
             fed(&mut h);
-            h.ui.windows
-                .automation
-                .view
-                .loot
-                .as_mut()
-                .expect("fed")
-                .rynth = rynth;
             for _ in 0..20 {
                 h.frame(&state);
             }
@@ -1504,9 +1439,8 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             crate::ui_shots::write(
                 &dir.join(format!(
-                    "rynth-settings-{}-{scheme_name}{}{}.png",
+                    "rynth-settings-{}-{scheme_name}{}.png",
                     name.to_lowercase(),
-                    if rynth { "-rynth" } else { "" },
                     if list.is_some() { "-list" } else { "" }
                 )),
                 &h,
@@ -1517,20 +1451,11 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
 }
 
 #[test]
-fn the_looter_is_picked_on_the_looting_tab_and_its_buttons_send_their_words() {
+fn the_looters_buttons_on_the_looting_tab_send_their_words() {
     let (mut h, state) = opened();
     tab(&mut h, &state, "Looting");
-    // While Pyreal's looter is picked, the other one's buttons send nothing.
-    click(&mut h, &state, "looting/looter/why-not-looted");
-    assert!(asked(&mut h).is_empty());
-    click(&mut h, &state, "looting/looter/looter");
-    press(&mut h, &state, "looting/looter/looter item 1");
-    assert_eq!(
-        asked(&mut h),
-        [AutomationRequest::Loot(LootAsk::Looter(true))]
-    );
-    h.frame(&state);
-    h.frame(&state);
+    // There is one looter: nothing to pick.
+    assert!(find(&h, "looting/looter/looter").is_none());
     click(&mut h, &state, "looting/looter/why-not-looted");
     assert_eq!(
         asked(&mut h),
@@ -1549,10 +1474,6 @@ fn salvaging_what_you_carry_shows_its_button_only_once_switched_on() {
         .view
         .knobs
         .insert("rynth.salvage_carried", "no".to_owned());
-    tab(&mut h, &state, "Looting");
-    click(&mut h, &state, "looting/looter/looter");
-    press(&mut h, &state, "looting/looter/looter item 1");
-    let _ = asked(&mut h);
     tab(&mut h, &state, "Inventory");
     h.frame(&state);
     assert!(find(&h, "inventory/salvage-carried/salvage-them-now").is_none());

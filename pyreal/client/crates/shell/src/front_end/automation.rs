@@ -110,10 +110,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         AutomationRequest::Loot(a) => {
             return ToEngine::Loot(match a {
                 LootAsk::Profile(n) => LootChange::Profile(n),
-                LootAsk::Chests(on) => LootChange::Chests(on),
                 LootAsk::CombineBags(on) => LootChange::CombineBags(on),
-                LootAsk::Range(m) => LootChange::Range(m),
-                LootAsk::Looter(rynth) => LootChange::Looter(rynth),
             })
         }
         AutomationRequest::Recharge(a) => {
@@ -243,27 +240,11 @@ fn recharge_view(n: &Native) -> RechargeView {
 /// Auto-Loot's settings, from the character's file and the profile in use.
 #[must_use]
 pub(crate) fn loot_view(n: &Native) -> LootView {
-    let (s, profile) = n.loot_choice();
-    let mut view = LootView {
+    LootView {
         profiles: n.loot_profiles(),
-        profile,
-        chests: s.chests,
-        combine_bags: s.combine_bags,
-        // Whole metres.
-        range: u32::try_from(pyreal_primitives::num::to_i32(s.range.round())).unwrap_or(20),
-        rynth: false,
-    };
-    // With the Rynth looter picked, the settings the two looters share are its own.
-    let (r, rynth) = n.rynth_loot_choice();
-    if rynth {
-        view.rynth = true;
-        view.range = u32::try_from(pyreal_primitives::num::to_i32(
-            (r.range_max_yards * 0.9144).round(),
-        ))
-        .unwrap_or(20);
-        view.combine_bags = r.combine_salvage;
+        profile: n.loot_profile(),
+        combine_bags: n.rynth_loot_choice().combine_salvage,
     }
-    view
 }
 
 /// The scroll window's lists from the engine's.
@@ -1095,7 +1076,6 @@ mod tests {
     /// of the row's range is kept as it was written.
     #[test]
     fn the_settings_windows_engine_rows_are_the_engines_settings() {
-        use ports::Looter;
         use pyreal_horizon::ui::panels::rynth_settings::{
             gate_of, ports, setting_rows, Bind, Code, Kind, Val,
         };
@@ -1104,19 +1084,10 @@ mod tests {
         let settings = native().0.knob_settings();
         let mut wrong = Vec::new();
         let mut rows = 0;
-        // Each row's setting, and the one it is while the Rynth looter is picked.
-        let binds = ports::PORTS.iter().flat_map(|port| {
-            let own = match port.bind {
-                Bind::Engine(key, code) => Some((port, key, code, port.range)),
-                _ => None,
-            };
-            let rynths = match port.looter {
-                Looter::Instead {
-                    key, code, range, ..
-                } => Some((port, key, code, range)),
-                _ => None,
-            };
-            own.into_iter().chain(rynths)
+        // Each row's setting.
+        let binds = ports::PORTS.iter().filter_map(|port| match port.bind {
+            Bind::Engine(key, code) => Some((port, key, code, port.range)),
+            _ => None,
         });
         for (port, key, code, range) in binds {
             rows += 1;
@@ -1280,10 +1251,7 @@ mod tests {
                 LootChange::Profile(Some("Loot.utl".into())),
             ),
             (LootAsk::Profile(None), LootChange::Profile(None)),
-            (LootAsk::Chests(false), LootChange::Chests(false)),
             (LootAsk::CombineBags(false), LootChange::CombineBags(false)),
-            (LootAsk::Range(35), LootChange::Range(35)),
-            (LootAsk::Looter(true), LootChange::Looter(true)),
         ];
         for (a, c) in pairs {
             assert_eq!(ask_of(AutomationRequest::Loot(a)), ToEngine::Loot(c));
@@ -1292,13 +1260,13 @@ mod tests {
         let mut surface = AutomationSurface::default();
         let first = surface.view(&n).expect("a view");
         let loot = first.loot.expect("Auto-Loot's settings");
-        assert_eq!((loot.profile, loot.range), (None, 20));
+        assert_eq!((loot.profile, loot.combine_bags), (None, true));
         let heal = first.recharge.expect("Auto-Heal's settings");
         assert!(heal.lines.contains(&("health_below", 60)), "{heal:?}");
         assert_eq!(first.buffs.expect("the buff profiles").chosen, "Standard");
-        n.set_loot(LootChange::Range(35)).expect("taken");
+        n.set_loot(LootChange::CombineBags(false)).expect("taken");
         let next = surface.view(&n).expect("changed, so handed over");
-        assert_eq!(next.loot.expect("loot").range, 35);
+        assert!(!next.loot.expect("loot").combine_bags);
         assert!(
             surface.view(&n).is_none(),
             "the same view is not handed over twice"

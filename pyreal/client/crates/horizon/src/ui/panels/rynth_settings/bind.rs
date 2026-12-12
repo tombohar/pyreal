@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel::{HuntSet, Setting};
 
-use super::ports::{self, Looter, Port};
+use super::ports::{self, Port};
 use super::{draw, tabs, Data, HudAsk, Kind, Val, Windows};
 use crate::rynth_colours;
 use crate::ui::game::GameState;
@@ -24,9 +24,6 @@ pub const NO_CHARACTER: &str = "Needs a character in the world.";
 
 /// What it says of a HUD size while the HUD Layout window holds the layout.
 pub const LAYOUT_OPEN: &str = "Close the HUD Layout window first.";
-
-/// What a row of the Rynth looter's alone says while Pyreal's is picked.
-pub const ONLY_RYNTH: &str = "This is for RynthAi's looter. Pick it under Looter first.";
 
 /// RynthAi's defaults for the six loot timers its looting reads.
 const TIMER_DEFAULTS: [(&str, &str); 6] = [
@@ -103,12 +100,9 @@ pub enum HuntField {
 /// Where Auto-Loot's row's values are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LootField {
-    Chests,
     CombineBags,
     /// None (0) for the Keep marks only, or a profile of the folder.
     Profile,
-    /// Pyreal's looter (0) or RynthAi's.
-    Looter,
 }
 
 /// How the engine words a setting, and how that reads as the row's value.
@@ -317,10 +311,8 @@ impl Bind {
             Self::Hunt(HuntField::Walking(t)) => format!("Where to Hunt: {}", t.says()),
             Self::Feature(f) => format!("the {} switch", f.name()),
             Self::StopOnDeath => "Staying Safe: after a death is Stop".to_owned(),
-            Self::Loot(LootField::Chests) => "Auto-Loot: chests".to_owned(),
             Self::Loot(LootField::CombineBags) => "Auto-Loot: combine bags".to_owned(),
             Self::Loot(LootField::Profile) => "Auto-Loot: profile".to_owned(),
-            Self::Loot(LootField::Looter) => "Auto-Loot: which looter".to_owned(),
             Self::Engine(key, _) => format!("{} ({key})", owner(key)),
             Self::Client(c) => match c {
                 Client::RynthTheme => "RynthSuite's Theme".to_owned(),
@@ -587,14 +579,6 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
     }
 }
 
-/// Where `port`'s value lives with the looter picked.
-fn bind_now(port: &Port, rynth: bool) -> Bind {
-    match port.looter {
-        Looter::Instead { key, code, .. } if rynth => Bind::Engine(key, code),
-        _ => port.bind,
-    }
-}
-
 /// What the window shows rows from, this frame.
 pub(super) fn data(w: &Windows, state: &GameState) -> Data {
     let a = &w.automation.view;
@@ -602,26 +586,8 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
     let mut live: HashMap<&'static str, Val> = HashMap::new();
     let mut held: HashMap<&'static str, String> = HashMap::new();
     let mut items: HashMap<&'static str, Vec<String>> = HashMap::new();
-    let mut ranges = HashMap::new();
-    let mut notes = HashMap::new();
-    let rynth = w.rynth_looter();
     for port in ports::PORTS {
-        match port.looter {
-            Looter::Pyreal(why) if rynth => {
-                held.insert(port.id, why.to_owned());
-            }
-            Looter::Rynth if !rynth && a.loot.is_some() => {
-                held.insert(port.id, ONLY_RYNTH.to_owned());
-            }
-            Looter::Instead { range, note, .. } if rynth => {
-                if let Some(range) = range {
-                    ranges.insert(port.id, range);
-                }
-                notes.insert(port.id, note);
-            }
-            _ => {}
-        }
-        let bind = bind_now(port, rynth);
+        let bind = port.bind;
         if !port.items.is_empty() {
             items.insert(port.id, own_items(port));
         }
@@ -668,8 +634,6 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                 .in_world
                 .then_some(Val::Bool(a.combat.safe.choice.after_death == 2)),
             Bind::Loot(f) => a.loot.as_ref().map(|l| match f {
-                LootField::Chests => Val::Bool(l.chests),
-                LootField::Looter => Val::Pick(usize::from(l.rynth)),
                 LootField::CombineBags => Val::Bool(l.combine_bags),
                 LootField::Profile => {
                     let mut names = vec!["(none: Keep marks only)".to_owned()];
@@ -745,8 +709,6 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
         live,
         held,
         items,
-        ranges,
-        notes,
         pinned: w.rynthai.state.prefs.pinned.clone(),
     }
 }
@@ -765,23 +727,11 @@ impl Windows {
         let Some(port) = ports::port_of(id) else {
             return;
         };
-        let rynth = self.rynth_looter();
-        // A row of the looter not picked changes nothing.
-        match port.looter {
-            Looter::Pyreal(_) if rynth => return,
-            Looter::Rynth if !rynth => return,
-            _ => {}
-        }
-        match bind_now(port, rynth) {
+        match port.bind {
             Bind::Client(c) => self.rynth_client(c, val, now, out),
             Bind::Press(p) => self.rynth_press(p, state, now, out),
             bind => self.rynth_apply(bind, val),
         }
-    }
-
-    /// Whether the Rynth looter is the one picked.
-    fn rynth_looter(&self) -> bool {
-        self.automation.view.loot.as_ref().is_some_and(|l| l.rynth)
     }
 
     /// Sets the setting `port` is bound to, where a character keeps it.
@@ -791,11 +741,7 @@ impl Windows {
         // LINT-OK: a setting well within f32.
         let f = n as f32;
         match bind {
-            Bind::Setting(Setting::CorpseRange) => {
-                let metres = pyreal_primitives::num::to_i32((f * METRES_PER_YARD).round());
-                let metres = u32::try_from(metres.max(1)).unwrap_or(1);
-                self.rynth_loot(LootAsk::Range(metres));
-            }
+            Bind::Setting(Setting::CorpseRange) => self.rynthai_corpse_range(f),
             Bind::Setting(
                 s @ (Setting::MonsterRange
                 | Setting::NavReach
@@ -833,8 +779,6 @@ impl Windows {
                 self.automation.view.combat.safe.choice = c;
                 self.automation.combat_request(CombatRequest::StaySafe(c));
             }
-            Bind::Loot(LootField::Chests) => self.rynth_loot(LootAsk::Chests(n > 0.5)),
-            Bind::Loot(LootField::Looter) => self.rynth_loot(LootAsk::Looter(n > 0.5)),
             Bind::Loot(LootField::CombineBags) => self.rynth_loot(LootAsk::CombineBags(n > 0.5)),
             Bind::Loot(LootField::Profile) => {
                 let pick = whole(n) as usize;
@@ -1045,11 +989,8 @@ impl Windows {
     fn rynth_loot(&mut self, ask: LootAsk) {
         if let Some(l) = self.automation.view.loot.as_mut() {
             match &ask {
-                LootAsk::Chests(b) => l.chests = *b,
                 LootAsk::CombineBags(b) => l.combine_bags = *b,
-                LootAsk::Range(m) => l.range = *m,
                 LootAsk::Profile(p) => l.profile.clone_from(p),
-                LootAsk::Looter(r) => l.rynth = *r,
             }
         }
         self.automation.request(AutomationRequest::Loot(ask));

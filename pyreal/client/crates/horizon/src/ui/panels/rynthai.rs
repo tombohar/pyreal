@@ -154,14 +154,11 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
     })
 }
 
-/// The setting of the looter's Loot Mode: the Rynth looter's, or Pyreal's.
-const fn loot_mode_key(rynth: bool) -> &'static str {
-    if rynth {
-        "rynth.loot_mode"
-    } else {
-        "loot.mode"
-    }
-}
+/// The setting of the looter's Loot Mode.
+const LOOT_MODE: &str = "rynth.loot_mode";
+
+/// The setting of the looter's corpse range, in yards.
+const CORPSE_RANGE: &str = "rynth.range_max_yards";
 
 /// Whether window `id` is drawn at the dashboard's Size, its frame and its size with it.
 #[must_use]
@@ -643,12 +640,9 @@ impl Windows {
             pet: None,
         };
         let sort_refused = super::sort::refusal(state);
-        // The picked looter's Loot Mode, for the star by the loot profile.
-        let loot_rares = a.loot.as_ref().map(|l| Switch {
-            on: a
-                .knobs
-                .get(loot_mode_key(l.rynth))
-                .is_some_and(|v| v == "rares"),
+        // The looter's Loot Mode, for the star by the loot profile.
+        let loot_rares = a.loot.as_ref().map(|_| Switch {
+            on: a.knobs.get(LOOT_MODE).is_some_and(|v| v == "rares"),
             not: switch(BotFeature::Loot).not,
         });
         View {
@@ -747,11 +741,13 @@ impl Windows {
             settings.push((Setting::RingRange, shown(r.ring)));
             settings.push((Setting::Blast, shown(r.blast)));
         }
-        if let Some(l) = &a.loot {
-            #[allow(clippy::cast_precision_loss)]
-            // LINT-OK: a range in metres, well under f32's whole numbers.
-            let metres = l.range as f32;
-            settings.push((Setting::CorpseRange, metres / METRES_PER_YARD));
+        // The looter keeps its corpse range in yards, as RynthAi does.
+        if let Some(yards) = a
+            .knobs
+            .get(CORPSE_RANGE)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+        {
+            settings.push((Setting::CorpseRange, yards));
         }
         if let Some(r) = &a.recharge {
             for (s, key) in RECHARGE_LINES {
@@ -930,14 +926,26 @@ impl Windows {
         self.automation.combat_request(CombatRequest::Reach(ask));
     }
 
-    /// Loot Mode's star: the picked looter's mode, shown at once and asked of the client.
+    /// Loot Mode's star: the looter's mode, shown at once and asked of the client.
     fn rynthai_loot_rares(&mut self, on: bool) {
-        let rynth = self.automation.view.loot.as_ref().is_some_and(|l| l.rynth);
-        let key = loot_mode_key(rynth);
         let value = if on { "rares" } else { "profile" };
-        self.automation.view.knobs.insert(key, value.to_owned());
         self.automation
-            .request(AutomationRequest::Knob(key, value.to_owned()));
+            .view
+            .knobs
+            .insert(LOOT_MODE, value.to_owned());
+        self.automation
+            .request(AutomationRequest::Knob(LOOT_MODE, value.to_owned()));
+    }
+
+    /// The looter's corpse range in yards: shown at once and asked of the client.
+    pub(super) fn rynthai_corpse_range(&mut self, yards: f32) {
+        let yards = (yards.clamp(1.0, 60.0) * 10.0).round() / 10.0;
+        self.automation
+            .view
+            .knobs
+            .insert(CORPSE_RANGE, yards.to_string());
+        self.automation
+            .request(AutomationRequest::Knob(CORPSE_RANGE, yards.to_string()));
     }
 
     /// A change in the Outdoor Hunt window: shown at once, and asked of the client.
@@ -1227,12 +1235,7 @@ impl Windows {
                 self.automation
                     .request(AutomationRequest::Meta(MetaRequest::Reload));
             }
-            Request::Set(Setting::CorpseRange, yards) => {
-                let metres = pyreal_primitives::num::to_i32((yards * METRES_PER_YARD).round());
-                let metres = u32::try_from(metres.max(1)).unwrap_or(1);
-                self.automation
-                    .request(AutomationRequest::Loot(LootAsk::Range(metres)));
-            }
+            Request::Set(Setting::CorpseRange, yards) => self.rynthai_corpse_range(yards),
             Request::Set(
                 s @ (Setting::MonsterRange
                 | Setting::NavReach

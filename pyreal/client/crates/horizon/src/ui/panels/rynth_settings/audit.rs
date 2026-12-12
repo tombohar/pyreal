@@ -94,23 +94,6 @@ fn tab_table(out: &mut String, tab: &Tab) {
                     says.push_str(". ");
                     says.push_str(port.note);
                 }
-                if !matches!(port.looter, ports::Looter::Either) && !says.ends_with('.') {
-                    says.push('.');
-                }
-                match port.looter {
-                    ports::Looter::Either => {}
-                    ports::Looter::Instead { key, note, .. } => {
-                        let _ = write!(says, " With the Rynth looter: {key}.");
-                        if !note.is_empty() {
-                            says.push(' ');
-                            says.push_str(note);
-                        }
-                    }
-                    ports::Looter::Pyreal(why) => {
-                        let _ = write!(says, " Pyreal's looter only. {why}");
-                    }
-                    ports::Looter::Rynth => says.push_str(" The Rynth looter only."),
-                }
                 for (i, why) in port.greyed_items {
                     // Pyreal's own choices where the row has them, else RynthAi's.
                     let item = match row.kind {

@@ -92,7 +92,6 @@ const VALUES: &[(&str, &str)] = &[
     ("heal.min_chance", "73"),
     ("heal.stamina_kit_min_chance", "45"),
     ("combat.switch_wait_ms", "1200"),
-    ("loot.mode", "rares"),
     ("safe.leave_on_death", "logout"),
     ("recall.after_death", "spell"),
     ("recall.spell", "157"),
@@ -108,12 +107,6 @@ const VALUES: &[(&str, &str)] = &[
     ("buff.rebuff_minutes", "7"),
     ("buff.refresh_minutes", "11"),
     ("buff.idle_margin_minutes", "3"),
-    ("loot.from", "all"),
-    ("loot.chest_reset_seconds", "45"),
-    ("loot.empty_wait_ms", "2600"),
-    ("loot.assess_wait_ms", "3100"),
-    ("loot.open_retry_ms", "7000"),
-    ("loot.walk_within", "2.5"),
     ("combat.level_1", "51"),
     ("combat.level_2", "91"),
     ("combat.level_3", "131"),
@@ -239,8 +232,6 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("heal.min_chance", "250", "100"),
         ("heal.stamina_kit_min_chance", "250", "100"),
         ("combat.switch_wait_ms", "9000", "3000"),
-        ("loot.walk_within", "0", "0.5"),
-        ("loot.empty_wait_ms", "1", "500"),
         ("combat.melee_power", "49.6", "50"),
         ("hunt.wall_metres", "9", "2"),
         ("hunt.wall_metres", "0.1", "0.5"),
@@ -254,8 +245,6 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("combat.sight", "perhaps"),
         ("combat.ranking", "furthest"),
         ("combat.melee_height", "knee"),
-        ("loot.from", "theirs"),
-        ("loot.mode", "rare"),
         ("safe.leave_on_death", "exit"),
         ("recall.after_death", "walk"),
         ("hunt.coverage", "spiral"),
@@ -306,8 +295,6 @@ fn units_are_the_ones_the_names_say() {
         ("buff.rebuff_minutes", "7"),
         ("buff.idle_margin_minutes", "3"),
         ("buff.refresh_minutes", "11"),
-        ("loot.chest_reset_seconds", "45"),
-        ("loot.open_retry_ms", "7000"),
     ] {
         n.set_knob(key, value).expect("set");
     }
@@ -318,8 +305,6 @@ fn units_are_the_ones_the_names_say() {
     assert_eq!(s.buff.rebuff_before, Duration::from_secs(7 * 60));
     assert_eq!(s.buff.idle_top_up, Duration::from_secs(10 * 60));
     assert_eq!(s.buff.refresh_under, Duration::from_secs(11 * 60));
-    assert_eq!(s.loot.chest_reset, Duration::from_secs(45));
-    assert_eq!(s.loot.open_retry, Duration::from_secs(7));
 }
 
 #[test]

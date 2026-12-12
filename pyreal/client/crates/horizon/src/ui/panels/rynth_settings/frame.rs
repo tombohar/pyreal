@@ -422,17 +422,7 @@ impl Pen<'_, '_, '_, '_> {
                     }
                     _ => (0.0, 0.0, 1.0, true),
                 };
-                let (lo, hi, st) = self
-                    .data
-                    .ranges
-                    .get(row.id)
-                    .copied()
-                    .or_else(|| {
-                        // Pyreal's range is not the Rynth looter's.
-                        port.filter(|_| !self.data.notes.contains_key(row.id))
-                            .and_then(|p| p.range)
-                    })
-                    .unwrap_or((lo, hi, st));
+                let (lo, hi, st) = port.and_then(|p| p.range).unwrap_or((lo, hi, st));
                 let n = match value {
                     Val::Num(n) => n,
                     _ => 0.0,
@@ -632,9 +622,8 @@ impl Pen<'_, '_, '_, '_> {
                 } else if self.ui.ctx.over_quiet(&row_rect) {
                     let mut lines: Vec<&str> = row.tip.lines().collect();
                     if let Some(p) = port {
-                        let note = self.data.notes.get(row.id).copied().unwrap_or(p.note);
-                        if !note.is_empty() {
-                            lines.push(note);
+                        if !p.note.is_empty() {
+                            lines.push(p.note);
                         }
                     }
                     self.ui.tip(label, &lines);

@@ -258,13 +258,9 @@ impl Windows {
                 .and_then(|w| w.trim().parse::<u32>().ok())
                 .unwrap_or(or)
         };
-        let held = if knob("rynth.mana_tapping").is_none() {
-            Some(TAPPING_IN_WORLD)
-        } else if a.loot.as_ref().is_some_and(|l| !l.rynth) {
-            Some(TAPPING_RYNTH)
-        } else {
-            None
-        };
+        let held = knob("rynth.mana_tapping")
+            .is_none()
+            .then_some(TAPPING_IN_WORLD);
         Tapping {
             on: knob("rynth.mana_tapping").is_some_and(|w| w == "yes"),
             keep: whole("rynth.mana_stones_keep", 5),
@@ -277,8 +273,6 @@ impl Windows {
 /// Why the tapping settings can't be set.
 const TAPPING_IN_WORLD: &str =
     "These are the character's own settings, set once you are in the world.";
-const TAPPING_RYNTH: &str =
-    "Mana stone tapping is the Rynth looter's. Pick it under Looting to use it.";
 
 /// The Rynth looter's Mana Tap settings, for the Mana section.
 #[derive(Debug, Clone, Copy)]
