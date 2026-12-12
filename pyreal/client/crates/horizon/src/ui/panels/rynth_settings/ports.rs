@@ -679,189 +679,7 @@ pub static GAPS: &[Gap] = &[
         "Dashboard look",
         "Pyreal's RynthAi panel has one look, with no retail-style one.",
     ),
-    gap(
-        "interface/look/",
-        "Saved color schemes",
-        "Pyreal keeps one set of colors of your own, under Custom. It has no saved schemes to name or delete.",
-    ),
-    gap(
-        "interface/text-size-in-game-panels/",
-        "Text size per panel",
-        "Pyreal has one Interface Scale for every window (All Panels sets it). No panel has a size of its own.",
-    ),
-    gap(
-        "interface/rynthcore-toolbar/",
-        "RynthCore toolbar",
-        "Pyreal has no RynthCore icon bar to size or lay out.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/ac-s-own-bags",
-        "AC's own bags",
-        "Pyreal has no retail inventory to switch to: its own is the only one.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/rynth-loot-window",
-        "Loot window choice",
-        "Pyreal's loot window is the only one it has, so there is nothing to turn off or cover.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/hide-ac-s-loot-window",
-        "Loot window choice",
-        "Pyreal's loot window is the only one it has, so there is nothing to turn off or cover.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/",
-        "Hiding retail pieces",
-        "Pyreal draws its own interface and never the retail pieces, so there are none to hide.",
-    ),
-    gap(
-        "interface/your-vitals/show-target-stamina-mana",
-        "Target stamina and mana",
-        "Pyreal's Target Info shows a target's health, with no stamina or mana bars to turn on.",
-    ),
-    gap(
-        "interface/your-vitals/",
-        "Debuffed vitals",
-        "Pyreal's vitals bars have no switch for greying the part a debuff takes.",
-    ),
-    gap(
-        "interface/chat-windows/",
-        "Chat window minimal mode",
-        "Pyreal's chat windows have no minimal mode that hides their tabs and frame.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/day-night-timer",
-        "Day and night timer",
-        "Pyreal has no day and night timer.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/spell-bar",
-        "Spell bar window",
-        "Pyreal's spells are on its own HUD; it has no second spell bar window to turn on.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/shortcut-bar-2",
-        "Extra shortcut bars",
-        "Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/shortcut-bar-3",
-        "Extra shortcut bars",
-        "Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/shortcut-bar-4",
-        "Extra shortcut bars",
-        "Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/",
-        "Showing HUD pieces",
-        "Pyreal's Hotbars, Main Menu and Target Info have sizes (bound here) and no switch to show or hide them.",
-    ),
-    gap(
-        "interface/window-layout/remember-open-windows-and-positions",
-        "Window layout memory",
-        "Pyreal always remembers where its windows were; there is no switch to stop it.",
-    ),
-    gap(
-        "interface/window-layout/panel-layout-per-character",
-        "Window layout memory",
-        "Pyreal always keeps a HUD layout for each character; there is no switch to share one.",
-    ),
-    gap(
-        "interface/window-layout/layout-for-new-characters",
-        "Window layout memory",
-        "Pyreal has no layout that new characters start from. Named layouts are saved and loaded under Loaded files.",
-    ),
-    gap(
-        "interface/window-layout/pop-outs-return-to-their-last-spot",
-        "Window layout memory",
-        "Pyreal's popped-out panels always return to their last spot; there is no switch.",
-    ),
-    gap(
-        "interface/window-layout/save-layout-now",
-        "Window layout memory",
-        "Pyreal saves its windows' places by itself, and HUD Layout has its own Save.",
-    ),
-    // Game Client.
-    gap(
-        "game-client/game-window/borderless-windowed",
-        "Game window",
-        "Pyreal has Full Screen, a borderless window over the whole screen, under Pyreal Options. It has no borderless window of a smaller size.",
-    ),
-    gap(
-        "game-client/game-window/",
-        "Game window",
-        "Pyreal has no switch for keeping its window's place for each character.",
-    ),
-    gap(
-        "game-client/performance/background-identify",
-        "Background identify",
-        "Pyreal has one switch for this under Pyreal Options, assessing what is looted. It has no All, Limited and Off levels for what is identified in the background.",
-    ),
-    gap(
-        "game-client/performance/frame-cap-while-patched",
-        "Frame limits",
-        "Pyreal's Low-Power Mode draws a small card and has no frame cap to set.",
-    ),
-    gap(
-        "game-client/performance/",
-        "Frame limits",
-        "Pyreal has no frame rate to set: in the background it draws about ten frames a second by itself, or two with Slow Down in the Background (Pyreal Options).",
-    ),
-    gap(
-        "game-client/disconnects-and-updates/close-client-on-server-disconnect",
-        "Disconnect handling",
-        "Pyreal has no switch to close itself when the server disconnects.",
-    ),
-    gap(
-        "game-client/disconnects-and-updates/",
-        "Held reloads",
-        "Pyreal has no RynthCore engine to reload, so no reload to hold.",
-    ),
-    gap(
-        "game-client/server/",
-        "Server pick",
-        "Pyreal picks its server on the connect screen; it has no server to force for a character.",
-    ),
-    // Hotkeys.
-    gap(
-        "hotkeys/top/insert-key-releases-the-ui",
-        "Insert toggle",
-        "Pyreal has no Insert toggle that passes clicks through its windows.",
-    ),
-    gap(
-        "hotkeys/top/",
-        "Hotkeys editor",
-        "Pyreal binds keys on its own Key Bindings page (Pyreal Options), which has Stop All Automation and Panic. RynthAi's list of actions is not in it.",
-    ),
     // General.
-    gap(
-        "general/starting-up/start-macro-on-login",
-        "Login behaviour",
-        "Pyreal turns back on the features that were on when the character left; it has no switch to start them at every login.",
-    ),
-    gap(
-        "general/starting-up/resume-meta-after-reload",
-        "Login behaviour",
-        "Pyreal always brings a meta's switch back as it was; there is no setting to stop that.",
-    ),
-    gap(
-        "general/starting-up/yield-to-vtank",
-        "VTank",
-        "Pyreal has no VTank to yield to.",
-    ),
-    gap(
-        "general/between-fights/",
-        "Weapons after heals",
-        "Pyreal always puts the weapon back after healing with a caster from the pack; there is no switch for it.",
-    ),
-    gap(
-        "general/safety-stops/",
-        "Component warning",
-        "Pyreal warns on its HUD as components run low; it has no popup warning to switch.",
-    ),
     gap(
         "general/server-features/",
         "Vaulted dungeons",
@@ -880,11 +698,6 @@ pub static GAPS: &[Gap] = &[
     ),
     // Combat.
     gap(
-        "combat/weapon-swaps/",
-        "Weapon swap options",
-        "Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds.",
-    ),
-    gap(
         "combat/line-of-sight/los-debug-log",
         "Line of sight log",
         "Pyreal writes no log of its lines of sight.",
@@ -899,81 +712,17 @@ pub static GAPS: &[Gap] = &[
         "Missile ammo crafting",
         "Pyreal does not craft missile ammunition.",
     ),
-    gap(
-        "combat/native-attack-and-pets/",
-        "Native attack",
-        "Pyreal has no switch for the game's own attack.",
-    ),
-    // Spell Combat.
-    gap(
-        "spell-combat/casting/",
-        "Dispels and mana charges",
-        "RynthAi saves this and its engine never acts on it, so there is nothing to port.",
-    ),
-    // Ranges.
-    gap(
-        "ranges/standard-ranges-yards/",
-        "Approach range",
-        "Pyreal has no approach range (RynthAi's own engine leaves it unread).",
-    ),
-    // Navigation.
-    gap(
-        "navigation/nav-marker-display/route-overlay",
-        "Route overlay",
-        "Pyreal always marks the route on the ground and shows it on the Navigation card.",
-    ),
-    gap(
-        "navigation/nav-marker-display/height-offset",
-        "Marker height",
-        "Pyreal paints its marks onto the ground itself, so they have no height to set.",
-    ),
-    gap(
-        "navigation/nav-marker-display/slope-sink",
-        "Marker height on slopes",
-        "Pyreal paints its marks onto the ground itself, so a slope needs no correction.",
-    ),
-    gap(
-        "navigation/tier-2-tuning/",
-        "Tier 2 movement",
-        "Pyreal has no second movement tier (RynthAi's engine leaves these unread).",
-    ),
-    // Buffing.
     // Looting.
     gap(
         "looting/top/jump",
         "Jump when looting",
         "Neither looter jumps when looting. The walk to a corpse takes its place.",
     ),
-    gap(
-        "looting/loot-timers-ms/",
-        "Loot timers",
-        "Neither looter has this delay. Each pickup waits for the server's answer.",
-    ),
     // Inventory.
-    gap(
-        "inventory/ac-s-own-bags/",
-        "AC's own bags",
-        "Pyreal has no retail bags to switch to.",
-    ),
-    gap(
-        "inventory/salvage/",
-        "Salvage options",
-        "Pyreal sends the salvage request itself and never opens a salvage panel, so there is nothing to switch.",
-    ),
-    gap(
-        "inventory/salvage-timers-ms-first-fast/",
-        "Salvage timers",
-        "These time the clicks in RynthAi's salvage panel. Pyreal opens no panel and waits for the server's answer.",
-    ),
     gap(
         "inventory/giving-and-trading/",
         "Give interval",
         "Pyreal has no give interval to set.",
-    ),
-    gap(
-        "inventory/item-info/",
-        "Item info",
-        "Pyreal prints no line about an item as it is selected, so it has no options for one.",
     ),
     // Diagnostics.
     gap(
@@ -982,24 +731,9 @@ pub static GAPS: &[Gap] = &[
         "Pyreal has no switch to print debug lines to chat.",
     ),
     gap(
-        "diagnostics/logging-debugging/daily-rynthai-log-file",
-        "Logging options",
-        "Pyreal always writes its automation log, one file for each character; there is no daily file or switch.",
-    ),
-    gap(
-        "diagnostics/logging-debugging/",
-        "Logging options",
-        "Pyreal keeps each log under a size by itself, so there is nothing to prune.",
-    ),
-    gap(
         "diagnostics/trace-per-category/",
         "Trace categories",
         "Pyreal has no trace levels for each category.",
-    ),
-    gap(
-        "diagnostics/ui-frame-cost/",
-        "UI frame cost log",
-        "Pyreal's performance panel shows frame times; it has no slow frame log or breakdown.",
     ),
 ];
 

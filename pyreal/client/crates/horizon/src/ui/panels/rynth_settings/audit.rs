@@ -60,8 +60,6 @@ pub fn type_of(row: &Row) -> String {
         }
         Kind::Colour { default } => format!("Color, default #{:06X}", default & 0x00FF_FFFF),
         Kind::Button { caption } => format!("Button \"{caption}\""),
-        Kind::Hotkeys => "Hotkeys editor".to_owned(),
-        Kind::Server => "Server list".to_owned(),
         Kind::Trace => "Trace categories".to_owned(),
         Kind::Section | Kind::Spacer | Kind::Note | Kind::Status => String::new(),
     }

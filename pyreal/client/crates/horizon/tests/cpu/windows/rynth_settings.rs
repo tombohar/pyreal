@@ -30,11 +30,10 @@ use pyreal_rynthai_panel::Setting;
 use super::common::{breaks_text_rules, click_rect, in_world, ruled};
 use crate::Harness;
 
-/// RynthAi's tabs in its order.
-const TABS: [&str; 14] = [
+/// RynthAi's tabs in its order, but for Hotkeys, whose rows Pyreal has no use for.
+const TABS: [&str; 13] = [
     "Interface",
     "Game Client",
-    "Hotkeys",
     "General",
     "Recharge",
     "Combat",
@@ -312,8 +311,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // The group headings stand over the first tab of each group.
     let groups: Vec<(&str, Option<&str>)> = tabs.iter().map(|t| (t.name, t.group)).collect();
     assert_eq!(groups[0].1, Some("RynthCore \u{b7} this PC"));
-    assert_eq!(groups[3].1, Some("RynthAi \u{b7} saved in the profile"));
-    assert_eq!(groups[13].1, Some("Support"));
+    assert_eq!(groups[2].1, Some("RynthAi \u{b7} saved in the profile"));
+    assert_eq!(groups[12].1, Some("Support"));
     assert_eq!(groups.iter().filter(|(_, g)| g.is_some()).count(), 3);
     // RynthAi's schema holds 353 rows a person can set or press, in 64 sections, and Pyreal adds
     // three beside its Arc Clearance: an arrow arc's length, and a spell arc's height and length.
@@ -325,8 +324,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
     // RynthAi's 362, the 13 of Pyreal's own looter section, the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
-    // Pyreal's own No melee on monsters in lava or acid.
-    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1);
+    // Pyreal's own No melee on monsters in lava or acid; less the 107 rows that can never do
+    // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way.
+    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1 - 107);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -336,7 +336,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
                 .count()
         })
         .sum();
-    assert_eq!(sections, 65 + 4);
+    // Less the 11 sections left with no row.
+    assert_eq!(sections, 65 + 4 - 11);
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
     ids.sort_unstable();
@@ -453,9 +454,15 @@ fn a_row_with_nothing_behind_it_is_greyed_and_cannot_be_pressed_or_changed() {
     let (mut h, state) = opened();
     let before_prefs = h.ui.windows.rynthai.state.prefs.clone();
     let mut pressed = 0;
-    for (tab_name, id, part) in
-        greyed_rows(&["Combat", "Looting", "Navigation", "General", "Inventory"])
-    {
+    for (tab_name, id, part) in greyed_rows(&[
+        "Interface",
+        "Recharge",
+        "Combat",
+        "Looting",
+        "General",
+        "Inventory",
+        "Diagnostics",
+    ]) {
         tab(&mut h, &state, tab_name);
         let name = if part.is_empty() {
             id.to_owned()
@@ -476,7 +483,7 @@ fn a_row_with_nothing_behind_it_is_greyed_and_cannot_be_pressed_or_changed() {
         );
         pressed += 1;
     }
-    assert!(pressed > 30, "{pressed} greyed rows pressed");
+    assert!(pressed >= 15, "{pressed} greyed rows pressed");
     assert_eq!(h.ui.windows.rynthai.state.prefs, before_prefs);
 }
 
@@ -486,7 +493,7 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
     tab(&mut h, &state, "Combat");
     h.frame(&state);
     assert!(shows(&h, "Not ported yet"));
-    let name = "combat/weapon-swaps/prefer-dual-wield";
+    let name = "combat/line-of-sight/los-debug-log";
     let r = reach(&mut h, &state, name);
     h.move_to(r.x + 4.0, r.y + 4.0);
     for _ in 0..40 {
@@ -508,7 +515,7 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
             .rynth_settings
             .texts
             .iter()
-            .any(|t| t.starts_with("With the off hand on Auto: dual wield")),
+            .any(|t| t.starts_with("Log each blocked missile target")),
         "{:?}",
         h.ui.windows.rynth_settings.texts
     );
@@ -517,34 +524,22 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
 #[test]
 fn hide_not_ported_rows_leaves_only_the_rows_that_work() {
     let (mut h, state) = opened();
-    tab(&mut h, &state, "Ranges");
+    tab(&mut h, &state, "Diagnostics");
     h.frame(&state);
     assert!(!h.ui.windows.rynth_settings.hide_missing, "off at first");
-    let approach = "ranges/standard-ranges-yards/approach-range box";
-    assert!(find(&h, approach).is_some());
+    let debug = "diagnostics/logging-debugging/debug-to-chat";
+    assert!(find(&h, debug).is_some());
     press(&mut h, &state, "hide not ported");
     h.frame(&state);
     assert!(h.ui.windows.rynth_settings.hide_missing);
-    assert!(find(&h, approach).is_none(), "left out");
-    for id in [
-        "ranges/standard-ranges-yards/disengage-range",
-        "ranges/corpse-acquisition-yards/corpse-min-yd",
-        "ranges/standard-ranges-yards/monster-range",
-        "ranges/standard-ranges-yards/ring-range",
-        "ranges/corpse-acquisition-yards/corpse-max-yd",
-    ] {
-        assert!(find(&h, &format!("{id} box")).is_some(), "{id} kept");
-    }
-    // A tab with nothing ported shows no row at all, and no heading.
-    tab(&mut h, &state, "Hotkeys");
-    h.frame(&state);
+    assert!(find(&h, debug).is_none(), "left out");
     assert!(!shows(&h, "Not ported yet"));
-    assert!(!shows(&h, "Insert Key Releases the UI"));
+    assert!(find(&h, "diagnostics/logging-debugging/log-folder").is_some());
     // Off again, they are back.
     press(&mut h, &state, "hide not ported");
     h.frame(&state);
     assert!(shows(&h, "Not ported yet"));
-    assert!(shows(&h, "Insert Key Releases the UI"));
+    assert!(find(&h, debug).is_some());
 }
 
 #[test]

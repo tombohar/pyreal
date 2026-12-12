@@ -128,7 +128,7 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
         "key Meta (the macro rules)",
         "key Sort",
         "force rebuff",
-        "launcher Lua",
+        "launcher Monsters",
         "launcher Char",
         "report",
         "tab ranges",
@@ -379,7 +379,7 @@ fn a_greyed_control_asks_for_nothing() {
 }
 
 #[test]
-fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
+fn the_ranges_ask_the_client() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     h.ui.windows.automation.view.combat.reach = Some(ReachView {
@@ -424,7 +424,16 @@ fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
         matches!(asked[..], [CombatRequest::Reach(ReachAsk::Blast(m)), ..] if m > 20),
         "{asked:?}"
     );
-    assert!(set(&mut h, "setting Approach range").is_empty());
+    assert!(
+        !h.ui
+            .windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .any(|(n, _)| n == "setting Approach range"),
+        "Approach range is gone"
+    );
 }
 
 #[test]
@@ -1252,7 +1261,7 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
     let item = control(&h, "menu Show Report button");
     click(&mut h, &state, item);
     assert!(!h.ui.windows.rynthai.state.prefs.show_report);
-    control(&h, "menu Pop out");
+    control(&h, "menu Find a feature");
 }
 
 /// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the RynthAi window running,

@@ -102,10 +102,6 @@ pub enum Kind {
     Button {
         caption: &'static str,
     },
-    /// RynthAi's hotkeys editor.
-    Hotkeys,
-    /// RynthAi's server list.
-    Server,
     /// RynthAi's trace categories.
     Trace,
 }
@@ -266,24 +262,6 @@ impl Row {
         when: Cond,
     ) -> Self {
         Self::new(id, Kind::Button { caption }, label, tip, when)
-    }
-
-    pub const fn hotkeys(
-        id: &'static str,
-        label: &'static str,
-        tip: &'static str,
-        when: Cond,
-    ) -> Self {
-        Self::new(id, Kind::Hotkeys, label, tip, when)
-    }
-
-    pub const fn server(
-        id: &'static str,
-        label: &'static str,
-        tip: &'static str,
-        when: Cond,
-    ) -> Self {
-        Self::new(id, Kind::Server, label, tip, when)
     }
 
     pub const fn trace(

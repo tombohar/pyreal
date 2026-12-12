@@ -7,6 +7,12 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Removed
+
+- The RynthSuite Settings window no longer shows RynthAi's settings that can never do anything in Pyreal, that RynthAi itself never reads, or that Pyreal does its own way: 107 greyed rows in all, among them the RynthCore toolbar, hiding the game's own pieces, chat minimal mode, the per-panel text sizes, saved color schemes, most of Window Layout, the game window, frame rate, disconnect, reload and server rows, the Hotkeys tab, Start Macro On Login, Yield to VTank, Weapons Back After Heals (Pyreal always puts the weapon back after buffing or healing with a caster from the pack), Use Native Attack, Prefer Dual Wield, the dispel rows, Approach Range, the marker height rows, Route Overlay, Tier 2 Tuning, the salvage panel and its timers (Pyreal salvages without a panel), Item Info and the UI frame cost rows.
+- The RynthAi dashboard no longer has the Lua launcher, the Map launcher's ACMAPS right-click, Pop out and ACMAPS maps in its Options menu, Approach range in its Ranges drawer, or the Mini Remote's item slots.
+- The Monsters window no longer has the Tier key, the Nether choice under Extra vuln, or the greyed match expression on a monster's own rule. The Items window no longer has the greyed With macro off check or the weapon's element column.
+
 ## [0.5.0-preview.7] - 2026-12-11
 
 ### Added

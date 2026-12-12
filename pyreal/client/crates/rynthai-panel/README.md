@@ -21,26 +21,29 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 
 | Where | Control | Why |
 |---|---|---|
-| Launchers | Lua | No Lua scripts window. |
 | Launchers | Patrol (click) | Walks the dungeon's rooms as Roam an Area does, lap after lap, not along a route laid as RynthAi lays one. |
-| Launchers | Map, right-click (ACMAPS) | No ACMAPS maps. |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
-| Options | Pop out | The dashboard has no title bar to pop it out from, so it stays in the game's window. Other windows pop out on Windows. |
 | Options | Fight the monster I select, Debuff every monster first | No such Auto-Combat switches. |
-| Options | Active gear, ACMAPS maps, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
+| Options | Active gear, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
 | Options | Command buttons | Backed: it opens the Command Buttons window. |
 | Options, Launchers | Trade shop, Buffing, Meta, Rates | No such windows in Pyreal. |
 | Character menu | Quest Timers, Pets, Crafting, Global Inventory | No such windows. |
 | Character menu | Item Count, Characters | Not mapped to a window yet. |
-| Ranges | Monster range, Nav point reach, Ring range, Approach range, Blast | No such settings in Automation. |
+| Ranges | Monster range, Nav point reach, Ring range, Blast | No such settings in Automation. |
 | Ranges | Corpse range | Backed: Auto-Loot's range (metres shown as yards). |
 | Loaded files | Profile, Layout rows | Backed: named profiles in `RynthSuite/<ServerName>/Character/Profiles/`, named layouts (HUD and panel) in `RynthSuite/<ServerName>/Layout/`, the one in use kept per character. Greyed only with no character in the world. |
 | Loaded files | Loot mode star | No rares-only loot mode. |
 | Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded; Pyreal has no loot or meta editor. Save As, Rename and Move to Deleted are backed. |
 | Loaded files | Save, Save As, New, Rename, Move to Deleted (Buffs) | Buff profiles are entries of a list, not files. Open folder (the row's own folder under `RynthSuite/<ServerName>/`: `Nav`, `Loot`, `Meta`, `Buffs`, `Layout`, `Character/Profiles`) and Reload are backed for every row. |
 | Patrol | Avoid lava/acid floors, distance from walls, hazard cells, recorded hazards | Pyreal learns a floor that hurts when it hurts, and its planner keeps its own distance from walls. |
-| Mini Remote | Item slots, Translate | Not in Pyreal. |
+| Mini Remote | Translate | Not in Pyreal. |
 | My settings | Rows of the settings above | Greyed as in their own drawer. |
+
+## Left out because Pyreal does it its own way
+
+The Lua launcher, the Map launcher's ACMAPS right-click, the Options menu's Pop out and ACMAPS
+maps, the Ranges drawer's Approach range (RynthAi's own combat never reads it) and the Mini
+Remote's item slots are not drawn.
 
 ## Where the panel and RynthAi differ
 

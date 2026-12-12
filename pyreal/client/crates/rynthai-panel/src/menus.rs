@@ -22,9 +22,6 @@ use crate::ui::{Face, Ui};
 const PAD: f32 = 5.0;
 const ITEM_H: f32 = 24.0;
 
-/// Pop-out's tooltip line: the window opens docked until the client can pop windows out.
-pub const NOT_YET_POP_OUT: &str = "Not in Pyreal yet. The dashboard stays in the game's window.";
-
 /// What a menu row does.
 #[derive(Debug, Clone)]
 enum Act {
@@ -298,13 +295,6 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Act::None,
         ),
         Item::new(
-            Glyph::ArrowSquareOut,
-            "Pop out",
-            "",
-            &format!("Pop the dashboard out into a window of its own.\n{NOT_YET_POP_OUT}"),
-            Act::None,
-        ),
-        Item::new(
             Glyph::Info,
             "Why is it doing that?",
             "",
@@ -320,13 +310,6 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "",
             "Opens the Items window, which lists the weapons, wands and consumables Combat uses.",
             open_or_none(Window::Items),
-        ),
-        Item::new(
-            Glyph::MapTrifold,
-            "ACMAPS maps",
-            "",
-            "Your own ACMAPS maps of dungeons.",
-            Act::None,
         ),
         Item::new(
             Glyph::Hourglass,

@@ -469,7 +469,7 @@ fn header(
         Glyph::DotsThree,
         (cx, cy),
         t.text,
-        "Options: opacity, size, Find a feature, the Classic look, pop out.",
+        "Options: opacity, size, Find a feature, the Classic look.",
         menu_open,
     ) {
         state.popup = if menu_open {
@@ -1222,12 +1222,7 @@ struct Launcher {
     tip: &'static str,
 }
 
-const LAUNCHERS: [Launcher; 9] = [
-    Launcher {
-        icon: Glyph::FileCode,
-        label: "Lua",
-        tip: "Lua scripts",
-    },
+const LAUNCHERS: [Launcher; 8] = [
     Launcher {
         icon: Glyph::Skull,
         label: "Monsters",
@@ -1241,7 +1236,7 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::MapPin,
         label: "Map",
-        tip: "Dungeon Map (shows while you're in a dungeon).\nRight-click: ACMAPS Maps, your own ACMAPS map of this dungeon.",
+        tip: "Dungeon Map (shows while you're in a dungeon).",
     },
     Launcher {
         icon: Glyph::Globe,
@@ -1274,7 +1269,6 @@ Right-click: the Patrol drawer (settings and routes).",
 /// The window a launcher opens, where it opens one.
 const fn launcher_window(label: &str) -> Option<Window> {
     match label.as_bytes() {
-        b"Lua" => Some(Window::Plugins),
         b"Monsters" => Some(Window::Monsters),
         b"Settings" => Some(Window::Settings),
         b"Map" => Some(Window::DungeonMap),
@@ -1305,7 +1299,7 @@ fn launchers(
         .filter(|l| world || l.label != "World")
         .collect();
     #[allow(clippy::cast_precision_loss)]
-    // LINT-OK: nine at most.
+    // LINT-OK: eight at most.
     let n = shown.len() as f32;
     let bw = w / n;
     let labels = bw >= ui.px(68.0);
@@ -1342,10 +1336,6 @@ fn launchers(
             let mut lines: Vec<&str> = it.collect();
             if let Some(why) = &why {
                 lines.push(why);
-            }
-            if l.label == "Map" {
-                lines.retain(|x| !x.starts_with("Right-click"));
-                lines.push("Right-click: ACMAPS Maps, not in Pyreal yet.");
             }
             ui.tip(head, &lines);
         }

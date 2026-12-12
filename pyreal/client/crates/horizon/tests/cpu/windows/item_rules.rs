@@ -412,23 +412,8 @@ fn stone_tapping_sets_the_rynth_looters_mana_tap() {
         knobs_set(&mut h),
         [("rynth.mana_tap_min", "2499".to_owned())]
     );
-    // With macro off is greyed, saying why.
-    click(&mut h, &state, "with macro off");
-    assert!(knobs_set(&mut h).is_empty());
-    let r = control(&h, "with macro off");
-    h.move_to(r.x + 4.0, r.y + 4.0);
-    for _ in 0..40 {
-        h.frame(&state);
-    }
-    assert!(
-        h.ui.windows
-            .item_rules
-            .texts
-            .iter()
-            .any(|t| t.starts_with("Pyreal stops draining while Auto-Loot is off.")),
-        "{:?}",
-        h.ui.windows.item_rules.texts
-    );
+    // RynthAi's With macro off has no row: Pyreal stops draining while Auto-Loot is off.
+    assert!(find(&h, "with macro off").is_none());
 }
 
 #[test]
@@ -456,13 +441,12 @@ fn stone_tapping_is_greyed_while_pyreals_own_looter_is_picked() {
 }
 
 #[test]
-fn the_weapon_element_is_shown_greyed() {
+fn a_weapon_has_no_element_to_pick() {
     let state = world();
-    let mut h = opened(&state);
-    // The element is read from the weapon: shown, greyed, saying so.
-    click(&mut h, &state, "weapon Fire Axe element");
-    assert!(asked(&mut h).is_empty());
-    assert!(shows(&h, "Fire"));
+    let h = opened(&state);
+    // Pyreal reads a weapon's element from the weapon itself.
+    control(&h, "weapon Fire Axe delete");
+    assert!(find(&h, "weapon Fire Axe element").is_none());
 }
 
 #[test]

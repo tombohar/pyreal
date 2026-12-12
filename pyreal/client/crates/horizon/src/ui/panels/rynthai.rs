@@ -261,13 +261,12 @@ const fn place(w: Window) -> Option<WindowId> {
         | Window::Meta
         | Window::TradeShop
         | Window::ExperienceTracker
-        | Window::Plugins
         | Window::ItemCounts
         | Window::Characters => return None,
     })
 }
 
-const ALL_WINDOWS: [Window; 25] = [
+const ALL_WINDOWS: [Window; 24] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -280,7 +279,6 @@ const ALL_WINDOWS: [Window; 25] = [
     Window::Inventory,
     Window::Items,
     Window::Character,
-    Window::Plugins,
     Window::Spells,
     Window::Quests,
     Window::Fellowship,

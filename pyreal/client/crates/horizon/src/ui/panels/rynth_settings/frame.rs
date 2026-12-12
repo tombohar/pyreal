@@ -373,7 +373,6 @@ impl Pen<'_, '_, '_, '_> {
         let height = match row.kind {
             Kind::Bool { .. } => CHECK_H,
             Kind::Text { .. } => 48.0,
-            Kind::Hotkeys => 84.0,
             Kind::Trace => 52.0,
             _ => LINE_H,
         };
@@ -573,57 +572,6 @@ impl Pen<'_, '_, '_, '_> {
                         None => self.asks.push(Ask::Set(row.id, Val::Bool(true))),
                     }
                 }
-            }
-            Kind::Hotkeys => {
-                let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
-                self.words(line, Face::Narrow11, label_colour, label);
-                let b = Rect::new(
-                    r.x,
-                    row_rect.y + top_line,
-                    ctl_right - r.x,
-                    h - top_line - self.u(4.0),
-                );
-                let _ = self.ui.hit(row.id, b, false);
-                flat::readout(&mut self.ui, b);
-                let line_h = self.u(15.0);
-                let words = [
-                    "RynthAi's list: an action, the keys that run it, Add, Clear and Reset.",
-                    "Pyreal's keys are its own list on the Key Bindings page of Pyreal Options.",
-                ];
-                let key_w = self.u(150.0);
-                for (i, w) in words.iter().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    // LINT-OK: two lines.
-                    let ly = b.y + self.u(6.0) + line_h * i as f32;
-                    let at = Rect::new(b.x + self.u(8.0), ly, b.w - key_w - self.u(24.0), line_h);
-                    self.words(at, Face::Narrow10, t.faint, w);
-                }
-                let open = Rect::new(
-                    b.right() - key_w - self.u(8.0),
-                    (b.y + (b.h - ch) / 2.0).round(),
-                    key_w,
-                    ch,
-                );
-                if flat::key(
-                    &mut self.ui,
-                    "open key bindings",
-                    open,
-                    "Open Pyreal Options",
-                    Look::Plain,
-                ) {
-                    self.asks.push(Ask::Open(WindowId::Options));
-                }
-            }
-            Kind::Server => {
-                let c = ctl(LIST_W, h, self);
-                let label_rect = Rect::new(
-                    r.x,
-                    row_rect.y,
-                    (c.x - r.x - self.u(GAP)).max(self.u(40.0)),
-                    row_rect.h,
-                );
-                self.words(label_rect, Face::Narrow11, label_colour, label);
-                flat::dropdown(&mut self.ui, row.id, c, "(the connect screen picks)", OFF);
             }
             Kind::Trace => {
                 let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
