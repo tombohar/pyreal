@@ -49,6 +49,23 @@ pub const FUME: u8 = 10;
 /// A swamp vent's wisps ([`wisp_of`]): thin threads of its picture's colour rising from the vent,
 /// curling and breaking up as they go, glowing faintly as retail adds its pictures.
 pub const WISP: u8 = 11;
+/// A Shadow heritage's crown smoke ([`crown_of`]): thin dark threads rising from the head, curling
+/// and thinning as they go, laid over what is behind them. `shaders/smoke.wgsl` marches it.
+pub const CROWN: u8 = 12;
+/// The kinds each marched by a pipeline of their own (`puffs.wgsl`'s `PUFF_ONLY`), the others'
+/// code left out of it; the rest share one.
+pub const MARCHED_ALONE: [u8; 4] = [STEAM, SMOKE, HAZE, GAS];
+
+/// Which of [`MARCHED_ALONE`]'s pipelines marches `kind`, if one does.
+#[must_use]
+pub fn marched_alone(kind: u8) -> Option<usize> {
+    MARCHED_ALONE.iter().position(|&k| k == kind)
+}
+/// Each kind's name, by its number.
+pub const KIND_NAMES: [&str; 13] = [
+    "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas", "fume",
+    "wisp", "crown",
+];
 /// A ball's reach over its transform's scale (`puffs.wgsl`'s `PUFF_SIZE`).
 pub const PUFF_SIZE: f32 = 0.85;
 /// How much wider a snow ball is than its particle: the few small puffs of a frost elemental's
@@ -61,7 +78,8 @@ pub const ACID_GLOW_FALLOFF: f32 = 6.0;
 
 /// Whether an emitter makes an acid cloud: a strong green additive sprite (`green`, `additive`)
 /// riding its body (`local`), born endlessly, a few at a time, each living a second or more and
-/// swelling as it goes. A flame puff recoloured green (`flame`, a green brazier's fire) is not.
+/// swelling as it goes. A flame puff recoloured green (`flame`, a green brazier's fire) is not, nor
+/// a picture of light (`light`, a rift's green ball, [`crate::glow::glow_of`]).
 #[must_use]
 #[allow(clippy::fn_params_excessive_bools)] // an emitter's facts, as each caller reads them
 #[allow(clippy::too_many_arguments)]
@@ -69,6 +87,7 @@ pub fn is_acid(
     green: bool,
     additive: bool,
     flame: bool,
+    light: bool,
     endless: bool,
     local: bool,
     scales: (f32, f32),
@@ -78,6 +97,7 @@ pub fn is_acid(
     green
         && additive
         && !flame
+        && !light
         && endless
         && local
         && max_particles >= 3
@@ -92,6 +112,7 @@ pub fn kind_of(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo)
         sprite.tone.green,
         sprite.additive(),
         sprite.fire.is_some(),
+        sprite.glow.is_some(),
         e.total_particles <= 0 && e.total_seconds <= 0.0,
         e.is_parent_local != 0,
         (e.start_scale, e.final_scale),
@@ -522,6 +543,9 @@ const SMOKE_BRIGHTEST: f32 = 0.35;
 /// bodies only, so a chimney's smoke stays its own.
 #[must_use]
 pub fn smoke_of(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo) -> Option<u8> {
+    if let Some(k) = crown_of(sprite.additive(), sprite.colour, sprite.size, e) {
+        return Some(k);
+    }
     let big = e.start_scale.max(e.final_scale) * sprite.size;
     if sprite.additive()
         || e.total_particles > 0
@@ -543,6 +567,54 @@ pub fn smoke_of(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo
     } else {
         None
     }
+}
+
+/// A Shadow heritage's crown smoke: an endless stream riding a body's part of twenty or more small,
+/// dark, laid-over puffs that rise for a second or two, shrinking and fading as they go (the Umbraen
+/// and Penumbraen heads' emitters 0x320009CE and 0x320009CF, picture 0x010043E5, and the other
+/// Shadow bodies' black 0x320009CB and 0x320009CC, picture 0x010043E4). `colour` is its picture's
+/// linear mean and `size` its half width a unit of scale.
+#[must_use]
+pub fn crown_of(
+    additive: bool,
+    colour: Vec3,
+    size: f32,
+    e: &pyreal_animation::data::ParticleEmitterInfo,
+) -> Option<u8> {
+    let s = Stream::of(e);
+    let (max, min) = (colour.max_element(), colour.min_element());
+    let grey = max <= SMOKE_BRIGHTEST && (max - min) <= 0.3 * max.max(1e-4);
+    (!additive
+        && grey
+        && s.endless
+        && !s.light
+        && e.is_parent_local != 0
+        && s.rise > 0.1
+        && s.final_scale < s.start_scale * 0.5
+        && e.final_trans > e.start_trans
+        && s.lifespan <= 2.0
+        && s.start_scale * size < SMOKE_LEAST
+        && e.max_particles >= 20)
+        .then_some(CROWN)
+}
+
+/// A crown smoke ball's reach over its puff's half width at its birth, at its birth and at its
+/// death: it spreads as it rises, where retail's picture shrinks.
+const CROWN_FOOT: f32 = 0.9;
+const CROWN_TOP: f32 = 1.4;
+/// The share of a crown puff's life it takes to come in at the head.
+const CROWN_BIRTH: f32 = 0.08;
+
+/// A crown smoke ball at `age` (0 to 1 of its life) of a puff `half` metres across at its birth
+/// (its half width): its reach, metres, and how much of its retail strength it keeps (none at its
+/// birth, so a ball does not appear in a frame).
+#[must_use]
+pub fn crown_ball(half: f32, age: f32) -> (f32, f32) {
+    let age = age.clamp(0.0, 1.0);
+    (
+        half * (CROWN_FOOT + (CROWN_TOP - CROWN_FOOT) * age),
+        ease(age / CROWN_BIRTH),
+    )
 }
 
 /// Whether a smoke emitter's puffs are drawn into a whirl: each turning about its emitter
@@ -637,14 +709,147 @@ pub fn tint_bits(c: Vec3) -> u32 {
     f(c.x, 31.0) << 11 | f(c.y, 63.0) << 5 | f(c.z, 31.0)
 }
 
+/// How many vapour bodies at most are marched at half size a frame, each in its own slot of
+/// [`half_size`]'s picture, half the frame's size, in rows of [`HALF_COLUMNS`].
+pub const HALF_BODIES: usize = 8;
+pub const HALF_COLUMNS: u32 = 4;
+/// The least share of the screen a body's balls cover (the rectangle round them) for it to be
+/// marched at half size: past it its march costs most.
+pub const HALF_FROM: f32 = 1.0 / 16.0;
+/// The fewest pixels of the frame (3840x2160's half) at which big bodies are marched at half size:
+/// below it a full march costs little and a half one would show.
+pub const HALF_PIXELS: u32 = 3840 * 2160 / 2;
+/// Where a body marched at half size marks its run's word: its slot, one more ([`half_bodies`]).
+pub const HALF_SHIFT: u32 = 28;
+/// An octagon's corners out over the circle it holds (`puffs.wgsl`'s `PUFF_OUTLINE_WIDEN`).
+pub const OUTLINE_WIDEN: f32 = 1.082_392_2;
+
+/// Whether a kind of vapour may be marched at half size: soft vapour (steam, frost mist, haze, gas
+/// and fume) and smoke, not acid's bubbles and drips, snow's grain, a vent's thin wisps, dust's
+/// grains, a whirl's rim or a portal.
+#[must_use]
+pub fn halves(kind: u8) -> bool {
+    matches!(kind, STEAM | FROST | HAZE | GAS | FUME | SMOKE)
+}
+
+/// The size of the picture the half-size bodies are marched into, for a frame `width` by `height`:
+/// [`HALF_BODIES`] slots in rows of [`HALF_COLUMNS`], each half the frame's size rounded up.
+#[must_use]
+pub fn half_size(width: u32, height: u32) -> (u32, u32) {
+    #[allow(clippy::cast_possible_truncation)] // a few
+    let rows = (HALF_BODIES as u32).div_ceil(HALF_COLUMNS);
+    (
+        width.div_ceil(2).max(1) * HALF_COLUMNS,
+        height.div_ceil(2).max(1) * rows,
+    )
+}
+
+/// Where slot `slot` of [`half_size`]'s picture starts for a frame `width` by `height`, pixels.
+#[must_use]
+pub fn half_slot(width: u32, height: u32, slot: u32) -> (u32, u32) {
+    let (w, h) = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
+    (w * (slot % HALF_COLUMNS), h * (slot / HALF_COLUMNS))
+}
+
+/// The share of the screen (0 to 1) the rectangle round balls `balls` (centres and reaches) covers,
+/// seen from `eye` through `view_proj`, as `puffs.wgsl`'s `puff_bounds` draws it: each ball by its
+/// outline (none wholly behind the eye); all of it when the eye is in one or an outline reaches
+/// from in front of the eye to behind it.
+#[must_use]
+pub fn screen_share(balls: &[(Vec3, f32)], eye: Vec3, view_proj: glam::Mat4) -> f32 {
+    let (mut lo, mut hi) = (glam::Vec2::splat(1e9), glam::Vec2::splat(-1e9));
+    for &(at, r) in balls.iter().filter(|(_, r)| *r > 0.0) {
+        let to = at - eye;
+        let d2 = to.length_squared();
+        if d2 <= r * r * 1.0001 {
+            return 1.0;
+        }
+        let d = d2.sqrt();
+        let n = to / d;
+        let centre = at - n * (r * r / d);
+        let rho = r * (1.0 - r * r / d2).sqrt() * OUTLINE_WIDEN;
+        use pyreal_primitives::num::math;
+        let side = if n.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
+        let across = n.cross(side).normalize();
+        let up = n.cross(across);
+        let corners: Vec<glam::Vec4> = (0..8u8)
+            .map(|c| {
+                let a = f32::from(c) * std::f32::consts::FRAC_PI_4;
+                view_proj
+                    * (centre + (across * math::cosf(a) + up * math::sinf(a)) * rho).extend(1.0)
+            })
+            .collect();
+        if corners.iter().all(|h| h.w <= 0.0) {
+            continue;
+        }
+        for h in corners {
+            if h.w <= 0.05 {
+                return 1.0;
+            }
+            let q = glam::Vec2::new(h.x, h.y) / h.w;
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+    }
+    let (lo, hi) = (lo.max(glam::Vec2::NEG_ONE), hi.min(glam::Vec2::ONE));
+    if hi.x <= lo.x || hi.y <= lo.y {
+        return 0.0;
+    }
+    (hi.x - lo.x) * (hi.y - lo.y) / 4.0
+}
+
+/// Which of the vapour bodies `bodies` (each its kind and its balls' centres and reaches) are marched
+/// at half size, seen from `eye` through `view_proj` in a frame of `pixels`: those whose balls cover
+/// [`HALF_FROM`] of the screen or more ([`screen_share`]), the largest first, at most
+/// [`HALF_BODIES`]. Each is its index in `bodies` and the quarter it is marched into.
+#[must_use]
+pub fn half_bodies(
+    bodies: &[(u8, Vec<(Vec3, f32)>)],
+    eye: Vec3,
+    view_proj: glam::Mat4,
+    pixels: u32,
+) -> Vec<(usize, u32)> {
+    if pixels < HALF_PIXELS {
+        return Vec::new();
+    }
+    let mut wide: Vec<(usize, f32)> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, (kind, _))| halves(*kind))
+        .map(|(k, (_, balls))| (k, screen_share(balls, eye, view_proj)))
+        .filter(|&(_, share)| share >= HALF_FROM)
+        .collect();
+    wide.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    wide.into_iter()
+        .take(HALF_BODIES)
+        .zip(0u32..)
+        .map(|((k, _), quarter)| (k, quarter))
+        .collect()
+}
+
+/// Whether a look's volume is drawn once for a setup placed more than once in one place, laid over
+/// itself for each copy ([`crate::particles::twin_key`]): the volumes `puffs.wgsl` marches, not
+/// smoke's, dust's, a whirl's, a crown's or a portal's.
+#[must_use]
+pub fn copies_laid(look: crate::particles::Look) -> bool {
+    matches!(look, crate::particles::Look::Puff(k) if !matches!(k, SMOKE | DUST | VORTEX | GATE | CROWN))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_green_flame_is_no_acid_cloud() {
-        let cloud = |flame| is_acid(true, true, flame, true, true, (0.1, 3.5), 4.0, 32);
+        let cloud = |flame| is_acid(true, true, flame, false, true, true, (0.1, 3.5), 4.0, 32);
         assert!(cloud(false), "an acid elemental's churning cloud");
         assert!(!cloud(true), "a green brazier's flame puffs");
+    }
+
+    #[test]
+    fn a_green_ball_of_light_is_no_acid_cloud() {
+        let cloud = |light| is_acid(true, true, false, light, true, true, (0.1, 5.0), 1.5, 15);
+        assert!(cloud(false), "an acid elemental's churning cloud");
+        assert!(!cloud(true), "a rift's green ball");
     }
 }

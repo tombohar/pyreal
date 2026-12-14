@@ -37,6 +37,9 @@ pub struct HorizonOptions {
     /// the interface at the largest scale the window offers up to 200% ([`crate::scale`]). A
     /// choice the window does not offer is kept, and drawn at once the window offers it.
     pub scale: Option<f32>,
+    /// The mouse pointer's size the player chose, one of [`CURSOR_SIZES`]: a multiple of the size
+    /// the interface scale or the display's own scaling gives it, whichever is larger.
+    pub cursor_size: f32,
     pub screen: StartScreen,
     pub open: Vec<String>,
     pub auto_login: bool,
@@ -60,10 +63,14 @@ pub struct HorizonOptions {
     pub assess_on_hover: bool,
     /// Items that reach the packs, and an opened corpse's contents, are assessed one by one.
     pub assess_looted: bool,
+    /// A record of the character and what it carries is written at each log in and log out.
+    pub character_backup: bool,
     /// A spell bar slot dims when its spell lacks a component or its target is out of range.
     pub spell_dimming: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
     pub combat_ammo: bool,
+    /// Nothing is dragged onto, off or along the spell bars and the shortcut bar.
+    pub bars_locked: bool,
     /// Dual wield attacks swing only the main hand.
     pub dual_wield_main_hand: bool,
     /// The Experience Tracker shows on the HUD, and the rows hidden from it, by key, comma
@@ -74,6 +81,8 @@ pub struct HorizonOptions {
     pub quest_notices_all: bool,
     /// Item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// A skill's tooltip shows how attributes make its base.
+    pub skill_formulas: bool,
     /// Item Counts shows on the HUD.
     pub item_counts: bool,
     /// New loot goes into the packs its rules name.
@@ -86,24 +95,36 @@ pub struct HorizonOptions {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// The Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
-    /// Automation is listed in the Character menu.
-    pub automation_menu: bool,
+    /// RynthSuite's automation and its windows are on; a new player starts with it on.
+    pub rynthsuite: bool,
     /// How many rows the spell bar shows ([`crate::ui::hud::SPELL_ROWS`]).
     pub spell_rows: usize,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether distances are told in metres or in feet.
+    pub distance_units: crate::ui::waypoint::Units,
     /// Whether a route's points are marked on the ground, and how far from the character.
     pub nav_marks: crate::nav_marks::Settings,
+    /// RynthSuite's Theme and the player's own colours.
+    pub rynth_colours: crate::rynth_colours::Settings,
+    /// RynthSuite's views of the land a character can't cross.
+    pub land_view: crate::land_view::Settings,
     /// The radar's rings, markers and land.
     pub awareness: crate::ui::awareness::Settings,
     /// How the chat input line works: Modern or the original game's Classic.
     pub chat_style: crate::ui::chat::ChatStyle,
     /// The interface's colours.
     pub colour_scheme: crate::ui::scheme::ColourScheme,
+    /// Whether windows can be popped out of the game's window, where the host offers it.
+    pub allow_popouts: bool,
+    /// Each character's windows open where it left them, and the ones it left open open again.
+    pub remember_windows: bool,
     /// The keys the interface plays with; `None` until a new player has been asked.
     pub key_layout: Option<KeyLayout>,
+    /// The camera keys turn and tilt the camera the opposite ways.
+    pub inverted_camera_keys: bool,
     /// The log's tabs, the windows that hold them and the windows' places and opacities.
     pub chat: crate::chat_tabs::ChatTabs,
     /// How the log reads: its text size, timestamps, highlights and file.
@@ -121,6 +142,7 @@ impl Default for HorizonOptions {
     fn default() -> Self {
         Self {
             scale: None,
+            cursor_size: 1.0,
             screen: StartScreen::default(),
             open: Vec::new(),
             auto_login: false,
@@ -137,28 +159,37 @@ impl Default for HorizonOptions {
             minimap_rotates: false,
             assess_on_hover: true,
             assess_looted: true,
+            character_backup: true,
             spell_dimming: true,
             combat_ammo: true,
+            bars_locked: false,
             dual_wield_main_hand: false,
             experience_tracker: false,
             experience_tracker_hidden: String::new(),
             quest_notices_all: false,
             compare_worn: false,
+            skill_formulas: false,
             item_counts: false,
             sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
             combat_numbers: crate::ui::combat_numbers::Switches::default(),
             low_health: crate::ui::low_health::LowHealthAt::default(),
             death_recap_opens: false,
-            automation_menu: false,
+            rynthsuite: true,
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
+            distance_units: crate::ui::waypoint::Units::default(),
             nav_marks: crate::nav_marks::Settings::default(),
+            rynth_colours: crate::rynth_colours::Settings::default(),
+            land_view: crate::land_view::Settings::default(),
             awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
+            allow_popouts: popouts_default(cfg!(windows)),
+            remember_windows: true,
             key_layout: Some(KeyLayout::Modern),
+            inverted_camera_keys: false,
             chat: crate::chat_tabs::ChatTabs::default(),
             chat_look: crate::chat_settings::ChatSettings::default(),
             chat_rules: crate::chat_rules::ChatRules::default(),
@@ -175,6 +206,17 @@ impl HorizonOptions {
         self.key_layout.is_none() && self.script.is_empty() && !self.immediate_entry
     }
 
+    /// The layout the keys follow: the one chosen, the default while a new player is still to be
+    /// asked, and Modern in a scripted or captured run.
+    #[must_use]
+    pub fn key_layout_in_effect(&self) -> KeyLayout {
+        match self.key_layout {
+            Some(layout) => layout,
+            None if self.asks_key_layout() => KeyLayout::default(),
+            None => KeyLayout::Modern,
+        }
+    }
+
     /// The camera's settings in effect: the pad's movement scheme in gamepad mode, the
     /// keyboard's otherwise.
     #[must_use]
@@ -187,11 +229,12 @@ impl HorizonOptions {
     }
 }
 
-/// The keys the interface plays with: Pyreal's own, or the original game's.
+/// The keys the interface plays with: Pyreal's own, or the original game's. A new player starts
+/// with Classic; a player whose settings were kept before the layouts came has Modern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeyLayout {
-    #[default]
     Modern,
+    #[default]
     Classic,
 }
 
@@ -260,6 +303,7 @@ impl HorizonOptions {
             match key.trim().to_ascii_lowercase().as_str() {
                 VERSION_KEY => version = value.parse().unwrap_or(0),
                 "scale" => o.scale = parse_scale(value),
+                CURSOR_SIZE_KEY => o.cursor_size = parse_cursor_size(value),
                 "movement" => {
                     if let Some(m) = parse_movement(value) {
                         o.orbit.movement = m;
@@ -294,8 +338,10 @@ impl HorizonOptions {
                 "minimap-rotates" => o.minimap_rotates = parse_switch(value),
                 "assess-on-hover" => o.assess_on_hover = parse_switch(value),
                 "assess-looted" => o.assess_looted = parse_switch(value),
+                CHARACTER_BACKUP_KEY => o.character_backup = parse_switch(value),
                 "spell-dimming" => o.spell_dimming = parse_switch(value),
                 "combat-ammo" => o.combat_ammo = parse_switch(value),
+                BARS_LOCKED_KEY | SPELL_BARS_LOCKED_KEY => o.bars_locked = parse_switch(value),
                 "dual-wield-main-hand" => o.dual_wield_main_hand = parse_switch(value),
                 crate::ui::panels::xp_tracker::ON_KEY => o.experience_tracker = parse_switch(value),
                 crate::ui::panels::xp_tracker::HIDDEN_KEY => {
@@ -305,6 +351,7 @@ impl HorizonOptions {
                     o.quest_notices_all = parse_switch(value);
                 }
                 "compare-worn" => o.compare_worn = parse_switch(value),
+                SKILL_FORMULAS_KEY => o.skill_formulas = parse_switch(value),
                 "item-counts" => o.item_counts = parse_switch(value),
                 "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
@@ -315,13 +362,16 @@ impl HorizonOptions {
                 key if o.combat_numbers.set(key, value) => {}
                 key if o.awareness.set(key, value) => {}
                 key if o.nav_marks.set(key, value) => {}
+                key if o.rynth_colours.set(key, value) => {}
+                key if o.land_view.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         o.low_health = at;
                     }
                 }
                 crate::ui::death_recap::OPENS_KEY => o.death_recap_opens = parse_switch(value),
-                "automation-menu" => o.automation_menu = parse_switch(value),
+                // The Automations switch's key, before it became Enable RynthSuite.
+                RYNTHSUITE_KEY | "automation-menu" => o.rynthsuite = parse_switch(value),
                 "spell-rows" => {
                     if let Some(n) = parse_rows(value) {
                         o.spell_rows = n;
@@ -337,6 +387,11 @@ impl HorizonOptions {
                         o.waypoint_style = s;
                     }
                 }
+                crate::ui::waypoint::UNITS_KEY => {
+                    if let Some(u) = crate::ui::waypoint::Units::from_word(value) {
+                        o.distance_units = u;
+                    }
+                }
                 "chat-input" => {
                     if let Some(s) = crate::ui::chat::ChatStyle::from_word(value) {
                         o.chat_style = s;
@@ -347,6 +402,8 @@ impl HorizonOptions {
                         o.colour_scheme = s;
                     }
                 }
+                POPOUTS_KEY => o.allow_popouts = parse_switch(value),
+                REMEMBER_WINDOWS_KEY => o.remember_windows = parse_switch(value),
                 "key-layout" => {
                     layout_named = true;
                     o.key_layout = if value == KeyLayout::ASK {
@@ -355,6 +412,7 @@ impl HorizonOptions {
                         KeyLayout::from_word(value).or(Some(KeyLayout::Modern))
                     };
                 }
+                INVERTED_CAMERA_KEYS => o.inverted_camera_keys = parse_switch(value),
                 "chat-left" => o.chat_left = crate::ui::channels::parse(value),
                 // Bodies are always drawn smoothly: an older file's switches are read as nothing.
                 "smooth-animation" | "smooth-movement" => {}
@@ -391,6 +449,7 @@ impl HorizonOptions {
         use std::fmt::Write as _;
         let mut text = format!(
             "scale={}
+cursor-size={}
 movement={}
 reverse-x={}
 reverse-y={}
@@ -409,27 +468,34 @@ camera-recentre={}
 minimap-rotates={}
 assess-on-hover={}
 assess-looted={}
+{CHARACTER_BACKUP_KEY}={}
 spell-dimming={}
 combat-ammo={}
+{BARS_LOCKED_KEY}={}
 dual-wield-main-hand={}
 experience-tracker={}
 experience-tracker-hidden={}
 quest-notices-all={}
 compare-worn={}
+{SKILL_FORMULAS_KEY}={}
 item-counts={}
 sort-loot={}
 effects-ending={}
 low-health={}
 death-recap-opens={}
-automation-menu={}
+rynthsuite={}
 spell-rows={}
 status-bar-style={}
 waypoints={}
 chat-input={}
 colour-scheme={}
+{POPOUTS_KEY}={}
+{REMEMBER_WINDOWS_KEY}={}
 key-layout={}
+{INVERTED_CAMERA_KEYS}={}
 ",
             scale_word(self.scale),
+            scale_word(Some(self.cursor_size)),
             movement_word(self.orbit.movement),
             self.orbit.reverse_x,
             self.orbit.reverse_y,
@@ -448,29 +514,42 @@ key-layout={}
             self.minimap_rotates,
             self.assess_on_hover,
             self.assess_looted,
+            self.character_backup,
             self.spell_dimming,
             self.combat_ammo,
+            self.bars_locked,
             self.dual_wield_main_hand,
             self.experience_tracker,
             self.experience_tracker_hidden,
             self.quest_notices_all,
             self.compare_worn,
+            self.skill_formulas,
             self.item_counts,
             self.sort_loot,
             self.effects_ending.word(),
             self.low_health.word(),
             self.death_recap_opens,
-            self.automation_menu,
+            self.rynthsuite,
             self.spell_rows,
             self.status_style.word(),
             self.waypoint_style.word(),
             self.chat_style.word(),
             self.colour_scheme.word(),
+            self.allow_popouts,
+            self.remember_windows,
             self.key_layout.map_or(KeyLayout::ASK, KeyLayout::word),
+            self.inverted_camera_keys,
         );
+        text.push_str(&format!(
+            "{}={}\n",
+            crate::ui::waypoint::UNITS_KEY,
+            self.distance_units.word()
+        ));
         text.push_str(&self.combat_numbers.to_text());
         text.push_str(&self.awareness.to_text());
         text.push_str(&self.nav_marks.to_text());
+        text.push_str(&self.rynth_colours.to_text());
+        text.push_str(&self.land_view.to_text());
         let _ = writeln!(text, "{VERSION_KEY}={VERSION}");
         for (key, value) in self.chat_look.entries() {
             let _ = writeln!(text, "{key}={value}");
@@ -555,32 +634,74 @@ key-layout={}
     }
 }
 
+/// The settings file's word for Inverted Camera Keys.
+pub const INVERTED_CAMERA_KEYS: &str = "inverted-camera-keys";
+
 /// The settings file's version, which says which defaults it was written with.
 pub const VERSION_KEY: &str = "settings-version";
 pub const VERSION: u32 = 2;
 
+/// The Cursor Size's key.
+pub const CURSOR_SIZE_KEY: &str = "cursor-size";
+
+/// The pointer sizes the Cursor Size offers, as multiples of the size the interface and the
+/// display give it.
+pub const CURSOR_SIZES: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
+/// The Allow Window Pop-Outs switch's key.
+pub const POPOUTS_KEY: &str = "window-pop-outs";
+
+/// Whether Allow Window Pop-Outs starts on: on Windows, off elsewhere.
+#[must_use]
+pub const fn popouts_default(windows: bool) -> bool {
+    windows
+}
+
+/// The Remember Open Windows and Positions switch's key.
+pub const REMEMBER_WINDOWS_KEY: &str = "remember-windows";
+
+/// The Show Skill Formulas switch's key.
+pub const SKILL_FORMULAS_KEY: &str = "skill-formulas";
+
+/// The Character Backup switch's key.
+pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
+
+/// The Lock Bars switch's key.
+pub const BARS_LOCKED_KEY: &str = "bars-locked";
+
+/// The key Lock Bars was kept under while it locked the spell bars alone, still read.
+pub const SPELL_BARS_LOCKED_KEY: &str = "spell-bars-locked";
+
+/// The Enable RynthSuite switch's key.
+pub const RYNTHSUITE_KEY: &str = "rynthsuite";
+
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 19] = [
+pub const INTERFACE_KEYS: [&str; 24] = [
     "scale",
+    CURSOR_SIZE_KEY,
     "colour-scheme",
+    POPOUTS_KEY,
+    REMEMBER_WINDOWS_KEY,
     "assess-on-hover",
     "assess-looted",
+    CHARACTER_BACKUP_KEY,
     crate::ui::panels::xp_tracker::ON_KEY,
     crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",
+    SKILL_FORMULAS_KEY,
     "item-counts",
     "sort-loot",
     "effects-ending",
     "low-health",
     "spell-dimming",
     "combat-ammo",
+    BARS_LOCKED_KEY,
     crate::ui::death_recap::OPENS_KEY,
-    "automation-menu",
+    RYNTHSUITE_KEY,
     "status-bar-style",
     "waypoints",
-    crate::nav_marks::ON_KEY,
-    crate::nav_marks::REACH_KEY,
+    crate::ui::waypoint::UNITS_KEY,
 ];
 
 /// A spell bar row count from the settings, held to the rows the spell bar offers.
@@ -595,6 +716,21 @@ pub fn parse_rows(value: &str) -> Option<usize> {
 #[must_use]
 pub fn scale_word(scale: Option<f32>) -> String {
     scale.map_or_else(|| "auto".to_owned(), |s| format!("{}%", s * 100.0))
+}
+
+/// The pointer size a settings file's word names, held between 75% and 300%: 100% for a word it
+/// cannot read.
+#[must_use]
+pub fn parse_cursor_size(value: &str) -> f32 {
+    let value = value.trim();
+    value
+        .strip_suffix('%')
+        .map_or_else(
+            || value.parse::<f32>().ok(),
+            |p| p.trim().parse::<f32>().ok().map(|p| p / 100.0),
+        )
+        .filter(|n| n.is_finite())
+        .map_or(1.0, |n| n.clamp(0.75, 3.0))
 }
 
 /// The interface scale a settings file's word names, held between 0.5 and 3: `None` for `auto`,
@@ -668,18 +804,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_automation_menu_is_off_by_default_and_an_older_file_reads_as_off() {
-        assert!(!HorizonOptions::default().automation_menu);
-        assert!(!HorizonOptions::parse("death-recap-opens=true\n").automation_menu);
-        assert!(HorizonOptions::parse("automation-menu=true\n").automation_menu);
-        let shown = HorizonOptions {
-            automation_menu: true,
+    fn window_pop_outs_start_on_only_on_windows() {
+        assert!(popouts_default(true));
+        assert!(!popouts_default(false));
+        assert_eq!(HorizonOptions::default().allow_popouts, cfg!(windows));
+        assert_eq!(HorizonOptions::parse("").allow_popouts, cfg!(windows));
+    }
+
+    #[test]
+    fn a_saved_window_pop_outs_choice_wins_over_the_platform_default() {
+        let on = HorizonOptions::parse(&format!("{POPOUTS_KEY}=true\n"));
+        let off = HorizonOptions::parse(&format!("{POPOUTS_KEY}=false\n"));
+        assert!(on.allow_popouts && !off.allow_popouts);
+        let o = HorizonOptions {
+            allow_popouts: !cfg!(windows),
             ..HorizonOptions::default()
         };
-        assert!(shown.to_text().contains("automation-menu=true"));
-        assert!(HorizonOptions::parse(&shown.to_text()).automation_menu);
+        assert_eq!(
+            HorizonOptions::parse(&o.to_text()).allow_popouts,
+            !cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn rynthsuite_is_on_by_default_and_the_old_automations_key_still_turns_it_on() {
+        assert!(HorizonOptions::default().rynthsuite);
+        assert!(HorizonOptions::parse("death-recap-opens=true\n").rynthsuite);
+        assert!(HorizonOptions::parse("rynthsuite=true\n").rynthsuite);
+        let old = HorizonOptions::parse("automation-menu=true\nchat-automation-window=3\n");
+        assert!(old.rynthsuite);
+        let text = old.to_text();
+        assert!(text.contains("rynthsuite=true"));
+        assert!(!text.contains("automation-menu") && !text.contains("chat-automation-window"));
+        assert!(HorizonOptions::parse(&text).rynthsuite);
         assert!(HorizonOptions::interface_defaults()
-            .contains(&("automation-menu".to_owned(), "false".to_owned())));
+            .contains(&("rynthsuite".to_owned(), "true".to_owned())));
+    }
+
+    #[test]
+    fn a_saved_rynthsuite_off_wins_over_the_default() {
+        assert!(!HorizonOptions::parse("rynthsuite=false\n").rynthsuite);
+        let off = HorizonOptions {
+            rynthsuite: false,
+            ..HorizonOptions::default()
+        };
+        assert!(!HorizonOptions::parse(&off.to_text()).rynthsuite);
+        // The old key's "off" is a saved choice too.
+        assert!(!HorizonOptions::parse("automation-menu=false\n").rynthsuite);
+    }
+
+    #[test]
+    fn lock_spell_bars_kept_under_its_old_key_stays_on_as_lock_bars() {
+        assert!(!HorizonOptions::default().bars_locked);
+        let old = HorizonOptions::parse("spell-bars-locked=true\n");
+        assert!(old.bars_locked);
+        let text = old.to_text();
+        assert!(text.contains("bars-locked=true\n"));
+        assert!(!text.contains("spell-bars-locked"));
+        assert!(HorizonOptions::parse(&text).bars_locked);
     }
 
     #[test]
@@ -799,7 +981,14 @@ camera-height=lots",
     fn a_new_player_is_asked_for_a_key_layout_and_an_existing_one_keeps_modern() {
         let missing =
             std::env::temp_dir().join(format!("pyreal-no-horizon-{}.txt", std::process::id()));
-        assert_eq!(HorizonOptions::load(&missing).key_layout, None);
+        let new = HorizonOptions::load(&missing);
+        assert_eq!(new.key_layout, None);
+        assert_eq!(new.key_layout_in_effect(), KeyLayout::Classic);
+        let captured = HorizonOptions {
+            immediate_entry: true,
+            ..new
+        };
+        assert_eq!(captured.key_layout_in_effect(), KeyLayout::Modern);
         assert_eq!(
             HorizonOptions::parse("scale=1.5").key_layout,
             Some(KeyLayout::Modern)
@@ -815,6 +1004,19 @@ camera-height=lots",
             HorizonOptions::parse("key-layout=sideways").key_layout,
             Some(KeyLayout::Modern)
         );
+    }
+
+    #[test]
+    fn the_camera_keys_are_not_inverted_until_the_player_turns_it_on_and_it_is_kept() {
+        assert!(!HorizonOptions::default().inverted_camera_keys);
+        assert!(!HorizonOptions::parse("scale=1.5").inverted_camera_keys);
+        for on in [false, true] {
+            let o = HorizonOptions {
+                inverted_camera_keys: on,
+                ..HorizonOptions::default()
+            };
+            assert_eq!(HorizonOptions::parse(&o.to_text()).inverted_camera_keys, on);
+        }
     }
 
     #[test]
@@ -852,6 +1054,34 @@ camera-height=lots",
         );
         assert_eq!(parse_scale("auto"), None);
         assert_eq!(parse_scale("900%"), Some(3.0));
+    }
+
+    #[test]
+    fn the_cursor_size_is_100_until_one_is_chosen_and_each_reads_back() {
+        let fresh = HorizonOptions::default();
+        assert!((fresh.cursor_size - 1.0).abs() < f32::EPSILON);
+        assert!(fresh.to_text().lines().any(|l| l == "cursor-size=100%"));
+        for chosen in CURSOR_SIZES {
+            let o = HorizonOptions {
+                cursor_size: chosen,
+                ..HorizonOptions::default()
+            };
+            let back = HorizonOptions::parse(&o.to_text()).cursor_size;
+            assert!((back - chosen).abs() < 1e-6, "{chosen}");
+        }
+        assert!((parse_cursor_size("150%") - 1.5).abs() < f32::EPSILON);
+        assert!(
+            (parse_cursor_size("2.00") - 2.0).abs() < f32::EPSILON,
+            "as the page sends it"
+        );
+        assert!((parse_cursor_size("900%") - 3.0).abs() < f32::EPSILON);
+        assert!((parse_cursor_size("50%") - 0.75).abs() < f32::EPSILON);
+        for unread in ["huge", "auto"] {
+            assert!(
+                (parse_cursor_size(unread) - 1.0).abs() < f32::EPSILON,
+                "{unread}"
+            );
+        }
     }
 
     #[test]
@@ -1000,5 +1230,18 @@ noise
         let odd = HorizonOptions::parse("gamepad-dead-zone=0.9\ngamepad-camera-speed=fast");
         assert!((odd.pad.dead_zone - crate::pad::DEAD_ZONE_RANGE.1).abs() < 1e-6);
         assert!((odd.pad.camera_speed - d.camera_speed).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_distance_units_are_read_and_written() {
+        use crate::ui::waypoint::Units;
+        assert_eq!(HorizonOptions::default().distance_units, Units::Metric);
+        let o = HorizonOptions::parse("distance-units=imperial\n");
+        assert_eq!(o.distance_units, Units::Imperial);
+        assert_eq!(
+            HorizonOptions::parse(&o.to_text()).distance_units,
+            Units::Imperial
+        );
+        assert!(o.to_text().contains("distance-units=imperial"));
     }
 }

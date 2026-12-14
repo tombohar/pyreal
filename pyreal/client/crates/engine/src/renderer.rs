@@ -19,9 +19,33 @@ pub const MOTION: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 pub const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// What the mirrors show, kept a frame (rgb, scene units; a: view depth).
+const MIRROR_HISTORY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The most mirror pixels traced a frame; past them the mirrors show the frame and the probes.
+const MIRROR_PIXELS: u64 = 1 << 21;
+/// The mirror trace's dispatch before its pixels are found: none across, one down and deep, none
+/// found.
+const MIRROR_ARGS_RESET: [u32; 4] = [0, 1, 1, 0];
 /// The order-independent translucency's weighted sum and revealage.
 pub const OIT_ACCUM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const OIT_REVEAL: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+/// The light the translucent pass's draws added at their own brightness whatever the exposure
+/// (pre-exposed luma), which the exposure leaves out: summed from additive draws, laid over by
+/// blended ones by their coverage.
+pub const ADDED: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+const ADDED_OVER: wgpu::BlendState = wgpu::BlendState::ALPHA_BLENDING;
+const ADDED_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 /// A target drawn into and read, `width` by `height`.
 fn plain_target(
@@ -44,6 +68,7 @@ fn plain_target(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -120,7 +145,7 @@ pub mod source {
     #[must_use]
     pub fn forward() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             gbuffer(),
             include_str!("shaders/sun_shadow.wgsl"),
             include_str!("shaders/lamp_types.wgsl"),
@@ -137,6 +162,7 @@ pub mod source {
             include_str!("shaders/blobs.wgsl"),
             include_str!("shaders/puffs.wgsl"),
             include_str!("shaders/smoke.wgsl"),
+            include_str!("shaders/crown.wgsl"),
             include_str!("shaders/gates.wgsl"),
             include_str!("shaders/beacons.wgsl"),
             include_str!("shaders/beams.wgsl"),
@@ -392,6 +418,23 @@ pub fn graph_decl() -> GraphDecl {
             PassDecl::new("probes", PassKind::Compute)
                 .reads(&["rays", "lamps", "materials", "vertices"])
                 .writes(&["probes"]),
+            PassDecl::new("mirror find", PassKind::Compute)
+                .reads(&["depth", "surface", "ids", "materials"])
+                .writes(&["mirror-pixels"]),
+            PassDecl::new("mirror rays", PassKind::Compute)
+                .reads(&[
+                    "depth",
+                    "normal",
+                    "surface",
+                    "ids",
+                    "rays",
+                    "lamps",
+                    "materials",
+                    "vertices",
+                    "probes",
+                    "mirror-pixels",
+                ])
+                .writes(&["mirror-rays"]),
             PassDecl::new("ripples", PassKind::Compute)
                 .reads(&["land"])
                 .writes(&["ripples"]),
@@ -418,6 +461,23 @@ pub fn graph_decl() -> GraphDecl {
                     "trails",
                 ])
                 .writes(&["hdr", "reactive"]),
+            PassDecl::new("mirrors", PassKind::Render)
+                .reads(&[
+                    "hdr",
+                    "albedo",
+                    "normal",
+                    "surface",
+                    "depth",
+                    "ids",
+                    "materials",
+                    "lamps",
+                    "clusters",
+                    "lamp-shadows",
+                    "mirror-rays",
+                    "ao",
+                    "probes",
+                ])
+                .writes(&["hdr", "mirror-history"]),
             PassDecl::new("water depth", PassKind::Render)
                 .reads(&["depth", "surface", "ids", "land"])
                 .writes(&["water-depth", "motion"]),
@@ -454,6 +514,21 @@ pub fn graph_decl() -> GraphDecl {
                     "probes",
                 ])
                 .writes(&["hdr", "depth"]),
+            PassDecl::new("haze", PassKind::Render)
+                .reads(&["depth", "hdr", "particles"])
+                .writes(&["hdr"]),
+            PassDecl::new("vapour half", PassKind::Render)
+                .reads(&[
+                    "depth",
+                    "materials",
+                    "sky-tables",
+                    "particles",
+                    "shadow-atlas",
+                    "lamps",
+                    "clusters",
+                    "probes",
+                ])
+                .writes(&["vapour"]),
             PassDecl::new("translucent", PassKind::Render)
                 .reads(&[
                     "draw-args",
@@ -468,8 +543,9 @@ pub fn graph_decl() -> GraphDecl {
                     "clusters",
                     "probes",
                     "reactive",
+                    "vapour",
                 ])
-                .writes(&["hdr", "oit", "reactive"]),
+                .writes(&["hdr", "oit", "reactive", "added"]),
             PassDecl::new("translucent objects", PassKind::Render)
                 .reads(&["draw-args", "visible", "depth", "materials", "objects"])
                 .writes(&["objects"]),
@@ -506,13 +582,13 @@ pub fn graph_decl() -> GraphDecl {
                 ])
                 .writes(&["hdr", "reactive", "motion", "objects"]),
             PassDecl::new("exposure", PassKind::Compute)
-                .reads(&["hdr"])
+                .reads(&["hdr", "added"])
                 .writes(&["exposure"]),
             PassDecl::new("bloom", PassKind::Compute)
                 .reads(&["hdr", "depth"])
                 .writes(&["bloom"]),
             PassDecl::new("tonemap", PassKind::Render)
-                .reads(&["hdr", "bloom", "exposure", "depth", "objects"])
+                .reads(&["hdr", "bloom", "exposure", "depth", "objects", "ids"])
                 .writes(&["ldr"]),
             PassDecl::new("world marks", PassKind::Render)
                 .reads(&["depth", "ui"])
@@ -565,7 +641,8 @@ pub fn graph_decl() -> GraphDecl {
             "ui",
             "particles",
         ],
-        exported: vec!["motion", "ids", "output"],
+        // The mirrors' history is read by the next frame's lighting.
+        exported: vec!["motion", "ids", "output", "mirror-history"],
     }
 }
 
@@ -661,6 +738,14 @@ pub struct View<'a> {
 
 /// The object shader's overrides for the slim pipelines (`gbuffer.wgsl`): no faces, no stone.
 const SLIM_OBJECTS: &[(&str, f64)] = &[("HAS_FACE", 0.0), ("HAS_PROJECTED", 0.0)];
+/// `puffs.wgsl`'s `PUFF_ONLY` for each of [`crate::puffs::MARCHED_ALONE`].
+#[allow(clippy::cast_lossless)] // a kind's number, in a const
+const PUFF_ALONE: [&[(&str, f64)]; 4] = [
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[0] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[1] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[2] as f64)],
+    &[("PUFF_ONLY", crate::puffs::MARCHED_ALONE[3] as f64)],
+];
 
 /// The drawn pixels a level's mean triangle edge must cover before it gives way to the next: the
 /// detail Object Detail asks for past the game's own distances, never finer than the picture can
@@ -782,11 +867,13 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 1984;
+pub const FRAME_SIZE: u64 = 4656;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
-/// Where the navigation marks lie in the frame uniform: last, after the pictures' mip bias.
+/// Where the navigation marks lie in the frame uniform: after the pictures' mip bias.
 const NAV_AT: usize = 1456;
+/// Where the land's passability lies in the frame uniform: last, after the navigation marks.
+const LAND_AT: usize = 3520;
 /// The most shadows' pools of darkness a frame lays.
 pub const UMBRAE: usize = 8;
 /// A shadow's pool of darkness's radius, metres.
@@ -857,6 +944,16 @@ pub mod flags {
     pub const WEBS: u32 = 16384;
     pub const DISTANT: u32 = 32768;
     pub const PARTICLES_ONCE: u32 = 65536;
+    /// The marched vapour lit without the lamps ([`crate::diagnose`]).
+    pub const VAPOUR_DARK: u32 = 131_072;
+    /// The mirrors' rays were traced (`probes.wgsl` `mirror`).
+    pub const MIRROR_RAYS: u32 = 262_144;
+    /// Last frame's picture is in the scene copy (none after the targets are made anew).
+    pub const LAST_FRAME: u32 = 524_288;
+    /// Metal and mirrors mirror nothing round them ([`crate::diagnose`]'s `mirrors`).
+    pub const NO_MIRRORS: u32 = 1_048_576;
+    /// Retail's acid is drawn as ooze (`SurfaceKind::Ooze`): water is drawn as water.
+    pub const OOZE: u32 = 2_097_152;
 }
 
 /// The surfaces' depth, each on its own so its cost and its look can be told
@@ -1014,7 +1111,7 @@ pub struct WaypointMark {
 }
 
 /// The most navigation marks a frame lays: the frame uniform holds this many.
-pub const NAV_MARKS: usize = 16;
+pub const NAV_MARKS: usize = 64;
 
 /// The picture inside a navigation mark's ring, by what its route point does there
 /// (`tonemap.wgsl`'s `NAV_GLYPH_` codes).
@@ -1054,13 +1151,35 @@ pub struct NavMarkDraw {
     pub next: bool,
     /// A trail runs on the ground from the mark before it in [`NavMarks::marks`] to it.
     pub joined: bool,
+    /// That trail lies on the drawn land under it rather than along the line between its ends.
+    pub draped: bool,
+    /// How thick its ring's lines and the trail to it are, as a share of the usual; 0 for the
+    /// usual.
+    pub ring_weight: f32,
+    pub trail_weight: f32,
+}
+
+/// A line weight in the frame's sixteen bits: sixty-fourths of the usual.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn nav_weight(share: f32) -> u32 {
+    (share.clamp(0.0, 16.0) * 64.0).round() as u32
 }
 
 /// The navigation marks laid this frame: the first `count` of `marks`, in the route's order.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavMarks {
     pub marks: [NavMarkDraw; NAV_MARKS],
     pub count: usize,
+}
+
+impl Default for NavMarks {
+    fn default() -> Self {
+        Self {
+            marks: [NavMarkDraw::default(); NAV_MARKS],
+            count: 0,
+        }
+    }
 }
 
 impl NavMarks {
@@ -1103,13 +1222,99 @@ impl NavMarks {
             places[i] = m.at.extend(radius).to_array();
             styles[i] = [
                 m.colour,
-                (m.glyph & 0xFF) | (u32::from(m.next) << 8) | (u32::from(m.joined) << 9),
+                (m.glyph & 0xFF)
+                    | (u32::from(m.next) << 8)
+                    | (u32::from(m.joined) << 9)
+                    | (u32::from(m.draped) << 10),
                 m.heading.to_bits(),
-                0,
+                nav_weight(m.ring_weight) | nav_weight(m.trail_weight) << 16,
             ];
         }
         #[allow(clippy::cast_possible_truncation)] // at most NAV_MARKS
         ([laid.len() as u32, 0, 0, 0], places, styles)
+    }
+}
+
+/// Land cells along a side of the land's passability grid.
+pub const LAND_SIDE: usize = 16;
+
+/// What a body makes of a triangle in [`LandShade::cells`]: none drawn, floor, wading water,
+/// too steep, water that stops it.
+pub mod land_kind {
+    pub const NONE: u32 = 0;
+    pub const FLOOR: u32 = 1;
+    pub const WADE: u32 = 2;
+    pub const STEEP: u32 = 3;
+    pub const WATER: u32 = 4;
+}
+
+/// The land's passability laid on the drawn ground: a grid of land cells, each its two triangles'
+/// kinds and walls, coloured in the tone map wherever the ground or water is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandShade {
+    /// Where the grid's south-west corner lies, render space; its cells run east, then north.
+    pub origin: glam::Vec2,
+    /// Each cell's word ([`land_cell`]), `LAND_SIDE * east + north`.
+    pub cells: [u32; LAND_SIDE * LAND_SIDE],
+    /// The colours of floor, wading water, steep ground and water that stops a body, packed
+    /// `0xAABBGGRR` as [`Selection::colour`] is.
+    pub colours: [u32; 4],
+    /// How opaque the rim of ground a body can't cross is drawn in its own colour, 0 to 1; 0 for
+    /// none.
+    pub outline: f32,
+    /// Drawn at all.
+    pub on: bool,
+}
+
+impl Default for LandShade {
+    fn default() -> Self {
+        Self {
+            origin: glam::Vec2::ZERO,
+            cells: [0; LAND_SIDE * LAND_SIDE],
+            colours: [0; 4],
+            outline: 0.0,
+            on: false,
+        }
+    }
+}
+
+/// A land cell's word: bit 0 its diagonal runs south-west to north-east, then each triangle's
+/// kind ([`land_kind`]) in three bits, then each one's walls, a bit an edge.
+#[must_use]
+pub fn land_cell(sw_to_ne: bool, kinds: [u32; 2], walls: [u8; 2]) -> u32 {
+    u32::from(sw_to_ne)
+        | (kinds[0] & 7) << 1
+        | (kinds[1] & 7) << 4
+        | u32::from(walls[0] & 7) << 7
+        | u32::from(walls[1] & 7) << 10
+}
+
+impl LandShade {
+    /// The frame uniform's rows for it: where the grid lies and its cell's side (0 while it is
+    /// off), the colours and the rim's opacity, then the cells four to a row.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // a side of sixteen
+    pub fn frame_rows(&self) -> ([f32; 4], [u32; 8], [[u32; 4]; LAND_SIDE * LAND_SIDE / 4]) {
+        let size = if self.on { 24.0 } else { 0.0 };
+        let c = self.colours;
+        let mut rows = [[0; 4]; LAND_SIDE * LAND_SIDE / 4];
+        for (i, w) in self.cells.iter().enumerate() {
+            rows[i / 4][i % 4] = *w;
+        }
+        (
+            [self.origin.x, self.origin.y, size, LAND_SIDE as f32],
+            [
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                self.outline.clamp(0.0, 1.0).to_bits(),
+                0,
+                0,
+                0,
+            ],
+            rows,
+        )
     }
 }
 
@@ -1118,12 +1323,15 @@ pub const NAV_MARK_PIXELS: f32 = 9.0;
 
 /// A navigation mark's radius `radius` for a camera `distance` metres off with vertical field of
 /// view `fov_y` on a target `height` pixels tall: as asked near by, grown far off to stay
-/// [`NAV_MARK_PIXELS`] wide.
+/// [`NAV_MARK_PIXELS`] wide. A mark of no radius has no ring (a trail's end) and stays so.
 #[must_use]
 pub fn nav_mark_radius(radius: f32, distance: f32, fov_y: f32, height: u32) -> f32 {
     #[allow(clippy::cast_precision_loss)] // target sizes are a few thousand
     let per_px =
         distance * 2.0 * pyreal_primitives::num::math::tanf(fov_y * 0.5) / height.max(1) as f32;
+    if radius <= 0.0 {
+        return 0.0;
+    }
     radius.max(NAV_MARK_PIXELS * per_px)
 }
 
@@ -1144,7 +1352,10 @@ struct Targets {
     width: u32,
     height: u32,
     views: [wgpu::TextureView; 8],
-    lighting_group: wgpu::BindGroup,
+    /// The lighting's G-buffer, each reading the other's mirror history ([`Self::mirror_history`]).
+    lighting_groups: [wgpu::BindGroup; 2],
+    /// What the mirrors showed, written by turns: one this frame, the other last frame's.
+    mirror_history: [wgpu::TextureView; 2],
     tonemap_group: wgpu::BindGroup,
     /// The depth pyramid: its level-0 size, its levels, one bind group per level it is built in,
     /// and the cull pass's view of the whole.
@@ -1156,6 +1367,8 @@ struct Targets {
     light_group: wgpu::BindGroup,
     /// The lamps' ray-traced shadows, half size.
     lamp_shadow: wgpu::TextureView,
+    /// What the mirrors' traced rays met (`mirror_rays`).
+    mirror_rays: wgpu::TextureView,
     /// The ambient occlusion's search, half size.
     gtao_group: wgpu::BindGroup,
     /// Its gathering over the frames and its blur, by which history is last frame's.
@@ -1179,6 +1392,10 @@ struct Targets {
     behind_view: wgpu::TextureView,
     water_merge_group: wgpu::BindGroup,
     ice_group: wgpu::BindGroup,
+    /// The big vapour bodies marched at half size, each in a quarter ([`crate::puffs::half_size`]),
+    /// and the lights' group they are marched with (its own picture left out).
+    vapour_view: wgpu::TextureView,
+    vapour_light_group: wgpu::BindGroup,
     /// The order-independent translucency's sum and revealage, and the pass laying it over.
     oit_views: [wgpu::TextureView; 3],
     oit_group: wgpu::BindGroup,
@@ -1187,8 +1404,13 @@ struct Targets {
     prev_ids: wgpu::Texture,
     reactive: wgpu::Texture,
     reactive_view: wgpu::TextureView,
+    /// The translucent pass's added light ([`ADDED`]).
+    added_view: wgpu::TextureView,
     // Kept alive with their views.
     textures: Vec<wgpu::Texture>,
+    /// Every texture made with them, and the vapour picture's share of it, bytes.
+    bytes: u64,
+    vapour_bytes: u64,
 }
 
 const T_ALBEDO: usize = 0;
@@ -1265,6 +1487,9 @@ pub struct Renderer {
     shadow_cmp: wgpu::Sampler,
     /// Where the weather's shelter map stands this frame, when it is drawn.
     pub shelter: Option<crate::weather::Shelter>,
+    /// The map kept for the lying snow alone, and the frames since it was drawn: none to keep
+    /// once render space moves.
+    pub shelter_kept: Option<(crate::weather::Shelter, u32)>,
     shelter_pipeline: wgpu::RenderPipeline,
     light_layout: wgpu::BindGroupLayout,
     /// The world's ray-tracing structures, on a device with ray queries.
@@ -1277,6 +1502,8 @@ pub struct Renderer {
     /// calibration only; the probes where the device has ray queries).
     pub ambient_occlusion: bool,
     pub bounce: bool,
+    /// Whether the mirrors trace rays for what the frame does not show (with the probes).
+    pub mirror_rays: bool,
     gtao_pipeline: wgpu::ComputePipeline,
     gtao_layout: wgpu::BindGroupLayout,
     ao_gather_pipeline: wgpu::ComputePipeline,
@@ -1287,6 +1514,10 @@ pub struct Renderer {
     ao_params: wgpu::Buffer,
     /// The occlusion's frames gathered since its history was last good.
     pub(crate) ao_frames: u32,
+    /// Which mirror history the lighting writes this frame.
+    mirror_turn: usize,
+    /// Whether the scene copy holds last frame's picture: not since the targets were made anew.
+    last_frame_ok: bool,
     /// The volumetric clouds' pass.
     clouds: crate::clouds::Clouds,
     probe_buffer: wgpu::Buffer,
@@ -1294,6 +1525,16 @@ pub struct Renderer {
     /// The lamps the probes' rays are lit by ([`crate::lamps::probe_lamps`]).
     probe_lamps: wgpu::Buffer,
     probe_pipeline: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
+    /// The mirrors' rays, the probes' group second and the G-buffer's fourth: the pixels to trace
+    /// found, then traced.
+    mirror_pipeline: Option<(
+        wgpu::ComputePipeline,
+        wgpu::ComputePipeline,
+        wgpu::BindGroupLayout,
+    )>,
+    mirror_list: wgpu::Buffer,
+    mirror_args: wgpu::Buffer,
+    mirror_found: wgpu::Buffer,
     /// The probes' frames traced so far, and the grid's first cell.
     pub probe_frames: u32,
     /// Whether the lamps are lit per pixel.
@@ -1434,10 +1675,14 @@ pub struct Renderer {
     slim_pipelines: Vec<(PipelineKind, wgpu::RenderPipeline)>,
     lighting_layout: wgpu::BindGroupLayout,
     lighting_pipeline: wgpu::RenderPipeline,
+    /// What the mirrors mirror, over the lit picture (`lighting.wgsl` `fs_mirrors`).
+    mirrors_pipeline: wgpu::RenderPipeline,
     tonemap_layout: wgpu::BindGroupLayout,
     tonemap_pipeline: wgpu::RenderPipeline,
     targets: Option<Targets>,
     prev_view_proj: Option<Mat4>,
+    /// Last frame's jitter, device coordinates, which its pictures were drawn shifted by.
+    prev_jitter: glam::Vec2,
     /// The frames laid into the clouds' history since it was last started afresh.
     cloud_history: u32,
     /// The timed frames read back when the dynamic resolution last looked.
@@ -1465,6 +1710,8 @@ pub struct Renderer {
     pub tele: Option<TeleMark>,
     /// The navigation marks: rings on the ground at a route's points, while one is shown.
     pub nav: NavMarks,
+    /// The land's passability on the ground, off unless asked for.
+    pub land_shade: LandShade,
     /// The mud picture the bed is drawn with under water drawn as water: its slot and repeats a
     /// metre ([`crate::world::set_bed_picture`]).
     pub bed: Option<(u32, f32)>,
@@ -1472,6 +1719,13 @@ pub struct Renderer {
     /// metre (also
     /// [`crate::world::set_bed_picture`]'s).
     pub cliff_rock: Option<(u32, f32)>,
+    /// Wear Patterns' stains laid faintly over dungeons' rooms, buildings' rooms, their outside
+    /// walls and their roofs ([`crate::wear_patterns`]): each its picture's slot, how much it
+    /// darkens at its darkest (0 to 1, as a layer's opacity over sRGB; 0 for none), the metres
+    /// between its stamps and its flags (`WEATHER_*` in gbuffer.wgsl).
+    pub weathering: [(u32, f32, f32, u32); 4],
+    /// Wear Patterns' pictures' slots once uploaded, in [`Self::weathering`]'s order.
+    pub wear_slots: Option<[u32; 4]>,
     /// Translucent surfaces and particles drawn order-independently (weighted, blended) rather
     /// than sorted.
     pub oit: bool,
@@ -1500,8 +1754,15 @@ pub struct Renderer {
     /// Liquid balls ([`crate::particles::Look::Blob`]).
     blob_pipeline: wgpu::RenderPipeline,
     haze_pipeline: wgpu::RenderPipeline,
-    /// Vapour, a volume a body ([`crate::particles::Look::Puff`]).
+    /// Vapour, a volume a body ([`crate::particles::Look::Puff`]): in the ice stage, and among the
+    /// sorted translucent.
     puff_pipeline: wgpu::RenderPipeline,
+    /// The big vapour bodies marched at half size ([`crate::puffs::half_bodies`]).
+    puff_half_pipeline: wgpu::RenderPipeline,
+    puff_sorted_pipeline: wgpu::RenderPipeline,
+    /// [`crate::puffs::MARCHED_ALONE`]'s pipelines, at half size and among the translucent.
+    puff_half_alone: Vec<wgpu::RenderPipeline>,
+    puff_sorted_alone: Vec<wgpu::RenderPipeline>,
     /// Glacier ice ([`PipelineKind::Ice`]).
     ice_pipeline: wgpu::RenderPipeline,
     /// Ice that leaves its depth unwritten ([`flags::SEE_THROUGH`](crate::asset::material::flags)),
@@ -1617,6 +1878,7 @@ fn land_texture(gpu: &Gpu, width: u32, height: u32, texels: &[u8]) -> wgpu::Text
         format: wgpu::TextureFormat::Rgba32Uint,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     gpu.queue.write_texture(
         t.as_image_copy(),
@@ -1646,6 +1908,7 @@ fn shore_texture(gpu: &Gpu, width: u32, height: u32, texels: &[u8]) -> wgpu::Tex
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     gpu.queue.write_texture(
         t.as_image_copy(),
@@ -1711,6 +1974,27 @@ macro_rules! job {
 }
 
 impl Renderer {
+    /// The bytes of the pictures frames are drawn through ([`crate::memory::MemoryUse`]), and of
+    /// the vapour picture apart.
+    #[must_use]
+    pub fn picture_bytes(&self) -> (u64, u64) {
+        let (targets, vapour) = self
+            .targets
+            .as_ref()
+            .map_or((0, 0), |t| (t.bytes - t.vapour_bytes, t.vapour_bytes));
+        let lasting = [&self.shadow_atlas, &self.land_texture, &self.shore_texture]
+            .into_iter()
+            .map(crate::memory::texture_bytes)
+            .sum::<u64>();
+        (targets + lasting + self.temporal.picture_bytes(), vapour)
+    }
+
+    /// The particles' buffer's bytes.
+    #[must_use]
+    pub fn particle_bytes(&self) -> u64 {
+        self.particle_buffer.size()
+    }
+
     /// What animated effects' reaches (particles, flames) are scaled by: Object Detail's share
     /// ([`Self::lod_bias`]), never under the game's own; every near level kept counts as the most.
     #[must_use]
@@ -2272,6 +2556,7 @@ impl Renderer {
             format: crate::shadows::FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let shadow_cmp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow compare"),
@@ -2440,7 +2725,42 @@ impl Renderer {
                 "update",
                 &[&frame_layout, &layout, &materials.layout],
             );
-            (pipeline, layout)
+            // The mirrors' rays: the G-buffer's depth, normals, surface and ids, what they met out.
+            let tex = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: S::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            };
+            let mirror_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("mirror rays"),
+                entries: &[
+                    tex(0, wgpu::TextureSampleType::Depth),
+                    tex(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    tex(2, wgpu::TextureSampleType::Float { filterable: false }),
+                    tex(3, wgpu::TextureSampleType::Uint),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: S::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    storage(5, false, S::COMPUTE),
+                    storage(6, false, S::COMPUTE),
+                ],
+            });
+            let layouts = [&frame_layout, &layout, &materials.layout, &mirror_layout];
+            let find = compute("mirror find", source::probes(), "mirror_find", &layouts);
+            let mirror = compute("mirror rays", source::probes(), "mirror", &layouts);
+            (pipeline, layout, (find, mirror), mirror_layout)
         });
         // The particles' vertices take the sun's shadow, the lamps and the probes too
         // (`particles.wgsl` `lit_once`).
@@ -2481,6 +2801,10 @@ impl Renderer {
                 storage(16, true, S::VERTEX_FRAGMENT),
                 texture(17, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(18, wgpu::TextureSampleType::Float { filterable: true }),
+                // The big vapour bodies marched at half size ([`crate::puffs::half_bodies`]).
+                texture(19, wgpu::TextureSampleType::Float { filterable: false }),
+                // The mirrors' traced rays.
+                texture(20, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         // The translucent surfaces' and particles' pipelines: lit as the opaque world is, their
@@ -2548,12 +2872,14 @@ impl Renderer {
                         let sorted = [
                             target(HDR, if additive { blend_add } else { blend_alpha }, true),
                             target(wgpu::TextureFormat::R8Unorm, most, true),
+                            target(ADDED, if additive { ADDED_BLEND } else { ADDED_OVER }, true),
                         ];
                         // Under `oit` additive light goes to a target of its own, laid on top afterwards.
                         let three = [
                             target(HDR, blend_add, true),
                             target(OIT_ACCUM, oit_add, true),
                             target(OIT_REVEAL, oit_reveal, true),
+                            target(ADDED, ADDED_BLEND, true),
                         ];
                         let targets: &[Option<wgpu::ColorTargetState>] =
                             if oit { &three } else { &sorted };
@@ -3055,71 +3381,123 @@ impl Renderer {
             })
         );
         // Vapour, drawn with the ice over what is behind it ([`crate::particles::Look::Puff`]).
-        let puff_pipeline = job!(
-            jobs,
-            [gpu, forward_layout, forward_module],
-            gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
-                label: Some("puffs"),
-                layout: Some(&forward_layout),
-                vertex: wgpu::VertexState {
-                    module: &forward_module,
-                    entry_point: Some("vs_puff"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &forward_module,
-                    entry_point: Some("fs_puff"),
-                    compilation_options: Default::default(),
-                    targets: &[
-                        Some(wgpu::ColorTargetState {
-                            format: HDR,
-                            blend: Some(wgpu::BlendState {
-                                color: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::One,
-                                    dst_factor: wgpu::BlendFactor::SrcAlpha,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                                alpha: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::Zero,
-                                    dst_factor: wgpu::BlendFactor::One,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
+        // In the ice stage (under `oit`), and among the translucent with the added light's target
+        // (`sorted`), which it leaves alone.
+        let puff = |label: &'static str, sorted: bool, only: &'static [(&'static str, f64)]| {
+            job!(
+                jobs,
+                [gpu, forward_layout, forward_module],
+                gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&forward_layout),
+                    vertex: wgpu::VertexState {
+                        module: &forward_module,
+                        entry_point: Some("vs_puff"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &forward_module,
+                        entry_point: Some("fs_puff"),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: only,
+                            ..Default::default()
+                        },
+                        targets: &[
+                            Some(wgpu::ColorTargetState {
+                                format: HDR,
+                                blend: Some(wgpu::BlendState {
+                                    color: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::One,
+                                        dst_factor: wgpu::BlendFactor::SrcAlpha,
+                                        operation: wgpu::BlendOperation::Add,
+                                    },
+                                    alpha: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::Zero,
+                                        dst_factor: wgpu::BlendFactor::One,
+                                        operation: wgpu::BlendOperation::Add,
+                                    },
+                                }),
+                                write_mask: wgpu::ColorWrites::ALL,
                             }),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                        // How much it changes the pixel, for the upscaler: the most of any draw.
-                        Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::R8Unorm,
-                            blend: Some(wgpu::BlendState {
-                                color: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::One,
-                                    dst_factor: wgpu::BlendFactor::One,
-                                    operation: wgpu::BlendOperation::Max,
-                                },
-                                alpha: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::One,
-                                    dst_factor: wgpu::BlendFactor::One,
-                                    operation: wgpu::BlendOperation::Max,
-                                },
+                            // How much it changes the pixel, for the upscaler: the most of any draw.
+                            Some(wgpu::ColorTargetState {
+                                format: wgpu::TextureFormat::R8Unorm,
+                                blend: Some(wgpu::BlendState {
+                                    color: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::One,
+                                        dst_factor: wgpu::BlendFactor::One,
+                                        operation: wgpu::BlendOperation::Max,
+                                    },
+                                    alpha: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::One,
+                                        dst_factor: wgpu::BlendFactor::One,
+                                        operation: wgpu::BlendOperation::Max,
+                                    },
+                                }),
+                                write_mask: wgpu::ColorWrites::ALL,
                             }),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                    ],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        );
+                            sorted.then_some(wgpu::ColorTargetState {
+                                format: ADDED,
+                                blend: Some(ADDED_BLEND),
+                                write_mask: wgpu::ColorWrites::empty(),
+                            }),
+                        ][..1 + 1 + usize::from(sorted)],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            )
+        };
+        let puff_pipeline = puff("puffs", false, &[]);
+        let puff_sorted_pipeline = puff("puffs sorted", true, &[]);
+        // The kinds marched alone, each by its own: a shader holding one kind's code is lighter.
+        let puff_sorted_alone: Vec<_> = PUFF_ALONE
+            .iter()
+            .map(|only| puff("puffs sorted, one kind", true, only))
+            .collect();
+        // The big vapour bodies, each marched at half size into its quarter of their picture.
+        let puff_half = |only: &'static [(&'static str, f64)]| {
+            job!(
+                jobs,
+                [gpu, forward_layout, forward_module],
+                gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                    label: Some("puffs at half size"),
+                    layout: Some(&forward_layout),
+                    vertex: wgpu::VertexState {
+                        module: &forward_module,
+                        entry_point: Some("vs_puff"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &forward_module,
+                        entry_point: Some("fs_puff_half"),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: only,
+                            ..Default::default()
+                        },
+                        targets: &[Some(HDR.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            )
+        };
+        let puff_half_pipeline = puff_half(&[]);
+        let puff_half_alone: Vec<_> = PUFF_ALONE.iter().map(|only| puff_half(only)).collect();
         // The lamps' rays: the G-buffer's depth and normals, the world's top level, the
         // shadows out, the lamps and the slots they are traced for.
         let ray_slots = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3224,6 +3602,8 @@ impl Renderer {
                 texture(4, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(5, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(6, wgpu::TextureSampleType::Uint),
+                // What the mirrors showed last frame.
+                texture(7, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let tonemap_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3241,6 +3621,7 @@ impl Renderer {
                 texture(4, wgpu::TextureSampleType::Depth),
                 texture(5, wgpu::TextureSampleType::Uint),
                 texture(6, unfilterable),
+                texture(7, wgpu::TextureSampleType::Uint),
             ],
         });
         // A full-screen pass of its own module, made on the pool.
@@ -3296,6 +3677,37 @@ impl Renderer {
                 Some(HDR.into()),
                 Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::R8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
+        );
+        // What the mirrors mirror, laid over the lit picture (its alpha, the puddles', kept), and
+        // kept for the next frame.
+        let mirrors_pipeline = fullscreen(
+            "mirrors",
+            source::lighting(),
+            "fs_mirrors",
+            &[&lighting_layout, &materials.layout, &light_layout],
+            vec![
+                Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: MIRROR_HISTORY,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 }),
@@ -3361,14 +3773,13 @@ impl Renderer {
                     bind_group_layouts: &[Some(&frame_layout)],
                     immediate_size: 0,
                 });
-                let targets = gbuffer_targets.clone().map(|t| {
-                    t.map(|mut t| {
-                        if t.format != MOTION {
-                            t.write_mask = wgpu::ColorWrites::empty();
-                        }
-                        t
-                    })
-                });
+                // Only the motion target, by place: the normals share its format.
+                let mut targets = gbuffer_targets.clone();
+                for (i, t) in targets.iter_mut().enumerate() {
+                    if let Some(t) = t.as_mut().filter(|_| i != T_MOTION) {
+                        t.write_mask = wgpu::ColorWrites::empty();
+                    }
+                }
                 gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
                     label: Some("sky motion"),
                     layout: Some(&layout),
@@ -3780,7 +4191,32 @@ impl Renderer {
         let flame_pipelines = flame_pipelines.map(crate::jobs::Pending::wait);
         let fall_pipelines = fall_pipelines.map(crate::jobs::Pending::wait);
         let bolt_pipelines = bolt_pipelines.map(crate::jobs::Pending::wait);
-        let probe_pipeline = probe_pipeline.map(|(p, l)| (p.wait(), l));
+        let (probe_pipeline, mirror_pipeline) = probe_pipeline
+            .map(|(p, l, (f, m), ml)| ((p.wait(), l), (f.wait(), m.wait(), ml)))
+            .unzip();
+        // The mirrors' pixels to trace, and the trace's dispatch ([`MIRROR_ARGS_RESET`]).
+        let mirror_list = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mirror pixels"),
+            size: MIRROR_PIXELS * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let mirror_args = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mirror dispatch"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        // The dispatch as found, read by the trace, which cannot write what it is dispatched by.
+        let mirror_found = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mirror pixels found"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let ray_pipeline = ray_pipeline.map(|(p, l)| (p.wait(), l));
         Ok(Self {
             output_format,
@@ -3807,6 +4243,7 @@ impl Renderer {
             shadow_pipelines,
             shadow_cmp,
             shelter: None,
+            shelter_kept: None,
             shelter_pipeline: shelter_pipeline.wait(),
             light_layout,
             rays: crate::rt::RayScene::default(),
@@ -3815,6 +4252,7 @@ impl Renderer {
             ray_slots,
             ambient_occlusion: true,
             bounce: true,
+            mirror_rays: true,
             gtao_pipeline: gtao_pipeline.wait(),
             gtao_layout,
             ao_gather_pipeline: ao_gather_pipeline.wait(),
@@ -3823,11 +4261,17 @@ impl Renderer {
             ao_blur_layout,
             ao_params,
             ao_frames: 0,
+            mirror_turn: 0,
+            last_frame_ok: false,
             clouds: clouds.wait(),
             probe_buffer,
             probe_grid,
             probe_lamps,
             probe_pipeline,
+            mirror_pipeline,
+            mirror_list,
+            mirror_args,
+            mirror_found,
             probe_frames: 0,
             lamps: true,
             lamps_lit: 0,
@@ -3915,10 +4359,12 @@ impl Renderer {
             slim_pipelines,
             lighting_layout,
             lighting_pipeline: lighting_pipeline.wait(),
+            mirrors_pipeline: mirrors_pipeline.wait(),
             tonemap_layout,
             tonemap_pipeline: tonemap_pipeline.wait(),
             targets: None,
             prev_view_proj: None,
+            prev_jitter: glam::Vec2::ZERO,
             cloud_history: 0,
             timed_seen: 0,
             temporal,
@@ -3933,8 +4379,11 @@ impl Renderer {
             waypoint: None,
             tele: None,
             nav: NavMarks::default(),
+            land_shade: LandShade::default(),
             bed: None,
             cliff_rock: None,
+            weathering: [(0, 0.0, 1.0, 0); 4],
+            wear_slots: None,
             oit: false,
             pick_from: 0,
             statics_only: false,
@@ -3955,6 +4404,10 @@ impl Renderer {
             blob_pipeline: blob_pipeline.wait(),
             haze_pipeline: haze_pipeline.wait(),
             puff_pipeline: puff_pipeline.wait(),
+            puff_half_pipeline: puff_half_pipeline.wait(),
+            puff_sorted_pipeline: puff_sorted_pipeline.wait(),
+            puff_half_alone: puff_half_alone.into_iter().map(|p| p.wait()).collect(),
+            puff_sorted_alone: puff_sorted_alone.into_iter().map(|p| p.wait()).collect(),
             oit_pipelines,
             faded_depth_pipelines,
             faded_pipelines,
@@ -4091,6 +4544,7 @@ impl Renderer {
             .as_ref()
             .is_none_or(|t| t.width != width || t.height != height);
         if stale {
+            self.last_frame_ok = false;
             self.fit_clusters(gpu, width, height);
             let make = |label, format| {
                 gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -4108,6 +4562,7 @@ impl Renderer {
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let textures = vec![
@@ -4141,6 +4596,7 @@ impl Renderer {
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let clouds = cloud_picture("clouds");
@@ -4157,26 +4613,36 @@ impl Renderer {
                 self.clouds
                     .resolve_group(gpu, &clouds_view, &clouds_view, &history_view);
             self.cloud_history = 0;
-            let lighting_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("lighting"),
-                layout: &self.lighting_layout,
-                entries: &[
-                    view(0, &views[T_ALBEDO]),
-                    view(1, &views[T_NORMAL]),
-                    view(2, &views[T_SURFACE]),
-                    view(3, &views[T_DEPTH]),
-                    view(4, &clouds_view),
-                    view(5, &self.clouds.shadow),
-                    view(6, &views[T_IDS]),
-                ],
+            let mirror_textures =
+                [0, 1].map(|_| plain_target(gpu, "mirror history", MIRROR_HISTORY, width, height));
+            let mirror_history = mirror_textures
+                .each_ref()
+                .map(|t| t.create_view(&Default::default()));
+            let lighting_groups = [1, 0].map(|before: usize| {
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("lighting"),
+                    layout: &self.lighting_layout,
+                    entries: &[
+                        view(0, &views[T_ALBEDO]),
+                        view(1, &views[T_NORMAL]),
+                        view(2, &views[T_SURFACE]),
+                        view(3, &views[T_DEPTH]),
+                        view(4, &clouds_view),
+                        view(5, &self.clouds.shadow),
+                        view(6, &views[T_IDS]),
+                        view(7, &mirror_history[before]),
+                    ],
+                })
             });
+            let added = plain_target(gpu, "added light", ADDED, width, height);
+            let added_view = added.create_view(&Default::default());
             self.post.resize(
                 gpu,
                 &views[T_HDR],
                 &views[T_DEPTH],
                 &views[T_SURFACE],
-                width,
-                height,
+                &added_view,
+                (width, height),
             );
             let bloom = self
                 .post
@@ -4196,6 +4662,7 @@ impl Renderer {
                     view(4, &views[T_DEPTH]),
                     view(5, &views[T_OBJECTS]),
                     view(6, &views[T_SURFACE]),
+                    view(7, &views[T_IDS]),
                 ],
             });
             let hiz_size = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
@@ -4213,6 +4680,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::R32Float,
                 usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let level = |k| {
                 hiz.create_view(&wgpu::TextureViewDescriptor {
@@ -4253,8 +4721,25 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let lamp_shadow_view = lamp_shadow.create_view(&Default::default());
+            let mirror_rays = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("mirror rays"),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let mirror_rays_view = mirror_rays.create_view(&Default::default());
             let half = |label, format| {
                 gpu.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -4270,6 +4755,7 @@ impl Renderer {
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let ao = half("ambient occlusion", wgpu::TextureFormat::Rgba8Unorm);
@@ -4333,6 +4819,7 @@ impl Renderer {
                 format: HDR,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let scene_view = scene.create_view(&Default::default());
             // The water's own depth, then the depth behind the ice.
@@ -4351,6 +4838,7 @@ impl Renderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let behind_view = depth_behind.create_view(&Default::default());
             let water_merge_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4358,8 +4846,25 @@ impl Renderer {
                 layout: &self.water_merge_layout,
                 entries: &[view(0, &behind_view)],
             });
-            // The ice's lights read the depth behind it, as it writes its own.
-            let light_groups = [&views[T_DEPTH], &behind_view].map(|depth| {
+            // The big vapour bodies' quarters, at frames large enough to march them at half size.
+            let (vw, vh) = if width * height >= crate::puffs::HALF_PIXELS {
+                crate::puffs::half_size(width, height)
+            } else {
+                (2, 2)
+            };
+            let vapour = plain_target(gpu, "vapour at half size", HDR, vw, vh);
+            let vapour_bytes = crate::memory::texture_bytes(&vapour);
+            let vapour_view = vapour.create_view(&Default::default());
+            let vapour_none = plain_target(gpu, "no vapour", HDR, 1, 1);
+            let vapour_none_view = vapour_none.create_view(&Default::default());
+            // The ice's lights read the depth behind it, as it writes its own; the vapour marched
+            // at half size, the frame's depth with no picture of itself.
+            let light_groups = [
+                (&views[T_DEPTH], &vapour_view),
+                (&behind_view, &vapour_view),
+                (&views[T_DEPTH], &vapour_none_view),
+            ]
+            .map(|(depth, vapour)| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("light"),
                     layout: &self.light_layout,
@@ -4386,10 +4891,12 @@ impl Renderer {
                         entire(16, &self.jet_buffer),
                         view(17, &self.water.sim_views[0]),
                         view(18, &self.water.sim_views[1]),
+                        view(19, vapour),
+                        view(20, &mirror_rays_view),
                     ],
                 })
             });
-            let [light_group, ice_group] = light_groups;
+            let [light_group, ice_group, vapour_light_group] = light_groups;
             let oit_targets = [
                 plain_target(gpu, "oit sum", OIT_ACCUM, width, height),
                 plain_target(gpu, "oit revealage", OIT_REVEAL, width, height),
@@ -4435,6 +4942,7 @@ impl Renderer {
                 format: DEPTH,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let no_depth_view = no_depth.create_view(&Default::default());
             let water_group = |k: usize, water_depth: &wgpu::TextureView| {
@@ -4479,6 +4987,7 @@ impl Renderer {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let ldr = plain(
@@ -4501,17 +5010,29 @@ impl Renderer {
             let mut textures = textures;
             textures.push(hiz);
             textures.push(lamp_shadow);
+            textures.push(mirror_rays);
+            textures.extend(mirror_textures);
             textures.push(ao);
             textures.push(ao_raw);
             textures.extend(ao_gathered);
             textures.push(clouds);
             textures.push(clouds_marched);
             textures.push(clouds_history);
+            textures.push(vapour);
+            textures.push(vapour_none);
+            textures.push(added);
+            let bytes = textures
+                .iter()
+                .chain(&oit_targets)
+                .chain([&scene, &depth_behind, &no_depth, &ldr, &prev_ids, &reactive])
+                .map(crate::memory::texture_bytes)
+                .sum();
             self.targets = Some(Targets {
                 width,
                 height,
                 views,
-                lighting_group,
+                lighting_groups,
+                mirror_history,
                 tonemap_group,
                 hiz_size,
                 hiz_levels,
@@ -4519,6 +5040,7 @@ impl Renderer {
                 cull_hiz_group,
                 light_group,
                 lamp_shadow: lamp_shadow_view,
+                mirror_rays: mirror_rays_view,
                 gtao_group,
                 ao_gather_groups,
                 ao_blur_groups,
@@ -4533,13 +5055,18 @@ impl Renderer {
                 behind_view,
                 water_merge_group,
                 ice_group,
+                vapour_view,
+                vapour_light_group,
                 oit_views,
                 oit_group,
                 ldr,
                 prev_ids,
                 reactive_view: reactive.create_view(&Default::default()),
                 reactive,
+                added_view,
                 textures,
+                bytes,
+                vapour_bytes,
             });
             self.temporal.reset();
         }
@@ -4641,7 +5168,9 @@ impl Renderer {
         let p = camera.position;
         #[allow(clippy::cast_precision_loss)]
         let size = [width as f32, height as f32];
-        let (fog_start, fog_end) = if self.atmosphere.fog_density > 0.0 {
+        let (fog_start, fog_end) = if light.weather.holds_fog() {
+            crate::atmosphere::haze_range(light, camera.far, self.atmosphere.fog_density)
+        } else if self.atmosphere.fog_density > 0.0 {
             let end = crate::atmosphere::fog_end_for(light.fog_end, camera.far).min(camera.far);
             let start = light.fog_start.min(end * 0.6);
             (
@@ -4721,9 +5250,32 @@ impl Renderer {
         if self.particles_lit_once {
             features |= flags::PARTICLES_ONCE;
         }
+        if crate::diagnose::get().no_mirrors {
+            features |= flags::NO_MIRRORS;
+        }
+        if crate::diagnose::get().no_lamps {
+            features |= flags::VAPOUR_DARK;
+        }
         // What stands over the ground round the eye, while anything falls or the ground is wet.
         let shelter = (view.outside && self.weather.sheltering())
             .then(|| crate::weather::Shelter::around(camera.position));
+        // For the lying snow alone the map changes only with where the eye stands: the last one
+        // is kept while the eye stays well inside it, drawn again each second for what streams in.
+        let (shelter, draw_shelter) = match (shelter, self.shelter_kept) {
+            (Some(s), Some((kept, frames)))
+                if self.weather.sheltering_lie_alone()
+                    && frames < 60
+                    && kept.centre.distance(s.centre) < 16.0
+                    && (kept.top - s.top).abs() < 16.0 =>
+            {
+                self.shelter_kept = Some((kept, frames + 1));
+                (Some(kept), false)
+            }
+            (s, _) => {
+                self.shelter_kept = s.map(|s| (s, 0));
+                (s, s.is_some())
+            }
+        };
         self.shelter = shelter;
         let puddles_on = shelter.is_some() && self.weather.puddles > 0.001;
         let near_water = self.water.layout.is_some() && self.land[2] > 0.0;
@@ -4733,6 +5285,9 @@ impl Renderer {
         }
         if physical && self.water_on && view.outside && (near_water || far_water) {
             features |= flags::WATER;
+        }
+        if physical && self.water_on {
+            features |= flags::OOZE;
         }
         // The nearest few shadowed lamps whose light reaches near the eye get ray-traced slots.
         let mut slots = [u32::MAX; 4];
@@ -5009,7 +5564,7 @@ impl Renderer {
                 .enumerate()
             {
                 keys[k] = l.position.extend(l.range).to_array();
-                power[k] = l.candela;
+                power[k] = l.candela * f32::from(l.copies.max(1));
             }
         }
         for k in &keys {
@@ -5076,12 +5631,16 @@ impl Renderer {
         f32s(
             &mut frame,
             &[
-                // None while no snowy land is near: the lighting asks nothing of the land then.
-                f32::from_bits(if self.weather.on && self.weather.snow_share > 0.0 {
-                    self.weather.snowy_types
-                } else {
-                    0
-                }),
+                // None while no snowy land is near or loaded: the lighting asks nothing of the land
+                // then.
+                f32::from_bits(
+                    if self.weather.on && (self.weather.snow_share > 0.0 || self.weather.lie > 0.0)
+                    {
+                        self.weather.snowy_types
+                    } else {
+                        0
+                    },
+                ),
                 self.weather.cover,
                 self.weather.snow,
                 f32::from_bits(scene.dynamic_base()),
@@ -5144,17 +5703,26 @@ impl Renderer {
         }
         let fog = self.ambience.map_or([0.0; 4], |a| a.fog_row(light));
         f32s(&mut frame, &fog);
-        // The hard ground the rain wets most.
+        // The hard ground the rain wets most, and the snow lying on what stands on snowy land.
         f32s(
             &mut frame,
-            &[f32::from_bits(self.weather.hard_types), 0.0, 0.0, 0.0],
+            &[
+                f32::from_bits(self.weather.hard_types),
+                self.weather.lie,
+                0.0,
+                0.0,
+            ],
         );
         // How the rooms are lit.
         for row in crate::ambience::room_words(self.rooms) {
             f32s(&mut frame, &row);
         }
         // The pictures' mip bias.
-        f32s(&mut frame, &[mip_bias, 0.0, 0.0, 0.0]);
+        f32s(
+            &mut frame,
+            &[mip_bias, 0.0, self.prev_jitter.x, self.prev_jitter.y],
+        );
+        self.prev_jitter = jitter;
         // The navigation marks: how many, each one's middle and radius, then each one's colour,
         // picture, flags and a jump's way.
         let (count, places, styles) = self.nav.frame_rows(camera.position, camera.fov_y, height);
@@ -5167,6 +5735,25 @@ impl Renderer {
         }
         for word in styles.iter().flatten() {
             frame.extend_from_slice(&word.to_le_bytes());
+        }
+        // The land's passability: where its grid lies, its colours, its cells.
+        let (place, colours, cells) = self.land_shade.frame_rows();
+        frame.resize(LAND_AT, 0);
+        f32s(&mut frame, &place);
+        for word in colours.iter().chain(cells.iter().flatten()) {
+            frame.extend_from_slice(&word.to_le_bytes());
+        }
+        // Wear Patterns' stains: each its picture's slot, strength, metres between stamps, flags.
+        for (slot, strength, metres, flags) in self.weathering {
+            f32s(
+                &mut frame,
+                &[
+                    f32::from_bits(slot),
+                    strength,
+                    metres,
+                    f32::from_bits(flags),
+                ],
+            );
         }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
@@ -5301,7 +5888,7 @@ impl Renderer {
         }
         // The shelter map's: straight down over its square, the world's statics alone (what walks
         // about shelters nothing), the rooms too, each at the eye's degrade.
-        if let Some(s) = shelter {
+        if let (Some(s), true) = (shelter, draw_shelter) {
             let view_proj = s.view_proj();
             let mut p = Vec::with_capacity(224);
             for plane in crate::shadows::planes(&view_proj) {
@@ -5398,7 +5985,6 @@ impl Renderer {
                 .iter()
                 .any(|(_, d, _)| d.pipeline == PipelineKind::Pool);
         let ice_drawn = blobs.1 > 0
-            || hazes.1 > 0
             || self.oit && puffs.1 > 0
             || pools_drawn
             || self.jets_drawn > 0
@@ -5415,12 +6001,40 @@ impl Renderer {
                 .write_buffer(&scene.visible, u64::from(sorted_base) * 8, &bytes);
         }
         let batches: &[crate::particles::Batch] = view.particles.map_or(&[], |p| &p.batches);
+        // Each translucent draw named in Direct3D's removal record ([`crate::gpu::labelled`]).
+        let labelled = crate::gpu::labelled();
         self.particle_draws = batches.len();
         self.particles_drawn = view.particles.map_or(0, |p| p.drawn.len());
+        // The big vapour bodies round the eye, marched at half size (not under order-independent
+        // translucency, which draws the vapour with the ice), each run's word marked with its
+        // quarter.
+        let half_runs: Vec<(crate::particles::PuffRun, u32)> =
+            match (view.particles, self.targets.as_ref()) {
+                (Some(p), Some(t))
+                    if !self.oit && !puff_runs.is_empty() && !crate::diagnose::get().no_half =>
+                {
+                    // A body lit by a strike stays whole: its flash marks the upscaler's mask.
+                    let bodies: Vec<(u8, Vec<(glam::Vec3, f32)>)> = puff_runs
+                        .iter()
+                        .map(|&r| {
+                            let balls = p.run_balls(r);
+                            let struck = balls.len() < r.1 as usize;
+                            (if struck { u8::MAX } else { p.run_kind(r) }, balls)
+                        })
+                        .collect();
+                    crate::puffs::half_bodies(&bodies, camera.position, plain, t.width * t.height)
+                        .into_iter()
+                        .map(|(k, quarter)| (puff_runs[k], quarter))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
         if let Some(p) = view.particles.filter(|_| {
             !batches.is_empty() || blobs.1 > 0 || hazes.1 > 0 || puffs.1 > 0 || bolts.1 > 0
         }) {
-            gpu.queue.write_buffer(&self.particle_buffer, 0, &p.bytes());
+            let mut bytes = p.bytes();
+            crate::particles::mark_halves(&mut bytes, &half_runs);
+            gpu.queue.write_buffer(&self.particle_buffer, 0, &bytes);
         }
         let buckets = scene.buckets();
         let mut enc = gpu
@@ -5540,6 +6154,17 @@ impl Renderer {
             };
             self.probe_frames += 1;
         }
+        // Mirrors' rays are lit as the probes' are, so traced only with them.
+        if bouncing
+            && self.mirror_rays
+            && self.mirror_pipeline.is_some()
+            && !crate::diagnose::get().no_mirrors
+        {
+            features |= flags::MIRROR_RAYS;
+        }
+        if self.last_frame_ok {
+            features |= flags::LAST_FRAME;
+        }
         let lamp_rays_ready = rays_ready && features & flags::LAMP_RAYS != 0;
         {
             let w = usize::try_from(FRAME_WORD_FLAGS).unwrap_or(0);
@@ -5557,7 +6182,7 @@ impl Renderer {
                 0,
                 buckets.len() as u64 * ARGS_SIZE,
             );
-            if self.cascades.is_some() || shelter.is_some() {
+            if self.cascades.is_some() || draw_shelter {
                 enc.copy_buffer_to_buffer(
                     &scene.shadow_args_template,
                     0,
@@ -5730,7 +6355,7 @@ impl Renderer {
         }
         {
             let mut pass = rec.compute("shadow-cull");
-            if self.cascades.is_some() || shelter.is_some() {
+            if self.cascades.is_some() || draw_shelter {
                 pass.set_pipeline(&self.cull_pipeline);
                 pass.set_bind_group(1, &t.cull_hiz_group, &[]);
                 let (suns, last) = self.shadow_cull_groups.split_at(crate::shadows::CASCADES);
@@ -5740,7 +6365,7 @@ impl Renderer {
                         pass.dispatch_workgroups(range.total().div_ceil(64), 1, 1);
                     }
                 }
-                if let (Some(group), true) = (last.first(), shelter.is_some()) {
+                if let (Some(group), true) = (last.first(), draw_shelter) {
                     pass.set_bind_group(0, group, &[]);
                     pass.dispatch_workgroups(range.static_count.div_ceil(64), 1, 1);
                 }
@@ -5792,16 +6417,17 @@ impl Renderer {
             }
         }
         {
-            // The shelter map; on a frame without it, a texel stood in its place.
+            // The shelter map; on a frame without it, or keeping the last, a texel stood in its
+            // place.
             let (_, map, none) = self.weather.shelter_map();
             let mut pass = rec.render(
                 "shelter",
                 &[],
                 Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: if shelter.is_some() { map } else { none },
+                    view: if draw_shelter { map } else { none },
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: if shelter.is_some() {
+                        store: if draw_shelter {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -5810,7 +6436,7 @@ impl Renderer {
                     stencil_ops: None,
                 }),
             );
-            if shelter.is_some() {
+            if draw_shelter {
                 pass.set_pipeline(&self.shelter_pipeline);
                 pass.set_bind_group(0, &self.frame_group, &[]);
                 pass.set_bind_group(1, &self.scene_group, &[]);
@@ -5921,16 +6547,15 @@ impl Renderer {
                 );
             }
         }
-        {
-            let mut pass = rec.compute("probes");
-            if let (true, Some((pipeline, layout)), Some(tlas), Some(table), Some(draws)) = (
-                probe_share > 0,
-                self.probe_pipeline.as_ref(),
-                self.rays.tlas(),
-                self.rays.instance_table.as_ref(),
-                self.rays.draws.as_ref(),
-            ) {
-                let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        // The probes' rays and the mirrors' share the world's structures and the probes.
+        let probe_group = match (
+            self.probe_pipeline.as_ref(),
+            self.rays.tlas(),
+            self.rays.instance_table.as_ref(),
+            self.rays.draws.as_ref(),
+        ) {
+            (Some((_, layout)), Some(tlas), Some(table), Some(draws)) if probe_share > 0 => {
+                Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("probes"),
                     layout,
                     entries: &[
@@ -5946,13 +6571,87 @@ impl Renderer {
                         entire(6, &self.probe_grid),
                         entire(7, &self.probe_lamps),
                     ],
-                });
+                }))
+            }
+            _ => None,
+        };
+        {
+            let mut pass = rec.compute("probes");
+            if let (Some(group), Some((pipeline, _))) =
+                (probe_group.as_ref(), self.probe_pipeline.as_ref())
+            {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.frame_group, &[]);
-                pass.set_bind_group(1, &group, &[]);
+                pass.set_bind_group(1, group, &[]);
                 pass.set_bind_group(2, &material_group, &[]);
                 let total = PROBE_DIMS.0 * PROBE_DIMS.1 * PROBE_DIMS.2;
                 pass.dispatch_workgroups(total.div_ceil(probe_share) + PROBE_NEAR, 1, 1);
+            }
+        }
+        {
+            if features & flags::MIRROR_RAYS != 0 {
+                let b: Vec<u8> = MIRROR_ARGS_RESET
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect();
+                gpu.queue.write_buffer(&self.mirror_args, 0, &b);
+            }
+            let ready = features & flags::MIRROR_RAYS != 0;
+            let groups = match (ready, probe_group.as_ref(), self.mirror_pipeline.as_ref()) {
+                (true, Some(group), Some((find, pipeline, layout))) => {
+                    let seen = |count: &wgpu::Buffer| {
+                        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("mirror rays"),
+                            layout,
+                            entries: &[
+                                self::view(0, &t.views[T_DEPTH]),
+                                self::view(1, &t.views[T_NORMAL]),
+                                self::view(2, &t.views[T_SURFACE]),
+                                self::view(3, &t.views[T_IDS]),
+                                self::view(4, &t.mirror_rays),
+                                entire(5, &self.mirror_list),
+                                entire(6, count),
+                            ],
+                        })
+                    };
+                    Some((
+                        group,
+                        find,
+                        pipeline,
+                        seen(&self.mirror_args),
+                        seen(&self.mirror_found),
+                    ))
+                }
+                _ => None,
+            };
+            {
+                let mut pass = rec.compute("mirror find");
+                if let Some((group, find, _, finding, _)) = groups.as_ref() {
+                    pass.set_pipeline(find);
+                    pass.set_bind_group(0, &self.frame_group, &[]);
+                    pass.set_bind_group(1, *group, &[]);
+                    pass.set_bind_group(2, &material_group, &[]);
+                    pass.set_bind_group(3, finding, &[]);
+                    pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+                }
+            }
+            if groups.is_some() {
+                rec.encoder().copy_buffer_to_buffer(
+                    &self.mirror_args,
+                    0,
+                    &self.mirror_found,
+                    0,
+                    16,
+                );
+            }
+            let mut pass = rec.compute("mirror rays");
+            if let Some((group, _, pipeline, _, tracing)) = groups.as_ref() {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.frame_group, &[]);
+                pass.set_bind_group(1, *group, &[]);
+                pass.set_bind_group(2, &material_group, &[]);
+                pass.set_bind_group(3, tracing, &[]);
+                pass.dispatch_workgroups_indirect(&self.mirror_args, 0);
             }
         }
         {
@@ -5995,18 +6694,50 @@ impl Renderer {
             );
             pass.set_pipeline(&self.lighting_pipeline);
             pass.set_bind_group(0, &self.frame_group, &[]);
-            pass.set_bind_group(1, &t.lighting_group, &[]);
+            pass.set_bind_group(1, &t.lighting_groups[self.mirror_turn], &[]);
             pass.set_bind_group(2, &material_group, &[]);
             pass.set_bind_group(3, &t.light_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        if features & flags::WATER != 0 || puddles_on {
+        {
+            let mut pass = rec.render(
+                "mirrors",
+                &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &t.views[T_HDR],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    clear(
+                        &t.mirror_history[self.mirror_turn],
+                        wgpu::Color::TRANSPARENT,
+                    ),
+                ],
+                None,
+            );
+            if physical {
+                pass.set_pipeline(&self.mirrors_pipeline);
+                pass.set_bind_group(0, &self.frame_group, &[]);
+                pass.set_bind_group(1, &t.lighting_groups[self.mirror_turn], &[]);
+                pass.set_bind_group(2, &material_group, &[]);
+                pass.set_bind_group(3, &t.light_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        self.mirror_turn = 1 - self.mirror_turn;
+        // The water reads this frame's picture, the mirrors next frame's lighting last frame's.
+        if features & flags::WATER != 0 || puddles_on || physical {
             rec.encoder().copy_texture_to_texture(
                 t.textures[T_HDR].as_image_copy(),
                 t.scene.as_image_copy(),
                 t.scene.size(),
             );
         }
+        self.last_frame_ok = physical;
         let water_patches = features & flags::WATER != 0 && self.water.node_count > 0;
         {
             // The water's own depth and its motion, the world's depth read beside it.
@@ -6208,25 +6939,121 @@ impl Renderer {
                     }
                 }
                 if self.jets_drawn > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("jets x{}", self.jets_drawn));
+                    }
                     pass.set_pipeline(&self.jet_pipeline);
                     pass.draw(0..crate::fountains::JET_VERTICES, 0..self.jets_drawn);
                 }
                 // Liquid: each ball a card the merged surface is found on.
                 if blobs.1 > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("liquid x{}", blobs.1));
+                    }
                     pass.set_pipeline(&self.blob_pipeline);
                     pass.draw(0..6, blobs.0..blobs.0 + blobs.1);
                 }
                 // Vapour: each ball a card, each body marched by the first ball the view crosses.
                 // Out of order-independent blending it is sorted among the translucent.
                 if self.oit && puffs.1 > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("vapour x{}", puffs.1));
+                    }
                     pass.set_pipeline(&self.puff_pipeline);
                     pass.draw(0..6, puffs.0..puffs.0 + puffs.1);
                 }
-                // Heat haze, last: each a card over its ball, bending the copy behind it.
-                if hazes.1 > 0 {
-                    pass.set_pipeline(&self.haze_pipeline);
-                    pass.draw(0..6, hazes.0..hazes.0 + hazes.1);
+            }
+        }
+        if hazes.1 > 0 {
+            // Heat haze, after the ice: each a card over its ball, bending a copy of the frame
+            // taken now, so a crystal or ice body drawn with the ice stays behind it.
+            rec.encoder().copy_texture_to_texture(
+                t.textures[T_HDR].as_image_copy(),
+                t.scene.as_image_copy(),
+                t.scene.size(),
+            );
+            let mut pass = rec.render(
+                "haze",
+                &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &t.views[T_HDR],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &t.reactive_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.views[T_DEPTH],
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+            );
+            if labelled {
+                pass.insert_debug_marker(&format!("heat haze x{}", hazes.1));
+            }
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(1, &self.scene_group, &[]);
+            pass.set_bind_group(2, &material_group, &[]);
+            pass.set_bind_group(3, &t.ice_group, &[]);
+            pass.set_pipeline(&self.haze_pipeline);
+            pass.draw(0..6, hazes.0..hazes.0 + hazes.1);
+        } else {
+            rec.skip("haze", PassKind::Render);
+        }
+        if half_runs.is_empty() {
+            rec.skip("vapour half", PassKind::Render);
+        } else {
+            // The big vapour bodies, each marched at half size into its quarter (the rest cleared
+            // to show nothing), then laid in from it in their place among the translucent.
+            let mut pass = rec.render(
+                "vapour half",
+                &[clear(
+                    &t.vapour_view,
+                    wgpu::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    },
+                )],
+                None,
+            );
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(1, &self.scene_group, &[]);
+            pass.set_bind_group(2, &material_group, &[]);
+            pass.set_bind_group(3, &t.vapour_light_group, &[]);
+            pass.set_pipeline(&self.puff_half_pipeline);
+            let (w, h) = (t.width.div_ceil(2).max(1), t.height.div_ceil(2).max(1));
+            #[allow(clippy::cast_precision_loss)] // a frame's size
+            for &(run, quarter) in &half_runs {
+                let (first, count, _) = run;
+                if let Some(p) = view.particles.filter(|_| labelled) {
+                    pass.insert_debug_marker(&format!("half {}", p.run_label(run)));
                 }
+                let alone = view
+                    .particles
+                    .and_then(|p| crate::puffs::marched_alone(p.run_kind(run)));
+                pass.set_pipeline(
+                    alone.map_or(&self.puff_half_pipeline, |k| &self.puff_half_alone[k]),
+                );
+                let (x, y) = crate::puffs::half_slot(t.width, t.height, quarter);
+                pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+                pass.draw(0..6, first..first + count);
             }
         }
         {
@@ -6249,9 +7076,14 @@ impl Renderer {
                     clear(&t.oit_views[2], wgpu::Color::TRANSPARENT),
                     clear(&t.oit_views[0], wgpu::Color::TRANSPARENT),
                     clear(&t.oit_views[1], wgpu::Color::WHITE),
+                    clear(&t.added_view, wgpu::Color::TRANSPARENT),
                 ]
             } else {
-                vec![keep(&t.views[T_HDR]), keep(&t.reactive_view)]
+                vec![
+                    keep(&t.views[T_HDR]),
+                    keep(&t.reactive_view),
+                    clear(&t.added_view, wgpu::Color::TRANSPARENT),
+                ]
             };
             let mut pass = rec.render(
                 "translucent",
@@ -6287,6 +7119,9 @@ impl Renderer {
                         next,
                     );
                     if farther > fall {
+                        if labelled {
+                            pass.insert_debug_marker(&format!("falls {fall}..{farther}"));
+                        }
                         pass.set_pipeline(&self.fall_pipelines[0]);
                         pass.draw(
                             0..6,
@@ -6298,8 +7133,16 @@ impl Renderer {
                 }
                 if vapour {
                     let (first, count, _) = runs[r];
+                    if let Some(p) = view.particles.filter(|_| labelled) {
+                        pass.insert_debug_marker(&p.run_label(runs[r]));
+                    }
                     r += 1;
-                    pass.set_pipeline(&self.puff_pipeline);
+                    let alone = view
+                        .particles
+                        .and_then(|p| crate::puffs::marched_alone(p.run_kind(runs[r - 1])));
+                    pass.set_pipeline(
+                        alone.map_or(&self.puff_sorted_pipeline, |k| &self.puff_sorted_alone[k]),
+                    );
                     pass.draw(0..6, first..first + count);
                     current = None;
                     continue;
@@ -6351,20 +7194,37 @@ impl Renderer {
                         pass.set_pipeline(p);
                     }
                 }
+                if labelled {
+                    let what = if object { "object" } else { "particles" };
+                    pass.insert_debug_marker(&format!(
+                        "{what} material {:#X} x{}",
+                        d.material,
+                        instances.len()
+                    ));
+                }
                 pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, instances);
             }
             // The waterfalls' pieces nearer than all of it.
             if fall < falls_drawn {
+                if labelled {
+                    pass.insert_debug_marker(&format!("falls {fall}..{falls_drawn}"));
+                }
                 pass.set_pipeline(&self.fall_pipelines[usize::from(oit)]);
                 pass.draw(0..6, u32::try_from(fall).unwrap_or(0)..self.falls_drawn);
             }
             // The flames, added over all of it.
             if self.flames_drawn > 0 {
+                if labelled {
+                    pass.insert_debug_marker(&format!("flames x{}", self.flames_drawn));
+                }
                 pass.set_pipeline(&self.flame_pipelines[usize::from(oit)]);
                 pass.draw(0..6, 0..self.flames_drawn);
             }
             // The lightning's channels, added over it all ([`crate::bolts`]).
             if bolts.1 > 0 {
+                if labelled {
+                    pass.insert_debug_marker(&format!("lightning x{}", bolts.1));
+                }
                 pass.set_pipeline(&self.bolt_pipelines[usize::from(oit)]);
                 pass.draw(0..6, bolts.0..bolts.0 + bolts.1);
             }

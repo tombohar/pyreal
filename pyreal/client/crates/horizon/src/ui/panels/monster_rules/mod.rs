@@ -19,6 +19,7 @@ mod popup;
 mod table;
 
 use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::ui::{Face, Ui};
 
 use super::automation::{CombatPage, CombatRequest};
 use super::Windows;
@@ -30,7 +31,7 @@ use crate::ui::monsters::{plain_name, Monster, Monsters};
 use crate::ui::paint::{Align, Painter};
 
 pub use pen::Who;
-use pen::{Ask, Pen, Typing, TEXT};
+use pen::{Ask, Pen, Typing};
 use popup::Popup;
 use table::Column;
 
@@ -178,16 +179,28 @@ pub struct MonsterRulesPanel {
 }
 
 impl MonsterRulesPanel {
+    /// A summoning setting another window changed, shown here before the client's next word.
+    pub(in crate::ui::panels) fn note_pets(&mut self, a: &super::automation::PetsAsk) {
+        pets::apply(&mut self.facts.pets, a);
+    }
+
     /// A box of the window has the keyboard.
     #[must_use]
     pub fn typing(&self) -> bool {
         self.focus != 0 || !self.typing.is_empty()
     }
 
-    /// Escape is the window's own: it leaves a box, a list, a question or the detail page.
+    /// Escape is the window's own: it leaves a box, a list or a question.
     #[must_use]
     pub fn takes_escape(&self) -> bool {
-        self.typing() || self.popup.is_some() || self.confirm || self.page != Page::List
+        self.typing() || self.popup.is_some() || self.confirm
+    }
+
+    /// Escape on the detail page goes back to the list. Whether it did.
+    pub fn leave_page(&mut self) -> bool {
+        let on = self.page != Page::List;
+        self.page = Page::List;
+        on
     }
 
     /// The window is closed: what was open in it is let go.
@@ -280,19 +293,22 @@ impl Windows {
         panel.controls.clear();
         panel.texts.clear();
         panel.drawn_at = ctx.time;
-        let theme = Theme::of(p.art.palette(), ctx);
+        let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
+        // At the dashboard's size, as every RynthSuite view.
+        let size = self.rynthai.state.prefs.size;
         let mut pen = Pen {
             rules: data.combat.rules.clone(),
-            p,
-            ctx,
-            t: theme,
+            ui: Ui::with_theme(p, ctx, size, theme),
             s: panel,
             data: &data,
             asks: Vec::new(),
-            tip: None,
         };
         pen.frame(body, state.in_world);
-        let (asks, tip) = (pen.asks, pen.tip);
+        pen.ui.flush_text();
+        let Pen { ui, asks, .. } = pen;
+        let (controls, texts, tip) = ui.finish();
+        self.monster_rules.controls = controls;
+        self.monster_rules.texts.extend(texts);
         self.monster_rules.facts = data.facts;
         if self.tip.is_none() {
             self.tip = tip;
@@ -333,10 +349,11 @@ impl Pen<'_, '_, '_, '_> {
     fn frame(&mut self, body: Rect, in_world: bool) {
         if !in_world || self.rules.is_empty() {
             self.s.wanted.clear();
+            let dim = self.ui.t.dim;
             self.text(
                 body,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                dim,
                 Align::Centre,
                 "No character in the world.",
             );
@@ -351,21 +368,19 @@ impl Pen<'_, '_, '_, '_> {
         self.popup(body, covered);
     }
 
-    /// Escape outside a box closes the list or the question open, else leaves the detail page.
+    /// Escape outside a box closes the list or the question open; the windows leave the page.
     fn escape(&mut self) {
-        if self.s.typing() || !self.ctx.input.keys.contains(&vk::ESCAPE) {
+        if self.s.typing() || !self.ui.ctx.input.keys.contains(&vk::ESCAPE) {
             return;
         }
         if self.s.popup.is_some() {
             self.s.popup = None;
         } else if self.s.confirm {
             self.s.confirm = false;
-        } else if self.s.page != Page::List {
-            self.s.page = Page::List;
         } else {
             return;
         }
-        self.ctx.input.take_key(vk::ESCAPE);
+        self.ui.ctx.input.take_key(vk::ESCAPE);
     }
 
     /// Opens the detail page of `who`.

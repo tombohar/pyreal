@@ -338,7 +338,7 @@ is the `heal` domain; a debuff on another is `combat`.
 
 ## The control lease: `automation`
 
-The client has automation of its own (the Automation window: Auto-Buff, Follow and Assist and the
+The client has automation of its own (run from RynthAi's windows: Auto-Buff, Follow and Assist and the
 rest, each a feature a world's `[bots]` table rules on, see [the policy](policy.md)). A plugin
 can read those features, switch them, or take one to run itself. One holder runs an activity at a
 time: the player's own switch, or one plugin.
@@ -349,7 +349,7 @@ time: the player's own switch, or one plugin.
 | `automation.take(activity)` | take an activity to run yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, the player has it on, or another plugin holds it; meanwhile the player's switch for it is refused |
 | `automation.release(activity)` | let go: one it ran ends, a feature it turned on goes off; false when it held none |
 | `automation.set(activity, on)` | turn the client's own feature on or off: `{ ok, why }`, as `take` |
-| `automation.set_option(name, value)` | `set` by a VTank option's name: `EnableBuffing` (Auto-Buff), `EnableCombat` (Auto-Combat), `EnableLooting`, `EnableNav` (Follow and Assist); true, false, a number or `"True"`. The outdoor hunt's own options, by name: `HuntFence` (`"<x> <y> <radius> [walk]"` in global metres, `"here <radius> [walk]"`, or `"off"`; not kept), `OutdoorHuntRadius` (metres, 0 anywhere, to 2000), `OutdoorHuntRange` (metres, 10 to 2000), `OutdoorHuntRoam`, `OutdoorHuntPick` (`nearest`, `pack` or `experience`) and `HuntOnLogin`, kept as the Auto-Combat tab keeps them; they need the `auto.combat` permission as Hunting an area does |
+| `automation.set_option(name, value)` | `set` by a VTank option's name: `EnableBuffing` (Auto-Buff), `EnableCombat` (Auto-Combat), `EnableLooting`, `EnableNav` (Follow and Assist); true, false, a number or `"True"`. The outdoor hunt's own options, by name: `HuntFence` (`"<x> <y> <radius> [walk]"` in global metres, `"here <radius> [walk]"`, or `"off"`; not kept), `OutdoorHuntRadius` (metres, 0 anywhere, to 2000), `OutdoorHuntRange` (metres, 10 to 2000), `OutdoorHuntRoam`, `OutdoorHuntPick` (`nearest`, `pack` or `experience`) and `HuntOnLogin`, kept as the RynthAi windows keep them; they need the `auto.combat` permission as Hunting an area does |
 | `automation.publish(activity, doing)` | what it is doing with an activity it runs, shown on the feature's row and the status strip |
 | `automation.engine()` | a meta's engine (`meta.load_met(text, { engine = automation.engine() })`) whose options are the client's features by VTank's names: a meta's "set option" switches them, its "get option" reads them, and its `/vt opt set <option> <value>` lines (or `/mt`, `/ub`) do as "set option" does. It answers the bots' command words a meta's chat lines type (`require("dereth.botwords")`, listed in [automation files](../automation-files.md#command-words)): a world word (`/mt usep`, `/ub fellow`, …) acts through the plugin's own gated calls, a macro word (`/vt nav load`, `/vt loot load`, `/vt forcebuff`, `/vt setattackbar`, a VTank option) changes the client's automation, and a word it cannot honour is told in the chat as not available here, never sent and never taken for done. Its `priority(obj)` is the monster's Auto-Combat rule priority and its `need_to_buff()` is whether Auto-Buff has a buff of the character's own due. A meta given it follows the run: its rules are not checked while automation is paused or stopped, and on the way back every rule of its state is re-armed and the state's clock starts over |
 
@@ -359,6 +359,24 @@ on by a plugin while the player is away. Taking or switching needs the `auto.` p
 domain the feature acts in, declared in the manifest. While a plugin runs an activity, each of its
 actions in that activity's domains passes the feature's rule as well as its domain's (refused
 `denied_by_world`, or while the player is away from an attended one).
+
+**The client's own features come first.** An action no gesture asked for, by a plugin that holds
+no lease on the feature, fails at once while one of the client's own features that does that work
+is on: `automation_running`. Each feature does its own work in one domain: Auto-Buff in `buff`,
+Auto-Heal in `heal`, Auto-Loot in `loot`, Auto-Sell in `vendor`, Auto-Combat in `combat`, and
+Follow and Assist, Hunting a route and Hunting an area in `nav`. A feature a meta has resting does
+no work. Any movement no gesture asked for (`nav.move_to`, `nav.follow`, `nav.path_to` and the
+rest) also fails `automation_running` while the client's automation moves the character for any
+feature. A feature the plugin turned on itself is its own, and an action the player asked for with
+a gesture is never refused this way. The client's own meta runner is part of its automation.
+
+**Pause, the player and Stop All.** A plugin holding an activity (one it runs, or a feature it
+turned on) is paused and stopped with the client's automation. On Pause and on Stop All its
+actions queued and under way fail `stopped` and its movement ends. While automation is paused, an
+action of its in the activity's domains that no gesture asked for fails `automation_paused`; while
+the player has the controls, such a movement, cast, attack or stance change fails
+`player_moving`. A meta's option line or route never switches or rests a feature a plugin runs, or
+rests one a plugin turned on: the line fails, and the log says which plugin holds it.
 
 A plugin's hold ends when it lets go, unloads, stops or is suspended, when the world's rules stop
 allowing the feature, when the player turns a feature it turned on off or takes it over, and on

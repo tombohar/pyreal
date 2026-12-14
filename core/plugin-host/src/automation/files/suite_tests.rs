@@ -155,10 +155,6 @@ fn each_kind_of_file_has_its_folder_in_the_servers() {
     // What the servers share stays at the suite's root.
     assert_eq!(f.defaults_path(), Path::new("/suite/defaults.toml"));
     assert_eq!(f.old_dir(), Path::new("/suite/old"));
-    assert_eq!(
-        crate::automation::shop::ledger_file(&f),
-        server.join("AutoTrade/Sir O'Brien.shop-ledger.txt")
-    );
     // The logs are in the settings folder, which a Files on a folder alone takes to be its parent.
     assert_eq!(f.settings_dir(), Some(Path::new("/")));
     let g = Files::new(Path::new("/suite"), "W", "C").with_settings(Path::new("/s"));
@@ -196,14 +192,9 @@ fn a_login_against_an_empty_settings_folder_makes_every_folder() {
     for kind in layout::LIST_KINDS {
         assert!(n.files().expect("files").lists_dir(kind).is_dir(), "{kind}");
     }
-    // Nothing is written but the folders, the markers of what was copied, and the spend's lock.
+    // Nothing is written but the folders and the markers of what was copied.
     let files: Vec<String> = tree(&s.0.join("RynthSuite")).into_keys().collect();
-    assert!(
-        files
-            .iter()
-            .all(|f| f.ends_with(MARKER) || f == "claude-spend.lock"),
-        "{files:?}"
-    );
+    assert!(files.iter().all(|f| f.ends_with(MARKER)), "{files:?}");
     // And Open folder opens each kind's.
     for (kind, folder) in [
         (Kind::Profile, "Character/Profiles"),
@@ -317,12 +308,10 @@ fn the_earlier_folder_is_copied_into_the_suite_once_and_left_as_it_was() {
     let suite = s.0.join("RynthSuite");
     let n = Native::open_in(Some(&settings), Some(&suite), "Thistledown", "Mira", None);
     let server = suite.join("Thistledown");
-    // This character's file and ledger, the server's kinds, and what the servers share.
+    // This character's file, the server's kinds, and what the servers share.
     assert!(read(&server.join("Character/Mira.toml")).contains("health_below = 55"));
-    assert_eq!(
-        read(&server.join("AutoTrade/Mira.shop-ledger.txt")),
-        "ledger\n"
-    );
+    // The shop's old ledger stays behind.
+    assert!(!server.join("AutoTrade/Mira.shop-ledger.txt").exists());
     assert_eq!(read(&server.join("Nav/farm.nav")), "uTank2 NAV 1.2\n2\n0\n");
     assert_eq!(read(&server.join("Loot/Rares.utl")), "UTL\n1\n0\n");
     assert_eq!(read(&server.join("Meta/hunt.af")), "meta\n");
@@ -333,12 +322,13 @@ fn the_earlier_folder_is_copied_into_the_suite_once_and_left_as_it_was() {
     assert!(server.join("Layout/Hunting.toml").exists());
     assert_eq!(read(&server.join("weakness-learned.tsv")), "learned\n");
     assert!(read(&suite.join("defaults.toml")).contains("health_below = 70"));
-    assert_eq!(read(&suite.join("claude-spend.txt")), "spend\n");
+    // The old AI spend stays behind.
+    assert!(!suite.join("claude-spend.txt").exists());
     // Not the other characters', not the Deleted folders, not the locks and logs.
     assert!(!server.join("Character/Borin.toml").exists());
     assert!(!suite.join("Frostfell").exists());
     assert!(!server.join("Nav/Deleted").exists());
-    assert_ne!(read(&suite.join("claude-spend.lock")), "lock\n", "the lock is not copied");
+    assert!(!suite.join("claude-spend.lock").exists(), "nor its lock");
     assert!(!suite.join("Mira.log").exists());
     // The old folder is as it was (its log has grown, which is the engine's own).
     let mut after = tree(&old);
@@ -361,13 +351,12 @@ fn the_earlier_folder_is_copied_into_the_suite_once_and_left_as_it_was() {
         .collect::<Vec<_>>()
         .join(" | ");
     for part in [
-        "2 shared files",
+        "1 shared files",
         "1 routes",
         "1 loot profiles",
         "1 metas",
         "1 buff profiles",
         "1 character settings file",
-        "1 shop ledger",
         "the old folder is as it was",
     ] {
         assert!(said.contains(part), "{part}: {said}");
@@ -407,7 +396,6 @@ fn what_the_player_deletes_or_changes_is_never_brought_back_or_written_over() {
     std::fs::remove_file(server.join("Character/Mira.toml")).expect("deleted");
     std::fs::remove_file(server.join("Nav/farm.nav")).expect("deleted");
     std::fs::remove_file(suite.join("defaults.toml")).expect("deleted");
-    std::fs::remove_file(server.join("AutoTrade/Mira.shop-ledger.txt")).expect("deleted");
     // The old folder changes after: what it holds now is not copied over either.
     write(&old.join("routes/new.nav"), "new\n");
     write(
@@ -420,7 +408,6 @@ fn what_the_player_deletes_or_changes_is_never_brought_back_or_written_over() {
     assert!(!server.join("Nav/farm.nav").exists());
     assert!(!server.join("Nav/new.nav").exists());
     assert!(!suite.join("defaults.toml").exists());
-    assert!(!server.join("AutoTrade/Mira.shop-ledger.txt").exists());
     let log: Vec<String> = n.engine.log().lines().map(|l| l.text.clone()).collect();
     assert!(!log.iter().any(|l| l.starts_with("Copied ")), "{log:?}");
     // Another character of the server, later, has its own file brought across, and only it.
@@ -490,7 +477,6 @@ fn loose_files_of_the_earliest_builds_are_copied_and_moved_into_the_new_layout()
     let old = settings.join("automation");
     write(&old.join("auto-heal.toml"), "health_below = 44\n");
     write(&old.join("home.nav"), "uTank2 NAV 1.2\n2\n0\n");
-    write(&old.join("Mira.buff-others.txt"), "on\tyes\n");
     let suite = s.0.join("RynthSuite");
     let n = Native::open_in(Some(&settings), Some(&suite), "Thistledown", "Mira", None);
     assert!(n

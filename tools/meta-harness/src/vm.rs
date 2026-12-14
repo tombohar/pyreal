@@ -187,7 +187,10 @@ impl Host {
             "automation.command" => {
                 let verb = s(0).to_ascii_lowercase();
                 let words: Vec<String> = match args.get(1) {
-                    Some(Value::List(l)) => l.iter().map(|w| arg_str(&[w.clone()], 0)).collect(),
+                    Some(Value::List(l)) => l
+                        .iter()
+                        .map(|w| arg_str(std::slice::from_ref(w), 0))
+                        .collect(),
                     _ => Vec::new(),
                 };
                 match pyreal_plugin_host::botwords::read(&verb, &words) {

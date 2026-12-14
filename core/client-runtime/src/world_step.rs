@@ -398,31 +398,60 @@ fn advance_objects(
         // array, and without this every solid object would collide at its setup's placement
         // frame for its whole life. What it collides with is the keyframe's, drawn between
         // keyframes or not.
-        let frames = if let Some(o) = ws.objects.get_mut(id) {
+        let (frames, shut) = if let Some(o) = ws.objects.get_mut(id) {
             o.frame = f;
             let mut driver = o.sim.driver.borrow_mut();
             match ahead {
                 Some(ahead) => driver.update_parts_between(&f, ahead),
                 None => driver.update_parts(&f),
             }
-            driver
+            let shut = o.is_door && door_at_rest_shut(&driver);
+            let frames = driver
                 .sequence
                 .get_curr_animframe()
-                .map(|af| std::sync::Arc::new(af.frames.clone()))
+                .map(|af| std::sync::Arc::new(af.frames.clone()));
+            (frames, shut)
         } else {
             continue;
         };
-        if let Some(body) = ws
-            .character
-            .as_mut()
-            .and_then(|c| c.world.by_object_id(*id).and_then(|h| c.world.get_mut(h)))
-        {
-            body.part_frames = frames;
+        if let Some(c) = ws.character.as_mut() {
+            if let Some(h) = c.world.by_object_id(*id) {
+                if let Some(body) = c.world.get_mut(h) {
+                    body.part_frames = frames;
+                }
+                keep_shut_door_solid(&mut c.world, h, shut);
+            }
         }
     }
     place_held_objects(ws, &ids, stats);
     // Hook processing runs at the end of the step that raised them.
     process_hooks(ws, stats);
+}
+
+/// Whether a door's animation rests shut: the server closed it (`Off`) and the closing has played
+/// out. A door never moved since its block loaded is left alone, as one built to stay open is.
+fn door_at_rest_shut(driver: &pyreal_animation::MotionDriver) -> bool {
+    driver.movement.interp.interpreted_state.forward_command == pyreal_animation::MotionCommand::OFF
+        && driver.sequence.playing_its_cycle()
+}
+
+/// Makes a door that rests shut solid when its body is still ethereal and no clear is pending.
+///
+/// Not retail's: retail leaves a door ethereal until its next closing hook, so a door the server
+/// sent ethereal (held open, or caught mid-close) let players walk through it while drawn shut.
+/// The clear is the hook's own guarded one: something standing in the door keeps it ethereal and
+/// the physics step retries until it is out.
+fn keep_shut_door_solid(
+    world: &mut pyreal_physics::PhysicsWorld,
+    h: pyreal_physics::PhysHandle,
+    shut: bool,
+) {
+    let stuck = world
+        .get(h)
+        .is_some_and(|b| b.state.is_ethereal() && !b.transient_state.check_ethereal());
+    if shut && stuck {
+        let _ = world.set_ethereal(h, false, false);
+    }
 }
 
 /// Advances the animations of the objects physics holds still, past its active radius or static
@@ -659,11 +688,11 @@ pub fn update(
     step_objects(ws, cfg, space, now, physics_ticked, stats);
     // The body's scripts and ramps on this frame's clock (the fade back in after a portal, a
     // level-up's sparks), and the objects' ramps; their particles are the presentation's.
+    // The body's scripts wait while it stands in no cell or the client blocks for the cells round
+    // it, as its own update does.
     if let Some(c) = ws.character.as_ref() {
-        let mut d = c.driver_mut();
-        d.cur_time = pyreal_primitives::ServerTime(now.0);
-        d.update_scripts();
-        d.update_fp_hooks();
+        c.update_scripts(now);
+        c.driver_mut().update_fp_hooks();
     }
     for o in ws.objects.values() {
         o.sim.driver.borrow_mut().update_fp_hooks();

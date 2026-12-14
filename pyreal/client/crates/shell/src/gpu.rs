@@ -127,6 +127,10 @@ mod imp {
             self.device.window_hidden()
         }
 
+        fn rest(&mut self) {
+            self.device.rest();
+        }
+
         fn wait_idle(&mut self) -> Result<(), PresentError> {
             self.device.wait_idle();
             Ok(())
@@ -170,6 +174,10 @@ mod imp {
 
         fn render_scale_in_use(&self) -> Option<u32> {
             self.device.render_scale_in_use()
+        }
+
+        fn video_memory(&self) -> Option<pyreal_client_runtime::perf::VideoMemory> {
+            self.device.video_memory()
         }
 
         fn graphics_adapter(
@@ -367,6 +375,10 @@ mod imp {
 
         fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
             self.device.set_nav_marks(marks);
+        }
+
+        fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+            self.device.set_land_shade(shade);
         }
 
         fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {

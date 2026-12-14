@@ -6,7 +6,7 @@
 //! Every measure is RynthAi's, in its pixels at the panel's size ([`Ui::px`]).
 
 use pyreal_ui_kit::draw::{Argb, Rect};
-use pyreal_ui_kit::vector::Op;
+use pyreal_ui_kit::vector::{Op, Recolour};
 
 use crate::glyphs::Glyph;
 use crate::icons::{
@@ -72,10 +72,13 @@ const SUBSYSTEMS: [(&str, &str); 5] = [
         "Combat",
         "the Monsters panel (weapons, spells and rules per monster)",
     ),
-    ("Buffing", "the buffing settings"),
+    ("Buffing", "the Settings window on its Buffing tab"),
     ("Navigation", "the Nav panel (routes)"),
     ("Looting", "the Loot Editor on the loot profile in use"),
-    ("Meta (the macro rules)", "the Meta panel"),
+    (
+        "Meta (the macro rules)",
+        "the Loaded files drawer, where the meta is picked",
+    ),
 ];
 
 /// The activities the line and the keys know, by the activity with the turn.
@@ -251,8 +254,25 @@ pub fn show(ui: &mut Ui<'_, '_, '_>, state: &mut State, slot: usize, ops: &[Op],
     let y0 = at.y.floor();
     let local = translated(ops, (-x0, -y0));
     if let Some(p) = state.pictures.get_mut(slot) {
-        p.draw_local(ui.p, &local, at);
+        draw_picture(ui.p, &ui.t, p, &local, at);
     }
+}
+
+/// `pic` drawn from `ops` over `at`, its shapes taking the scheme where the theme does.
+fn draw_picture(
+    painter: &mut pyreal_ui_kit::paint::Painter<'_>,
+    t: &Theme,
+    pic: &mut pyreal_ui_kit::vector::Picture,
+    ops: &[Op],
+    at: Rect,
+) {
+    let kept = t.scheme_own();
+    let how = if t.as_is {
+        Recolour::AsIs
+    } else {
+        Recolour::Keeping(&kept)
+    };
+    pic.draw_local_as(painter, ops, at, how);
 }
 
 /// `ops` moved by `d`.
@@ -382,7 +402,10 @@ fn header(
     let row_h = ui.px(ROW_H);
     let chip = ui.px(CHIP);
     let chip_gap = ui.px(CHIP_GAP);
-    let chips = 4.0;
+    // Pop Out stands first while the dashboard can go out, and Dock while it is out.
+    let pop_chip = view.pop_out.not.is_none();
+    let popped = view.pop_out.on;
+    let chips = if pop_chip { 5.0 } else { 4.0 };
     let chips_w = chips * chip + (chips - 1.0) * chip_gap;
     let t = ui.t;
 
@@ -422,9 +445,20 @@ fn header(
         if run { "RUNNING" } else { "STOPPED" },
     );
 
-    // The buttons: lock, options, minimize, close.
+    // The buttons: pop out or dock, lock, options, minimize, close.
     let mut cx = x0 + w - chips_w;
     let cy = y + (row_h - chip) * 0.5;
+    if pop_chip {
+        let (id, glyph, tip) = if popped {
+            ("dock", Glyph::ArrowSquareIn, "Dock")
+        } else {
+            ("pop out", Glyph::ArrowSquareOut, "Pop Out")
+        };
+        if chip_button(ui, c, id, glyph, (cx, cy), t.text, tip, false) {
+            out.requests.push(Request::PopOut(!popped));
+        }
+        cx += chip + chip_gap;
+    }
     let locked = state.prefs.locked;
     if chip_button(
         ui,
@@ -432,7 +466,7 @@ fn header(
         "lock",
         if locked { Glyph::Lock } else { Glyph::LockOpen },
         (cx, cy),
-        if locked { t.hi } else { t.faint },
+        if locked { t.hi } else { t.text },
         if locked {
             "Locked in place. Click to unlock the dashboard."
         } else {
@@ -451,8 +485,12 @@ fn header(
         "options",
         Glyph::DotsThree,
         (cx, cy),
-        if menu_open { t.text } else { t.faint },
-        "Options: opacity, size, Find a feature, the Classic look, pop out.",
+        t.text,
+        if view.unported {
+            "Options: opacity, size, Find a Feature, the Classic look."
+        } else {
+            "Options: opacity, size, the features' shortcuts and what the panel shows."
+        },
         menu_open,
     ) {
         state.popup = if menu_open {
@@ -473,7 +511,7 @@ fn header(
             Glyph::ArrowsIn
         },
         (cx, cy),
-        t.faint,
+        t.text,
         if min { "Expand" } else { "Minimize" },
         false,
     ) {
@@ -487,8 +525,8 @@ fn header(
         "close",
         Glyph::X,
         (cx, cy),
-        t.faint,
-        "Close the dashboard.\nThe Character menu's RynthAi opens it again.",
+        t.text,
+        "Close the dashboard.\nThe Character menu's RynthSuite opens it again.",
         false,
     ) {
         out.close = true;
@@ -694,7 +732,7 @@ fn activity_icon(
     let ops = translated(&c.ops, frac);
     let area = Rect::new(ox, oy, 2.0 * em + 1.0, 2.0 * em + 1.0);
     if let Some(p) = state.pictures.get_mut(slot::ACTIVITY) {
-        p.draw_local(ui.p, &ops, area);
+        draw_picture(ui.p, &ui.t, p, &ops, area);
     }
 }
 
@@ -872,14 +910,17 @@ fn controls(
         }
         if hit.right {
             let window = match key {
-                Key::Combat => Window::Monsters,
-                Key::Buffing => Window::Buffing,
-                Key::Navigation => Window::Routes,
-                Key::Looting => Window::LootRules,
-                _ => Window::Meta,
+                Key::Combat => Some(Window::Monsters),
+                Key::Buffing => Some(Window::Buffing),
+                Key::Navigation => Some(Window::Routes),
+                Key::Looting => Some(Window::LootRules),
+                // The meta is picked in the Loaded files drawer; there is no Meta window.
+                _ => None,
             };
-            if view.has(window) {
-                out.requests.push(Request::Toggle(window));
+            match window {
+                Some(w) if view.has(w) => out.requests.push(Request::Toggle(w)),
+                Some(_) => {}
+                None => crate::drawers::toggle(state, Drawer::Files, out),
             }
         }
         key_face(ui, c, sw.on, hit.over, at);
@@ -1192,7 +1233,7 @@ fn draw_key_art(
         art.at.h + 2.0 * m + 1.0,
     );
     if let Some(p) = state.pictures.get_mut(slot) {
-        p.draw_local(ui.p, &ops, area);
+        draw_picture(ui.p, &ui.t, p, &ops, area);
     }
 }
 
@@ -1219,12 +1260,12 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Gear,
         label: "Settings",
-        tip: "Settings",
+        tip: "Settings. Click or right-click: the Settings window.",
     },
     Launcher {
         icon: Glyph::MapPin,
         label: "Map",
-        tip: "Dungeon Map (shows while you're in a dungeon).\nRight-click: ACMAPS Maps, your own ACMAPS map of this dungeon.",
+        tip: "Dungeon Map (shows while you're in a dungeon).",
     },
     Launcher {
         icon: Glyph::Globe,
@@ -1239,7 +1280,8 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Footprints,
         label: "Patrol",
-        tip: "Patrol. Click: start dungeon patrol. Right-click: the Patrol drawer (hazards and routes).",
+        tip: "Patrol. Click: start or stop the dungeon patrol.
+Right-click: the Patrol drawer (settings and routes).",
     },
     Launcher {
         icon: Glyph::Crosshair,
@@ -1299,7 +1341,8 @@ fn launchers(
         let window = launcher_window(l.label);
         let (lit, usable, why) = match l.label {
             "Patrol" => (
-                state.prefs.left == Some(Drawer::Patrol)
+                view.patrol_start.on
+                    || state.prefs.left == Some(Drawer::Patrol)
                     || state.prefs.right == Some(Drawer::Patrol),
                 view.patrol_start.not.is_none(),
                 view.patrol_start.not.clone(),
@@ -1324,15 +1367,13 @@ fn launchers(
             if let Some(why) = &why {
                 lines.push(why);
             }
-            if l.label == "Map" {
-                lines.retain(|x| !x.starts_with("Right-click"));
-                lines.push("Right-click: ACMAPS Maps, not in Pyreal yet.");
-            }
             ui.tip(head, &lines);
         }
         if hit.click && usable {
             match l.label {
-                "Patrol" => out.requests.push(Request::Switch(Key::Patrol, true)),
+                "Patrol" => out
+                    .requests
+                    .push(Request::Switch(Key::Patrol, !view.patrol_start.on)),
                 "Hunt" => out.requests.push(Request::Switch(Key::Hunt, !view.hunt.on)),
                 _ => {
                     if let Some(w) = window {
@@ -1347,6 +1388,8 @@ fn launchers(
                 "Char" => state.popup = Some((Popup::Char, ui.ctx.input.mouse)),
                 // RynthAi's Outdoor Hunt window (a second right-click closes it).
                 "Hunt" => state.popup = Some((Popup::Hunt, ui.ctx.input.mouse)),
+                // Settings opens on either button, as the rest of the panel's windows do.
+                "Settings" if usable => out.requests.push(Request::Toggle(Window::Settings)),
                 _ => {}
             }
         }
@@ -1373,13 +1416,7 @@ fn launchers(
                 1.0,
             );
         }
-        let fg = if !usable {
-            t.faint
-        } else if lit || hit.over {
-            t.text
-        } else {
-            t.dim
-        };
+        let fg = if usable { t.text } else { t.faint };
         if labels {
             let lf = ui.style(Face::Narrow10, fg, 0.0);
             let icon_box = ui.px(16.0);

@@ -2,14 +2,13 @@
 //! the report, the undo step, Pyreal's own layout and the move of earlier files, the export's
 //! privacy, and a hostile set.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, Value, WorldPolicy};
 
 use super::bundle::{Kind, Part, WorldNames};
-use super::export::{self, ExportKind};
 use super::import::{self, Content, RuleChip};
 use super::layout::{self, Files};
 use super::{metaf, nav, rynth, seed, usd, utl};
@@ -266,6 +265,64 @@ fn a_file_from_a_newer_pyreal_is_refused_with_a_line_and_never_written_over() {
     assert!(layout::read_doc("format = 1\n").is_ok());
 }
 
+/// Two Play Several clients share the default lists: one adds a monster rule, the other changes
+/// a setting and a buff key, and neither writes over what the other changed.
+#[test]
+fn a_shared_list_keeps_another_clients_edits() {
+    let s = Scratch::new("shared");
+    let mira = Files::new(&s.0, "Thistledown", "Mira");
+    let tess = Files::new(&s.0, "Thistledown", "Tess");
+    let mut seed = mira.load();
+    seed.set_feature_text(
+        "auto-buff.toml",
+        "extra = [\"Focus Self\"]\nskip = [\"Armor Self\"]\n",
+    )
+    .expect("reads");
+    seed.save(&mira).expect("written");
+    let monsters = mira.list_path("monsters", "default");
+    let buffs = mira.list_path("buff-profiles", "default");
+
+    let mut a = mira.load();
+    let mut b = tess.load();
+    a.set_feature_text("auto-combat.toml", "[[monster]]\nname = \"Drudge\"\n")
+        .expect("reads");
+    let mut t = a.section("auto_buff");
+    t.insert("extra".into(), vec![toml::Value::from("Heal Self")].into());
+    a.set_section("auto_buff", t);
+    a.save(&mira).expect("written");
+
+    let mut t = b.section("auto_combat");
+    t.insert("range".into(), 25.0.into());
+    b.set_section("auto_combat", t);
+    let written = b.save(&tess).expect("written");
+    assert!(
+        !written.contains(&monsters),
+        "a list this client did not change is not written"
+    );
+    let mut t = b.section("auto_buff");
+    t.insert("skip".into(), toml::Value::Array(Vec::new()));
+    b.set_section("auto_buff", t);
+    let written = b.save(&tess).expect("written");
+    assert!(written.contains(&buffs));
+
+    let back = tess.load();
+    let combat = back.section("auto_combat");
+    assert_eq!(combat.get("range"), Some(&25.0.into()));
+    let rules = combat.get("monster").and_then(toml::Value::as_array);
+    assert_eq!(
+        rules.map(Vec::len),
+        Some(1),
+        "the other client's rule is kept"
+    );
+    let buff = back.section("auto_buff");
+    assert_eq!(
+        buff.get("extra"),
+        Some(&vec![toml::Value::from("Heal Self")].into()),
+        "the other client's key in the same list is kept"
+    );
+    assert_eq!(buff.get("skip"), Some(&toml::Value::Array(Vec::new())));
+}
+
 #[test]
 fn a_character_with_no_file_starts_from_the_defaults_and_its_own_file_wins() {
     let s = Scratch::new("defaults");
@@ -330,11 +387,6 @@ fn the_earlier_steps_toml_files_move_into_the_new_layout_and_read_the_same() {
     }
     std::fs::write(s.0.join("academy.utl"), fixture("loot/academy.utl")).expect("old profile");
     std::fs::write(s.0.join("home.nav"), "uTank2 NAV 1.2\n2\n0\n").expect("old route");
-    std::fs::write(
-        s.0.join("Mira.buff-others.txt"),
-        "on\tyes\npost\tthe Holtburg Lifestone\nline_max\t5\n",
-    )
-    .expect("old kept");
     let f = Files::new(&s.0, "Thistledown", "Mira");
     let lines = layout::migrate(&f);
     assert!(
@@ -369,21 +421,12 @@ fn the_earlier_steps_toml_files_move_into_the_new_layout_and_read_the_same() {
         .exists());
     assert!(server.join("Buffs/default.toml").exists());
     assert!(server.join("Character/Lists/heal/default.toml").exists());
-    assert!(server
-        .join("Character/Lists/buff-others/default.toml")
-        .exists());
     assert!(server.join("Loot/academy.utl").exists());
     assert!(server.join("Nav/home.nav").exists());
     for (n, _) in olds {
         assert!(!s.0.join(n).exists(), "{n} moved aside");
         assert!(s.0.join("old").join(n).exists(), "{n} kept in old/");
     }
-    // The character's Buff Others state is its own.
-    let kept = crate::automation::buff_others::Kept::from_table(&doc.kept("buff_others"));
-    assert!(kept.on);
-    assert_eq!(kept.post.as_deref(), Some("the Holtburg Lifestone"));
-    assert_eq!(kept.options.get("line_max").map(String::as_str), Some("5"));
-    assert!(!s.0.join("Mira.buff-others.txt").exists());
     // Once only: a second run moves nothing more.
     assert!(layout::migrate(&f).is_empty());
     let other = Files::new(&s.0, "Thistledown", "Borin");
@@ -539,8 +582,15 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
         b.sections["auto_buff"]["recharge"]["below_percent"].as_integer(),
         Some(30)
     );
-    assert_eq!(b.sections["auto_loot"]["fellows"].as_bool(), Some(true));
-    assert!((b.sections["auto_loot"]["range"].as_float().unwrap_or(0.0) - 12.0).abs() < 1e-6);
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_loot_from"].as_str(),
+        Some("fellowship")
+    );
+    // 12 metres, as the looter's yards.
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_range_max_yards"].as_float(),
+        Some(13.12)
+    );
     let left: BTreeMap<&str, &str> = b
         .left_out
         .iter()
@@ -712,60 +762,6 @@ fn buffed_items_buff_lists_gem_food_and_item_lists_come_in() {
     assert_eq!(s.extra, ["Focus Self"]);
     assert_eq!(s.buffed.len(), 2);
     assert!(s.buffed[1].never);
-}
-
-#[test]
-fn an_exported_profile_imports_back_to_the_same_settings() {
-    let names = dereth();
-    let b = usd::bundle(
-        &usd::read(&fixture("files/mira-hunting.usd")).expect("reads"),
-        &names,
-    );
-    let s = Scratch::new("usd-round");
-    let f = Files::new(&s.0, "Thistledown", "Mira");
-    let plan = import::Plan {
-        file: "mira-hunting.usd".into(),
-        content: Content::Settings(b),
-        text: String::new(),
-    };
-    let mut sink = seed::SeedFile::for_world(&s.0, "Thistledown");
-    let p = sink.path.clone();
-    import::apply(&plan, &f, &mut sink, &p).expect("imported");
-    let doc = f.load();
-    let all: BTreeSet<Part> = Part::ALL.into_iter().collect();
-    let text = export::text(&doc, ExportKind::Usd, &all, &names);
-    let again = usd::bundle(&usd::read(&text).expect("reads"), &names);
-    let first = export::sections(&doc);
-    for (section, key) in [
-        ("auto_combat", "monster"),
-        ("auto_buff", "extra"),
-        ("auto_buff", "item"),
-        ("auto_heal", "item"),
-        ("items", "assist"),
-        ("items", "use"),
-    ] {
-        assert_eq!(
-            again.sections.get(section).and_then(|t| t.get(key)),
-            first.get(section).and_then(|t| t.get(key)),
-            "{section}.{key}"
-        );
-    }
-    for (section, key) in [
-        ("auto_combat", "range"),
-        ("auto_combat", "height"),
-        ("auto_heal", "health_below"),
-        ("auto_buff", "rebuff_minutes"),
-        ("auto_loot", "fellows"),
-    ] {
-        assert_eq!(
-            again.sections[section].get(key),
-            first[section].get(key),
-            "{section}.{key}"
-        );
-    }
-    // The plugins' reader and the Tank's layout: a count, eight tables.
-    assert!(text.starts_with("8\r\n"));
-    assert!(crate::usdfile::parse(&text).is_ok());
 }
 
 // ---- Loot profiles and routes ----
@@ -940,8 +936,13 @@ fn metaf_keeps_braces_whole_and_says_the_line_where_it_stopped() {
     let e = metaf::parse("\tIF:\tAlways\n\t\tDO:\tNone\n").expect_err("no state");
     assert!(e.contains("outside a state"), "{e}");
     let e = metaf::parse("STATE: {S} ~~ {\n\tIF:\tAlways\n\t\tDO:\tEmbedNav nope {x}\n~~ }\n")
-        .expect_err("no route");
-    assert!(e.contains("no NAV: block"), "{e}");
+        .expect("reads");
+    // An EmbedNav with no NAV: block names a route for the routes folder, as RynthAi reads it.
+    let walk = e.get("rules").as_list().expect("rules")[0]
+        .get("action")
+        .clone();
+    assert_eq!(walk.get("data").get("name").as_str(), Some("x"));
+    assert!(walk.get("data").get("route").is_nil());
     // A keyword this reader doesn't know is kept by its name.
     let m = metaf::parse("STATE: {S} ~~ {\n\tIF:\tMainLuckGE 50\n\t\tDO:\tNone\n~~ }\n")
         .expect("reads");
@@ -1052,7 +1053,10 @@ fn rynthai_attack_and_shapes_come_from_the_shape_flags_as_rynthai_picks_them() {
         r#"{{"RingRange": 5, "BlastRange": 0, "WallRange": 0, "MonsterRules": {SHAPED_RULES}}}"#
     ));
     assert_eq!(casts(&s, "Streaker"), (true, vec!["streak"]));
-    assert_eq!(casts(&s, "Mute"), (false, vec![]));
+    // No shape on: nothing is cast at it, though a melee or missile weapon still swings.
+    assert_eq!(casts(&s, "Mute"), (true, vec![]));
+    assert!(!s.rules.rule_for("Mute").spells);
+    assert!(s.rules.rule_for("Plain").spells);
     assert_eq!(casts(&s, "Plain"), (true, vec!["bolt"]));
     assert_eq!(casts(&s, "Arcer"), (true, vec!["arc"]));
     assert_eq!(casts(&s, "Ringer"), (true, vec!["bolt", "ring"]));
@@ -1060,10 +1064,7 @@ fn rynthai_attack_and_shapes_come_from_the_shape_flags_as_rynthai_picks_them() {
     assert_eq!(casts(&s, "Blaster"), (true, vec!["blast", "bolt"]));
     assert_eq!(casts(&s, "Both"), (true, vec!["blast", "bolt"]));
     assert_eq!(casts(&s, "Waller"), (true, vec!["bolt"]), "walls are off");
-    assert!(
-        left.iter().any(|l| l == "No spell shape on 1 monster rule"),
-        "{left:?}"
-    );
+    assert!(left.iter().all(|l| !l.contains("spell shape")), "{left:?}");
     // Rings off, a blast only for a crowd, walls on.
     let (s, _) = rynth_combat(&format!(
         r#"{{"RingRange": 0, "BlastRange": 12, "WallRange": 10, "MonsterRules": {SHAPED_RULES}}}"#
@@ -1228,7 +1229,11 @@ fn rynthai_items_tab_weapons_and_every_consumable_type_come_in() {
         .flatten()
         .filter_map(toml::Value::as_str)
         .collect();
-    assert_eq!(weapons, ["Frost Bow", "Bone Wand", "Aegis"], "in order, once each");
+    assert_eq!(
+        weapons,
+        ["Frost Bow", "Bone Wand", "Aegis"],
+        "in order, once each"
+    );
     let kinds: Vec<&str> = rows_of(&b.sections["items"], "assist")
         .iter()
         .map(|r| r["kind"].as_str().unwrap_or("?"))
@@ -1265,13 +1270,14 @@ fn rynthai_target_lock_and_targeting_come_in() {
         b.sections["auto_combat"]["target_lock"].as_bool(),
         Some(true)
     );
-    // Farthest and least turning have no equal here.
-    for n in [2, 3] {
-        let (kind, v) = rynth::read(&format!("{{\"TargetSelection\": {n}}}")).expect("reads");
-        let b = rynth::bundle(kind, &v, &dereth());
-        assert!(b.sections.is_empty(), "{n}: {:?}", b.sections);
-        assert!(b.left_out.iter().any(|l| l.name == "TargetSelection"));
+    for (n, ranking) in [(2, Ranking::Farthest), (3, Ranking::LeastTurning)] {
+        let (s, left) = rynth_combat(&format!("{{\"TargetSelection\": {n}}}"));
+        assert_eq!(s.ranking, ranking);
+        assert!(left.is_empty(), "{left:?}");
     }
+    let (kind, v) = rynth::read(r#"{"TargetSelection": 4}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.iter().any(|l| l.name == "TargetSelection"));
 }
 
 #[test]
@@ -1396,11 +1402,11 @@ fn rynthai_nav_reach_is_metres_and_corpse_reach_is_converted_from_yards() {
     let b = read(r#"{"NavCloseStopRange": 0.0}"#);
     assert!(!b.sections.contains_key("follow"), "{:?}", b.sections);
     // Yards; a value up to 1 is in map units of 240 yards, and none is RynthAi's 10.
-    for (yards, metres) in [("10", 9.14), ("18.5", 16.92), ("0.05", 10.97), ("0", 9.14)] {
+    for (yards, kept) in [("10", 10.0), ("18.5", 18.5), ("0.05", 12.0), ("0", 10.0)] {
         let b = read(&format!("{{\"CorpseApproachRangeMax\": {yards}}}"));
         assert_eq!(
-            b.sections["auto_loot"]["range"].as_float(),
-            Some(metres),
+            b.sections["auto_loot"]["rynth_range_max_yards"].as_float(),
+            Some(kept),
             "{yards}"
         );
     }
@@ -1454,10 +1460,11 @@ fn rynthai_priority_zero_or_less_becomes_minus_one() {
             ("Mattekar", 12)
         ]
     );
+    assert_eq!(rules[3]["attack"].as_bool(), Some(true));
     assert_eq!(
-        rules[3]["attack"].as_bool(),
+        rules[3]["spells"].as_bool(),
         Some(false),
-        "no shape on is no attack"
+        "no shape on casts no attack spell"
     );
     // Its pull-away comes in as the rule's kite.
     assert_eq!(rules[3]["kite"].as_str(), Some("pull"));
@@ -1489,9 +1496,12 @@ fn rynthai_settings_bring_rules_lists_and_options_and_name_what_is_left_out() {
         b.sections["auto_buff"]["rebuff_minutes"].as_integer(),
         Some(4)
     );
-    assert_eq!(b.sections["auto_loot"]["fellows"].as_bool(), Some(true));
     assert_eq!(
-        b.sections["auto_loot"]["combine_bags"].as_bool(),
+        b.sections["auto_loot"]["rynth_loot_from"].as_str(),
+        Some("fellowship")
+    );
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_combine_salvage"].as_bool(),
         Some(false)
     );
     // Its blocked consumables and its kept-buffed weapon say nothing of a worn item.
@@ -1568,6 +1578,55 @@ fn rynthai_buff_lists_and_switches_come_in_by_their_meaning() {
 }
 
 #[test]
+fn rynthai_sight_debuff_swap_and_blacklist_settings_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"EnableRaycasting": false, "UseArcs": false, "BowArcVelocity": 30,
+            "CrossbowArcVelocity": 90, "AtlatlArcVelocity": 20, "MagicArcVelocity": 25,
+            "MissileArcClearance": 1.2, "MeleeThroughWalls": false,
+            "DebuffAllBeforeAttacking": true, "WeaponSwapMinGainPct": 35,
+            "BlacklistAttempts": 4, "BlacklistCastSettleMs": 2000, "BlacklistTimeoutSec": 45,
+            "PetElement": "Electric", "SlayerMatchesElement": true,
+            "WieldUnlistedWandWhenNoneListed": false}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let combat = &b.sections["auto_combat"];
+    let sight = combat["sight"].as_table().expect("a sight table");
+    assert_eq!(sight["check"].as_bool(), Some(false));
+    assert_eq!(sight["missile_arcs"].as_bool(), Some(false));
+    assert_eq!(sight["melee_through_walls"].as_bool(), Some(false));
+    assert_eq!(sight["bow"].as_float(), Some(30.0));
+    assert_eq!(
+        sight["crossbow"].as_float(),
+        Some(80.0),
+        "kept within reach"
+    );
+    assert_eq!(sight["thrown"].as_float(), Some(20.0));
+    assert_eq!(
+        sight["arc_spell"].as_float(),
+        Some(40.0),
+        "the old default moved on"
+    );
+    assert_eq!(sight["arrow_height"].as_float(), Some(1.2));
+    assert_eq!(combat["debuff_all"].as_bool(), Some(true));
+    assert_eq!(combat["swap_gain_percent"].as_integer(), Some(35));
+    assert_eq!(combat["tries"].as_integer(), Some(4));
+    assert_eq!(combat["attack_settle_ms"].as_integer(), Some(2000));
+    assert_eq!(combat["unreached_seconds"].as_integer(), Some(45));
+    assert_eq!(combat["summons"]["element"].as_str(), Some("lightning"));
+    assert_eq!(combat["slayer_element"].as_bool(), Some(true));
+    assert_eq!(combat["unlisted_casters"].as_bool(), Some(false));
+    // And Auto-Combat reads them back.
+    let text = toml::to_string(&toml::Value::Table(combat.clone())).expect("written");
+    let (s, problem) = crate::automation::combat::combat_settings(&text);
+    assert!(problem.is_none(), "{problem:?}");
+    assert!(!s.sight.on && !s.sight.melee_through_walls && s.debuff_all);
+    assert!(s.slayer_element && !s.unlisted_casters);
+    assert_eq!(s.tries, 4);
+}
+
+#[test]
 fn rynthai_height_target_lock_and_timeouts_come_in_by_their_meaning() {
     let read = |json: &str| {
         let (kind, v) = rynth::read(json).expect("reads");
@@ -1593,8 +1652,7 @@ fn rynthai_height_target_lock_and_timeouts_come_in_by_their_meaning() {
     );
     assert_eq!(combat["give_up_seconds"].as_integer(), Some(120));
     assert_eq!(combat["target_lock"].as_bool(), Some(true));
-    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert!(left.contains(&"BlacklistTimeoutSec"), "{left:?}");
+    assert_eq!(combat["unreached_seconds"].as_integer(), Some(30));
     // RynthAi's 0 turns the no-progress timeout off, which isn't carried as ten seconds.
     let b = read(r#"{"TargetNoProgressTimeoutSec": 0}"#);
     assert!(!b
@@ -1633,7 +1691,7 @@ fn rynthai_top_off_emergency_and_stamina_to_health_lines_come_into_auto_heal() {
 #[test]
 fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     let (kind, v) = rynth::read(
-        r#"{"ApproachRange": 4, "T2Speed": 1.0, "MineOnly": true,
+        r#"{"MChargesWhenOff": true, "T2Speed": 1.0, "MineOnly": true,
             "AmmoRules": [], "MacroSettingsIdx": 1, "WindowX": 3}"#,
     )
     .expect("reads");
@@ -1644,7 +1702,25 @@ fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
 }
 
 #[test]
-fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
+fn rynthai_kit_modes_and_field_rations_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"UseKitsInMagicMode": false, "PeaceModeForKits": true, "MakeRationsBelow": 12}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["kits_in_magic"].as_bool(), Some(false));
+    assert_eq!(heal["peace_for_kits"].as_bool(), Some(true));
+    assert_eq!(
+        b.sections["auto_buff"]["make_rations_below"].as_integer(),
+        Some(12)
+    );
+}
+
+#[test]
+fn rynthai_helper_lines_stay_out_and_recovery_retry_comes_into_auto_heal() {
+    // RynthAi keeps the others percents but never heals others, so they carry nothing.
     let (kind, v) = rynth::read(
         r#"{"HealOthersAt": 50, "RestamOthersAt": 10, "InfuseOthersAt": 15,
             "RecoveryRetryMs": 200}"#,
@@ -1652,18 +1728,17 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
     .expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let heal = &b.sections["auto_heal"];
-    for (key, want) in [
-        ("health_others_below", 50),
-        ("stamina_others_below", 10),
-        ("mana_others_below", 15),
-        // Pyreal casts at most once a second.
-        ("recovery_retry_ms", 1000),
+    for key in [
+        "health_others_below",
+        "stamina_others_below",
+        "mana_others_below",
     ] {
-        assert_eq!(heal[key].as_integer(), Some(want), "{key}");
+        assert!(heal.get(key).is_none(), "{key}");
     }
+    // Pyreal casts at most once a second.
+    assert_eq!(heal["recovery_retry_ms"].as_integer(), Some(1000));
     assert!(b.left_out.is_empty(), "{:?}", b.left_out);
-    let (s, why) =
-        crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
+    let (s, why) = crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
     assert!(why.is_none());
     assert_eq!(
         (
@@ -1672,7 +1747,7 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
             s.mana_others_below,
             s.recovery_retry_ms
         ),
-        (50, 10, 15, 1000)
+        (0, 0, 0, 1000)
     );
     let (kind, v) = rynth::read(r#"{"RecoveryRetryMs": 3500}"#).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
@@ -1683,16 +1758,34 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
 }
 
 #[test]
+fn rynthai_use_potions_and_failsafe_recall_come_into_auto_heal() {
+    let (kind, v) =
+        rynth::read(r#"{"UsePotions": false, "HpFailsafeRecallOptIn": true}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["use_potions"].as_bool(), Some(false));
+    assert_eq!(heal["failsafe_recall"].as_bool(), Some(true));
+    let (s, why) = crate::automation::heal_settings(&toml::to_string(heal).expect("text"));
+    assert!(why.is_none());
+    assert!(!s.use_potions && s.failsafe_recall);
+}
+
+#[test]
 fn rynthai_loot_ownership_sets_auto_loots_loot_from() {
-    for (ownership, fellows, all) in [(0, false, false), (1, true, false), (2, true, true)] {
+    use pyreal_automation::LootFrom;
+    for (ownership, from) in [
+        (0, LootFrom::MyKills),
+        (1, LootFrom::Fellowship),
+        (2, LootFrom::AllCorpses),
+    ] {
         let (kind, v) = rynth::read(&format!("{{\"LootOwnership\": {ownership}}}")).expect("reads");
         let b = rynth::bundle(kind, &v, &dereth());
         let loot = &b.sections["auto_loot"];
-        assert_eq!(loot["fellows"].as_bool(), Some(fellows), "{ownership}");
-        assert_eq!(loot["all_corpses"].as_bool(), Some(all), "{ownership}");
-        let (s, _, _) =
-            crate::automation::inventory::loot_settings(&toml::to_string(loot).expect("text"));
-        assert_eq!((s.fellows, s.all_corpses), (fellows, all), "{ownership}");
+        let (s, problems) =
+            crate::automation::inventory::rynth_settings(&toml::to_string(loot).expect("text"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(s.loot_from, from, "{ownership}");
     }
 }
 
@@ -2036,7 +2129,7 @@ fn a_loot_profile_goes_to_auto_loot_and_its_never_matching_rules_are_named() {
     assert!(
         r.left_out
             .iter()
-            .any(|l| l.name == "Blue things" && l.why.contains("colour")),
+            .any(|l| l.name == "Blue things" && l.why.contains("color")),
         "{:?}",
         r.left_out
     );
@@ -2053,153 +2146,6 @@ fn kinds_no_import_takes_are_refused_with_why() {
     assert!(import::read("notes.txt", b"hello", &names)
         .expect_err("unknown")
         .contains("isn't a kind"));
-}
-
-#[test]
-fn a_pyreal_export_imports_with_its_report_and_never_carries_switches() {
-    let names = dereth();
-    let s = Scratch::new("pyreal-round");
-    let f = Files::new(&s.0, "Thistledown", "Mira");
-    let plan = plan_of("files/mira-hunting.usd", &names);
-    let mut sink = seed::SeedFile::for_world(&s.0, "Thistledown");
-    let p = sink.path.clone();
-    import::apply(&plan, &f, &mut sink, &p).expect("imported");
-    let mut doc = f.load();
-    doc.set_kept(
-        "buff_others",
-        toml::Table::from_iter([("on".to_owned(), true.into())]),
-    );
-    let text = export::text(
-        &doc,
-        ExportKind::Pyreal,
-        &export::ticked_at_first(ExportKind::Pyreal),
-        &names,
-    );
-    assert!(text.starts_with("format = 1\n"));
-    assert!(!text.contains("[kept"), "{text}");
-    assert!(!text.contains("on = true"), "{text}");
-    let back = import::read("Mira.toml", text.as_bytes(), &names).expect("reads");
-    let Content::Settings(b) = &back.content else {
-        panic!("settings")
-    };
-    assert_eq!(b.kind, Kind::Pyreal);
-    assert_eq!(b.count(Part::Monsters), 4);
-    let r = import::report(
-        &back,
-        "Borin",
-        "Thistledown",
-        &WorldPolicy::default(),
-        &origin(),
-        &names,
-    );
-    assert!(r.rows.iter().any(|(l, n)| l == "Monster rules" && n == "4"));
-    assert!(r.rows.iter().any(|(l, _)| l == "Options"));
-    // A newer Pyreal's export is refused with a line.
-    let newer = text.replacen("format = 1", "format = 7", 1);
-    let e = import::read("new.toml", newer.as_bytes(), &names).expect_err("newer");
-    assert!(e.contains("newer Pyreal (format 7)"), "{e}");
-}
-
-#[test]
-fn shop_stock_starts_unticked_and_the_ticks_choose_what_goes() {
-    let mut doc = layout::Doc::default();
-    doc.set_feature_text(
-        "shop.toml",
-        "[[stock]]\nname = \"Taper\"\ncount = 50\nprice = 20\n",
-    )
-    .expect("reads");
-    doc.set_feature_text("auto-heal.toml", "health_below = 50\n")
-        .expect("reads");
-    let first = export::ticked_at_first(ExportKind::Pyreal);
-    assert!(!first.contains(&Part::Shop));
-    assert!(first.contains(&Part::Monsters) && first.contains(&Part::Options));
-    let names = super::bundle::NoNames;
-    assert!(!export::text(&doc, ExportKind::Pyreal, &first, &names).contains("Taper"));
-    let mut all = first.clone();
-    all.insert(Part::Shop);
-    assert!(export::text(&doc, ExportKind::Pyreal, &all, &names).contains("Taper"));
-    let only_shop: BTreeSet<Part> = [Part::Shop].into_iter().collect();
-    assert!(!export::text(&doc, ExportKind::Pyreal, &only_shop, &names).contains("health_below"));
-    // A VTank profile has no place for the Shop: it never goes, ticked or not.
-    assert!(!export::text(&doc, ExportKind::Usd, &all, &names).contains("Taper"));
-}
-
-#[test]
-fn an_export_holds_no_key_ledger_buyers_tells_or_chat() {
-    const SALTS: [&str; 7] = [
-        "sk-ant-api03-SALT",
-        "LEDGER-SALT",
-        "Buyer Zed SALT",
-        "tell SALT",
-        "chat SALT",
-        "Friend SALT",
-        "Ignored SALT",
-    ];
-    let mut doc = layout::Doc::default();
-    doc.set_feature_text(
-        "shop.toml",
-        "ai_key = \"sk-ant-api03-SALT\"\n[[stock]]\nname = \"Taper\"\ncount = 5\nprice = 9\nbuyer = \"Buyer Zed SALT\"\n[[ledger]]\nentry = \"LEDGER-SALT\"\n",
-    )
-    .expect("reads");
-    doc.set_feature_text(
-        "buff-others.toml",
-        "friends = [\"Friend SALT\"]\nignore = [\"Ignored SALT\"]\nlast_tells = [\"tell SALT\"]\nline_max = 4\n",
-    )
-    .expect("reads");
-    doc.set_feature_text(
-        "auto-combat.toml",
-        "chat_log = \"chat SALT\"\nrange = 20.0\napi_token = \"sk-ant-api03-SALT\"\n",
-    )
-    .expect("reads");
-    doc.set_kept(
-        "buff_others",
-        toml::Table::from_iter([("post".to_owned(), "tell SALT".into())]),
-    );
-    let names = super::bundle::NoNames;
-    let all: BTreeSet<Part> = Part::ALL.into_iter().collect();
-    for kind in [ExportKind::Usd, ExportKind::Pyreal] {
-        let bytes = export::text(&doc, kind, &all, &names).into_bytes();
-        for salt in SALTS {
-            assert!(
-                !bytes.windows(salt.len()).any(|w| w == salt.as_bytes()),
-                "{kind:?} holds {salt}"
-            );
-        }
-    }
-    // What may go, goes.
-    let t = export::text(&doc, ExportKind::Pyreal, &all, &names);
-    assert!(t.contains("Taper") && t.contains("line_max"));
-    // An imported Pyreal file can't bring them either.
-    let salted = "format = 1\n[buff_others]\nfriends = [\"Friend SALT\"]\nline_max = 3\n[auto_combat]\nchat_log = \"chat SALT\"\n[kept.buff_others]\non = true\n";
-    let p = import::read("x.toml", salted.as_bytes(), &names).expect("reads");
-    let Content::Settings(b) = &p.content else {
-        panic!("settings")
-    };
-    let shown = format!("{:?}", b.sections);
-    assert!(!shown.contains("SALT"), "{shown}");
-    assert!(b.left_out.iter().any(|l| l.name == "buff_others.friends"));
-    assert!(b.left_out.iter().any(|l| l.name == "kept"));
-}
-
-#[test]
-fn an_export_goes_to_the_export_folder_beside_any_of_its_name() {
-    let s = Scratch::new("export");
-    let a = export::save(&s.0.join("export"), "Mira", ExportKind::Usd, "8\r\n").expect("saved");
-    assert!(a.ends_with("export/Mira.usd"));
-    let b = export::save(&s.0.join("export"), "Mira.usd", ExportKind::Usd, "8\r\n").expect("saved");
-    assert!(b.ends_with("export/Mira (2).usd"));
-    let c = export::save(
-        &s.0.join("export"),
-        "../../evil",
-        ExportKind::Pyreal,
-        "format = 1\n",
-    )
-    .expect("saved");
-    assert!(c.starts_with(s.0.join("export")), "{}", c.display());
-    assert_eq!(
-        export::offered_name("Sir O'Brien", ExportKind::Pyreal),
-        "Sir O'Brien.toml"
-    );
 }
 
 // ---- Hostile files ----
@@ -2412,86 +2358,19 @@ fn a_hostile_name_never_reaches_outside_the_settings() {
 
 // ---- The windows' side ----
 
+/// Keep Hunting's Staying Safe settings live in the character's own file of this layout and are
+/// read back at the next login; its switch never is.
 #[test]
-fn the_desk_waits_longer_after_each_file_that_does_not_read() {
-    use super::desk::{Desk, FilesAsk, Scene};
-    let policy = WorldPolicy::default();
-    let o = origin();
-    let scene = Scene {
-        native: None,
-        world: "Thistledown",
-        policy: &policy,
-        origin: &o,
-        settings: None,
-    };
-    let mut d = Desk::default();
-    let mut read = |_: &str| Some(b"not a profile at all".to_vec());
-    d.ask(FilesAsk::Pick("bad.usd".into()), 0.0, &scene, &mut read);
-    let v = d.import_view(
-        &[
-            "import/bad.usd".into(),
-            "import/sub/x.usd".into(),
-            "other.txt".into(),
-        ],
-        None,
-        &scene,
-    );
-    assert_eq!(v.files, ["bad.usd"]);
-    assert!(
-        v.line
-            .as_deref()
-            .is_some_and(|l| l.contains("could not be read")),
-        "{:?}",
-        v.line
-    );
-    d.ask(FilesAsk::Pick("bad.usd".into()), 10.0, &scene, &mut read);
-    let v = d.import_view(&[], None, &scene);
-    assert!(
-        v.line
-            .as_deref()
-            .is_some_and(|l| l.contains("tried again in 20 seconds")),
-        "{:?}",
-        v.line
-    );
-    d.ask(FilesAsk::Pick("bad.usd".into()), 31.0, &scene, &mut read);
-    d.ask(FilesAsk::Pick("bad.usd".into()), 60.0, &scene, &mut read);
-    let v = d.import_view(&[], None, &scene);
-    assert!(
-        v.line
-            .as_deref()
-            .is_some_and(|l| l.contains("2 times") && l.contains("31 seconds")),
-        "{:?}",
-        v.line
-    );
-    assert_eq!(super::desk::wait_after(1), crate::import::REFUSED_WAIT);
-    assert_eq!(
-        super::desk::wait_after(3),
-        crate::import::REFUSED_WAIT * 4.0
-    );
-    // A name with a path is refused before anything is read.
-    let mut never = |_: &str| -> Option<Vec<u8>> { panic!("read") };
-    d.ask(FilesAsk::Pick("../x.usd".into()), 100.0, &scene, &mut never);
-    assert!(d
-        .import_view(&[], None, &scene)
-        .line
-        .is_some_and(|l| l.contains("isn't a file in the import folder")));
-    // Import with no character logged in changes nothing.
-    assert!(!d.ask(FilesAsk::Import, 100.0, &scene, &mut read));
-}
-
-/// Keep Hunting's Staying Safe settings live in the character's own file of this layout, read
-/// back at the next login, and go out in a Pyreal export as options; its switch never does.
-#[test]
-fn keep_huntings_settings_are_kept_in_the_characters_file_and_exported_without_its_switch() {
+fn keep_huntings_settings_are_kept_in_the_characters_file_without_its_switch() {
     use crate::automation::away::{AfterDeath, StaySafe};
     use crate::automation::Native;
     let s = Scratch::new("keep-hunting");
     let safe = StaySafe {
         after_death: AfterDeath::LeaveCorpse,
-        deaths: 5,
-        within_minutes: 60,
-        hours: 6,
         log_out_minutes: 15,
+        escape_hazards: false,
+        components_stop: false,
+        pack_full_stops: true,
     };
     let mut n = Native::open(Some(&s.0), "Thistledown", "Ethangar");
     n.set_stay_safe(safe);
@@ -2506,12 +2385,11 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_and_exported_without_i
         .get("keep_hunting")
         .and_then(toml::Value::as_table)
         .expect("a [keep_hunting] table");
-    assert_eq!(t.get("deaths").and_then(toml::Value::as_integer), Some(5));
     assert_eq!(
         t.get("after_death").and_then(toml::Value::as_str),
         Some("leave_corpse")
     );
-    assert!(!t.contains_key("on"));
+    assert!(!t.contains_key("on") && !t.contains_key("deaths"));
     assert!(
         !text.contains("combat_unattended"),
         "the switch is not kept: {text}"
@@ -2519,34 +2397,8 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_and_exported_without_i
     // The next login reads them back, and the engine's limits follow.
     let again = Native::open(Some(&s.0), "Thistledown", "Ethangar");
     assert_eq!(again.away_host.stay_safe, safe);
-    assert_eq!(again.engine.watchdog().limits.deaths, 5);
+    assert_eq!(again.engine.watchdog().limits.deaths, 3);
     assert!(!again.away.settings().corpse);
-    // A Pyreal export carries them as options, never a switch.
-    let f = Files::new(&s.0.join("RynthSuite"), "Thistledown", "Ethangar");
-    let doc = f.load();
-    let sections = export::sections(&doc);
-    assert!(sections.contains_key("keep_hunting"));
-    assert!(export::count(&sections, Part::Options) >= 5);
-    let text = export::text(
-        &doc,
-        ExportKind::Pyreal,
-        &export::ticked_at_first(ExportKind::Pyreal),
-        &super::bundle::NoNames,
-    );
-    let out = layout::read_doc(&text).expect("the export reads");
-    let kept = out
-        .get("keep_hunting")
-        .and_then(toml::Value::as_table)
-        .expect("exported");
-    assert_eq!(kept.get("hours").and_then(toml::Value::as_integer), Some(6));
-    assert!(!text.contains("on = "), "{text}");
-    // Without Options ticked it stays out.
-    let without: BTreeSet<Part> = export::ticked_at_first(ExportKind::Pyreal)
-        .into_iter()
-        .filter(|p| *p != Part::Options)
-        .collect();
-    let text = export::text(&doc, ExportKind::Pyreal, &without, &super::bundle::NoNames);
-    assert!(!text.contains("keep_hunting"), "{text}");
 }
 
 // ---- Auto-Loot's and Auto-Sell's rows ----
@@ -2554,7 +2406,7 @@ fn keep_huntings_settings_are_kept_in_the_characters_file_and_exported_without_i
 #[test]
 fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_refused_where_denied()
 {
-    use crate::automation::{LootChange, Native, SellChange};
+    use crate::automation::{LootChange, Native};
     let s = Scratch::new("rows");
     let loot = s.0.join("RynthSuite/Thistledown/Loot");
     std::fs::create_dir_all(&loot).expect("folder");
@@ -2575,7 +2427,7 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     std::fs::write(loot.join("notes.txt"), "not a profile").expect("other");
     let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
     assert_eq!(n.loot_profiles(), ["Loot.utl", "Rares.utl"]);
-    assert_eq!(n.loot_choice().1, None);
+    assert_eq!(n.loot_profile(), None);
     n.set_loot(LootChange::Profile(Some("Rares.utl".into())))
         .expect("taken");
     assert_eq!(
@@ -2591,25 +2443,10 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     );
     assert_eq!(rules[0].conditions, ["its value at least 5000"]);
     n.set_loot(LootChange::Fellows(true)).expect("taken");
-    n.set_loot(LootChange::Range(35)).expect("taken");
-    n.set_sell(SellChange::Junk(false)).expect("taken");
-    n.set_sell(SellChange::FreeSlots(5)).expect("taken");
-    for (name, count) in [
-        ("Mana Scarab", 10),
-        ("Healing Kit", 3),
-        ("mana scarab", 20),
-        ("Healing Kit", 0),
-    ] {
-        n.set_sell(SellChange::Restock {
-            name: name.into(),
-            count,
-        })
-        .expect("taken");
-    }
     let log: Vec<String> = n.engine.log().lines().map(|l| l.text.clone()).collect();
     assert!(
         log.iter()
-            .any(|l| l == "Auto-Loot: fellows was set to yes."),
+            .any(|l| l == "Auto-Loot: rynth_loot_from was set to fellowship."),
         "the engine took it: {log:?}"
     );
     let file = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
@@ -2617,19 +2454,10 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     assert!(file.starts_with("format = 1\n"), "{file}");
     // Read back as a new login reads it.
     let again = Native::open(Some(&s.0), "Thistledown", "Mira");
-    let (l, profile) = again.loot_choice();
-    assert_eq!(profile.as_deref(), Some("Rares.utl"));
-    assert!(l.fellows && (l.range - 35.0).abs() < f32::EPSILON);
+    assert_eq!(again.loot_profile().as_deref(), Some("Rares.utl"));
+    let l = again.rynth_loot_choice();
+    assert_eq!(l.loot_from, pyreal_automation::LootFrom::Fellowship);
     assert_eq!(again.looting.profile_name(), Some("Rares.utl"));
-    let sell = again.sell_choice();
-    assert!(!sell.junk && sell.free_slots == 5);
-    assert_eq!(
-        sell.restock,
-        [pyreal_automation::Restock {
-            name: "Mana Scarab".into(),
-            count: 20
-        }]
-    );
     // None: the Keep marks only, the key gone from the file.
     n.set_loot(LootChange::Profile(None)).expect("taken");
     assert_eq!(n.looting.profile_name(), None);
@@ -2656,10 +2484,40 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
         why,
         "This server does not allow Auto-Loot. The server says: \"No looting bots.\""
     );
-    assert!(n.set_sell(SellChange::Junk(true)).is_err());
     let after = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
         .expect("kept");
     assert_eq!(after, file, "nothing written");
+}
+
+#[test]
+fn the_looters_settings_are_in_force_and_kept() {
+    use crate::automation::Native;
+    let s = Scratch::new("looter");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    n.set_rynth_loot("rynth_boost", true.into()).expect("taken");
+    n.set_rynth_loot("rynth_loot_from", "all corpses".into())
+        .expect("taken");
+    assert!(n.set_rynth_loot("tidy", true.into()).is_err());
+    assert!(n.set_rynth_loot("rynth_nothing", true.into()).is_err());
+    let again = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let settings = again.rynth_loot_choice();
+    assert!(settings.boost);
+    assert_eq!(settings.loot_from, pyreal_automation::LootFrom::AllCorpses);
+}
+
+#[test]
+fn the_row_s_controls_set_the_looter() {
+    use crate::automation::{LootChange, Native};
+    let s = Scratch::new("looter-row");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let before = n.rynth_loot_choice().auto_stack;
+    n.set_loot(LootChange::Fellows(true)).expect("taken");
+    n.set_loot(LootChange::Tidy(!before)).expect("taken");
+    n.set_loot(LootChange::CombineBags(false)).expect("taken");
+    let settings = n.rynth_loot_choice();
+    assert_eq!(settings.loot_from, pyreal_automation::LootFrom::Fellowship);
+    assert_eq!(settings.auto_stack, !before);
+    assert!(!settings.combine_salvage);
 }
 
 #[test]
@@ -2705,6 +2563,10 @@ families = [\"Strength\"]
     n.set_heal("hold_recharge", "all").expect("taken");
     n.set_heal("resume_recharge", "health").expect("taken");
     assert_eq!(n.heal_in_force().held, [false, true, true]);
+    // A recharge or a one-touch heal asked for is taken and never kept.
+    n.set_heal("recharge_now", "").expect("taken");
+    n.set_heal("one_touch", "health").expect("taken");
+    assert!(n.set_heal("one_touch", "all").is_err());
     // Heal, Re-stam and Infuse Others, off until set, and Recovery Retry in milliseconds.
     assert_eq!(line(&n, "health_others_below"), 0);
     assert_eq!(line(&n, "recovery_retry_ms"), 1000);
@@ -2723,6 +2585,89 @@ families = [\"Strength\"]
     assert!(n.heal_in_force().failsafe_recall);
     assert_eq!(n.buff_profiles().1, "Mine");
     assert_eq!(n.heal_in_force().held, [false; 3]);
+}
+
+#[test]
+fn ra_norecharge_holds_and_releases_the_recharge_as_rynthai_does() {
+    use crate::automation::Native;
+    use crate::botwords::read;
+    let s = Scratch::new("norecharge");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let say = |n: &mut Native, text: &str| {
+        let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        let word = read("ra", &words).expect("reads");
+        n.answer_word("ra", word, false).expect("answered")
+    };
+    // A toggle of all three with none held holds them all.
+    let said = say(&mut n, "norecharge");
+    assert_eq!(n.heal_in_force().held, [true; 3]);
+    assert!(
+        said.starts_with("Health, stamina and mana won't be recharged for now."),
+        "{said}"
+    );
+    assert!(said.contains("Recharge drawer"), "{said}");
+    // One vital turns over: mana is let go, and the rest are said to be still held.
+    let said = say(&mut n, "norecharge mn");
+    assert_eq!(n.heal_in_force().held, [true, true, false]);
+    assert_eq!(
+        said,
+        "Recharge is back on for mana, with your settings as they were. Health and stamina are \
+         still held."
+    );
+    // A toggle of all three with any held lets them all go.
+    let said = say(&mut n, "rechargehold");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+    assert_eq!(
+        said,
+        "Recharge is back on for health, stamina and mana, with your settings as they were."
+    );
+    say(&mut n, "norecharge stam on");
+    say(&mut n, "norecharge stam on");
+    assert_eq!(n.heal_in_force().held, [false, true, false], "on stays on");
+    say(&mut n, "norecharge hp");
+    assert_eq!(n.heal_in_force().held, [true, true, false]);
+    let said = say(&mut n, "norecharge health off");
+    assert_eq!(said.matches("still held").count(), 1, "{said}");
+    assert!(said.ends_with("Stamina is still held."), "{said}");
+    say(&mut n, "norecharge off");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+    say(&mut n, "norecharge on");
+    assert_eq!(n.heal_in_force().held, [true; 3]);
+    // Never kept: a new start has nothing held.
+    let n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    assert_eq!(n.heal_in_force().held, [false; 3]);
+}
+
+#[test]
+fn ra_recharge_and_the_one_touch_words_go_to_auto_heal_with_its_keys() {
+    use crate::automation::Native;
+    use crate::botwords::read;
+    let s = Scratch::new("one-touch");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    for (typed, key, value) in [
+        ("recharge", "recharge_now", ""),
+        ("heal", "one_touch", "health"),
+        ("onetouchheal", "one_touch", "health"),
+        ("restam", "one_touch", "stamina"),
+        ("remana", "one_touch", "mana"),
+    ] {
+        let words: Vec<String> = vec![typed.to_owned()];
+        let word = read("ra", &words).expect("reads");
+        // Auto-Heal says what came of it later: the word itself says nothing.
+        assert_eq!(
+            n.answer_word("ra", word, false).as_deref(),
+            Ok(""),
+            "{typed}"
+        );
+        // It waits for the next tick as Auto-Heal's own setting, with these keys. Whether
+        // Auto-Heal takes the keys is for Auto-Heal's own tests.
+        let asked = std::mem::take(&mut n.asked_options.options);
+        assert_eq!(
+            asked,
+            [(BotFeature::Vitals, key.to_owned(), value.to_owned())],
+            "{typed}"
+        );
+    }
 }
 
 #[test]
@@ -2763,7 +2708,11 @@ fn the_items_windows_lists_are_in_force_at_once_and_kept() {
     let want = |n: &Native| {
         let l = n.item_lists();
         assert_eq!(l.weapons, ["Frost Bow", "Bone Wand", "Kite Shield"]);
-        assert_eq!(n.combat.settings().weapons, l.weapons, "Auto-Combat's own list");
+        assert_eq!(
+            n.combat.settings().weapons,
+            l.weapons,
+            "Auto-Combat's own list"
+        );
         assert_eq!(l.no_buff, ["Kite Shield"]);
         assert_eq!(l.consumables.len(), 5);
         assert_eq!(
@@ -2775,7 +2724,10 @@ fn the_items_windows_lists_are_in_force_at_once_and_kept() {
         assert_eq!(l.recharge_below, 99);
         assert_eq!(n.combat.settings().pets, ["Frost K'nath Essence (50)"]);
         let heal = &n.in_force.heal.items;
-        assert!(heal.contains(&"Plentiful Healing Kit".to_owned()), "{heal:?}");
+        assert!(
+            heal.contains(&"Plentiful Healing Kit".to_owned()),
+            "{heal:?}"
+        );
         assert!(heal.contains(&"Mana Potion".to_owned()), "{heal:?}");
         assert!(!heal.contains(&"Intricate Lockpick".to_owned()), "{heal:?}");
         assert_eq!(n.in_force.buff.recharge.sources, ["Mana Stone"]);
@@ -2885,5 +2837,239 @@ fn rynthai_attack_power_and_dirty_fighting_come_in() {
     assert_eq!(
         s.dirty_fighting_order,
         [Height::High, Height::Medium, Height::Low]
+    );
+}
+
+#[test]
+fn rynthai_navigation_settings_come_into_the_hunts_file() {
+    let json = r#"{"NavStopTurnAngle": 25.5, "NavResumeTurnAngle": 8, "NavDeadZone": 3,
+        "NavSweepMult": 3.5, "NavLookaheadYards": 6, "NavTurnRateDegPerSec": 360,
+        "PostPortalDelaySec": 2.5, "NavResumeNearest": false, "BoostNavPriority": true,
+        "OpenDoors": true, "OpenDoorRange": 8, "OpenDoorsOnPathOnly": true,
+        "AutoUnlockDoors": false, "DunPatrolCoverage": 3, "DunPatrolSkipDeadEnds": 4,
+        "DunPatrolLookInSize": 15, "DunPatrolSightYd": 99, "DunPatrolAvoidFloors": false,
+        "DunPatrolWallDistance": 1.25}"#;
+    let (kind, v) = rynth::read(json).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, why) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert_eq!(why, None);
+    let s = w.steering;
+    assert_eq!(
+        (
+            s.stop_turn,
+            s.resume_turn,
+            s.dead_zone,
+            s.sweep,
+            s.lookahead,
+            s.turn_rate
+        ),
+        (25.5, 8.0, 3.0, 3.5, 6.0, 360.0)
+    );
+    assert_eq!(w.post_portal, 2.5);
+    assert!(!w.closest_waypoint && w.boost_nav);
+    assert!(w.open_doors && w.doors_on_path && !w.unlock_doors);
+    assert_eq!(w.door_range, 8.0);
+    assert_eq!(w.coverage, pyreal_automation::Coverage::Sweep);
+    // Held to RynthAi's own bounds.
+    assert_eq!((w.dead_ends, w.look_in, w.sight), (4, 15.0, 60.0));
+    assert!(!w.avoid_floors, "Avoid Lava/Acid Floors off");
+    assert_eq!(w.wall_distance, 1.25);
+    // Distance From Walls out of RynthAi's 0.5 to 2, and the floors left on.
+    let (kind, v) = rynth::read(r#"{"DunPatrolAvoidFloors": true, "DunPatrolWallDistance": 9}"#)
+        .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert!(w.avoid_floors);
+    assert_eq!(w.wall_distance, 2.0);
+}
+
+#[test]
+fn rynthai_spell_difficulty_rows_come_in_as_each_features_levels() {
+    let (kind, v) = rynth::read(
+        r#"{"MinSkillLevelTier7": 320, "BuffMinSkillLevelTier8": 420,
+            "CastBuffsOverItemBuffs": true}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let levels = |section: &str| -> Vec<i64> {
+        b.sections[section]["level_skills"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(toml::Value::as_integer)
+            .collect()
+    };
+    assert_eq!(
+        levels("auto_combat"),
+        [35, 85, 135, 185, 235, 285, 320, 435]
+    );
+    assert_eq!(levels("auto_buff"), [35, 85, 135, 185, 235, 285, 335, 420]);
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+}
+
+#[test]
+fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unasked() {
+    let read = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        rynth::bundle(kind, &v, &dereth())
+    };
+    let b = read(
+        r#"{"PeaceModeWhenIdle": false, "AttackSpellIntervalMs": 9000,
+            "RecastDispelledInFight": false, "SkipUnusableBuffs": false,
+            "SpellCastIntervalMs": 600, "UseFellowshipBuffs": true,
+            "AutoFellowMgmt": true, "OpenFellowOnCreate": false,
+            "UseBuffItems": true, "LootChestsMacroOff": true,
+            "LootChestsMacroOffLeaveOpen": true}"#,
+    );
+    let text = |s: &str| toml::to_string(&b.sections[s]).expect("text");
+    let (buff, why) = crate::automation::buff_settings(&text("auto_buff"));
+    assert_eq!(why, None);
+    assert!(!buff.recast_dispelled && !buff.skip_unusable && buff.fellowship);
+    assert!(!buff.use_items);
+    assert_eq!(buff.cast_interval, std::time::Duration::from_millis(600));
+    let combat = &b.sections["auto_combat"];
+    assert_eq!(combat["peace_when_idle"].as_bool(), Some(false));
+    assert_eq!(combat["spell_delay_ms"].as_integer(), Some(5000));
+    let fellow = crate::automation::fellow::FellowSettings::read(&b.sections["fellowship"]);
+    assert!(fellow.manage && !fellow.open_on_create);
+    let loot = &b.sections["auto_loot"];
+    assert_eq!(loot["rynth_pickup_leave_open"].as_bool(), Some(true));
+    assert!(!loot.contains_key("rynth_pickup_chests"));
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(left, ["LootChestsMacroOff", "UseBuffItems"]);
+    // Off comes in as off.
+    let b = read(r#"{"UseBuffItems": false, "LootChestsMacroOff": false}"#);
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    assert_eq!(
+        b.sections["auto_buff"]["use_buff_items"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_pickup_chests"].as_bool(),
+        Some(false)
+    );
+}
+
+#[test]
+fn rynthai_weapons_back_dispels_approach_and_the_salvage_panel_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"RearmAfterVitals": true, "CastDispelSelf": true, "ApproachRange": 6,
+            "SalvageWithoutPanel": false, "UseDispelItems": true}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["weapons_back"].as_bool(), Some(true));
+    assert_eq!(heal["cast_dispel_self"].as_bool(), Some(true));
+    // Dispel items are used up: a file may turn them off, never on.
+    assert!(!heal.contains_key("use_dispel_items"));
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(left, ["UseDispelItems"]);
+    // RynthAi's combat yards are the game's metres.
+    assert_eq!(b.sections["auto_combat"]["approach"].as_float(), Some(6.0));
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_salvage_without_panel"].as_bool(),
+        Some(false)
+    );
+    let text = toml::to_string(heal).expect("text");
+    let (s, why) = crate::automation::heal_settings(&text);
+    assert_eq!(why, None);
+    assert!(s.weapons_back && s.cast_dispel_self && !s.use_dispel_items);
+}
+
+#[test]
+fn rynthais_missile_crafting_settings_come_in_within_its_limits() {
+    let json = r#"{"EnableMissileCrafting": false, "MissileCraftTier": " deadly prismatic ",
+        "MakeAmmoWhenLow": true, "MakeAmmoBelow": 9000, "MakeAmmoUpTo": 0}"#;
+    let (s, left) = rynth_combat(json);
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!s.ammo.craft && s.ammo.when_low);
+    assert_eq!(s.ammo.tier(), "Deadly Prismatic");
+    assert_eq!((s.ammo.below, s.ammo.up_to), (5000, 1));
+    assert_eq!(s.ammo.up_to(), 5000, "never under the start line");
+    let (plain, _) = rynth_combat("{}");
+    assert_eq!(
+        plain.ammo,
+        pyreal_automation::combat::fletching::AmmoCraft::default()
+    );
+}
+
+#[test]
+fn ra_ammo_reads_and_sets_ammo_to_make_and_make_ammo_when_low() {
+    use crate::automation::Native;
+    use crate::botwords::read;
+    let s = Scratch::new("ra-ammo");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let say = |n: &mut Native, text: &str| {
+        let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        let word = read("ra", &words).expect("reads");
+        n.answer_word("ra", word, false)
+    };
+    let said = say(&mut n, "ammo").expect("answered");
+    assert_eq!(
+        said,
+        "There is no bow, crossbow or atlatl in hand.\nMake ammo when low is off, under 100 and \
+         making up to 500, with no monster within 35 m. Off. /ra ammo auto on or off switches it."
+    );
+    assert_eq!(
+        say(&mut n, "ammo kind"),
+        Ok(
+            "Ammo to make is Highest available. /ra ammo kind highest, or /ra ammo kind with a \
+            kind such as deadly prismatic, changes it."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        say(&mut n, "ammo kind greater  prismatic"),
+        Ok(
+            "Ammo to make is Greater Prismatic only, and bundles of other kinds in the pack are \
+            left alone."
+                .to_owned()
+        )
+    );
+    assert!(say(&mut n, "ammo kind pointy sticks")
+        .is_err_and(|e| e.starts_with("There is no kind of ammunition called pointy sticks.")));
+    assert_eq!(
+        say(&mut n, "ammo auto on"),
+        Ok(
+            "Make ammo when low is on, under 100 and making up to 500. It works while \
+            Auto-Combat runs."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        say(&mut n, "ammo auto below 250"),
+        Ok("Make ammo when low starts when you carry fewer than 250.".to_owned())
+    );
+    assert_eq!(
+        say(&mut n, "ammo auto upto 200"),
+        Ok(
+            "Make ammo when low makes up to 250 a top-off. It never makes up to less than the \
+            start line, 250."
+                .to_owned()
+        )
+    );
+    assert!(say(&mut n, "ammo auto upto 0").is_err_and(|e| e.contains("from 1 to 10000")));
+    assert!(say(&mut n, "ammo auto sideways").is_err());
+    assert!(say(&mut n, "ammo sideways").is_err_and(|e| e.contains("/ra ammo [status")));
+    assert_eq!(
+        say(&mut n, "ammo stop"),
+        Ok("Nothing is making ammunition.".to_owned())
+    );
+    assert!(say(&mut n, "ammo make").is_err(), "no bow in hand");
+    assert_eq!(
+        say(&mut n, "ammo show"),
+        Ok("Make ammo is in the Settings window, on its Combat tab.".to_owned())
+    );
+    assert!(n.take_ammo_window());
+    // The settings are kept for the next login.
+    let n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let a = n.combat.settings().ammo;
+    assert!(a.when_low);
+    assert_eq!(
+        (a.tier().as_str(), a.below, a.up_to),
+        ("Greater Prismatic", 250, 200)
     );
 }

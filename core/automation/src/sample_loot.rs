@@ -10,7 +10,7 @@ use pyreal_plugin_api::BotFeature;
 use crate::inventory::{
     Bag, Container, Inventory, Judgement, Pack, Shop, Source, Thing, Vendor, Verdict, Ware,
 };
-use crate::loot::{AutoLoot, LootSettings};
+use crate::rynth_loot::{RynthLoot, RynthSettings};
 use crate::sample::SampleWorld;
 use crate::sell::{AutoSell, SellSettings};
 use crate::{Automation, Body, Clock, Command, FakeClock, Log, Place, Settings, Status, WallTime};
@@ -57,7 +57,7 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
         learn: None,
         key: false,
         unknown_spell: None,
-        viii_need: None,
+        extra: crate::inventory::ItemExtra::default(),
     }
 }
 
@@ -186,21 +186,47 @@ pub struct Errands {
     pub serving: bool,
     /// Keys and the chests each opens.
     pub fits: Vec<(u32, u32)>,
+    /// The server calls every key used on a chest unusable.
+    pub keys_unusable: bool,
     /// A walk gets stuck and fails.
     pub walks_fail: bool,
+    /// The next this many walks are cut short, as the server's own moving of the character
+    /// does.
+    pub walks_cut: u32,
+    /// Items whose mana shows only once they are appraised, as the game's do.
+    pub hidden_mana: Vec<(u32, u32)>,
+    /// Stones that read empty but are charged: the server says the item is already full of mana.
+    pub full_stones: Vec<u32>,
+    /// What the server says, given to the next tick as chat.
+    pub said: Vec<String>,
 }
 
 impl Errands {
-    /// The engine with Auto-Loot and Auto-Sell, `on` turned on, over `inv`.
+    /// The engine with Auto-Loot and Auto-Sell over `inv`.
     #[must_use]
-    pub fn new(loot: LootSettings, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
+    pub fn new(sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
+        Self::with(RynthLoot::default(), sell, inv, settings)
+    }
+
+    /// The engine with the looter set by `rynth`, over `inv`.
+    #[must_use]
+    pub fn rynth(rynth: RynthSettings, inv: Inventory) -> Self {
+        Self::with(
+            RynthLoot::new(rynth),
+            SellSettings::default(),
+            inv,
+            Settings::default(),
+        )
+    }
+
+    fn with(loot: RynthLoot, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
         let clock = Arc::new(FakeClock::new(WallTime {
             unix_ms: 1_796_040_000_000,
             utc_offset_secs: 0,
         }));
         let dyn_clock: Arc<dyn Clock> = clock.clone();
         let mut engine = Automation::new(dyn_clock, settings, Log::in_memory());
-        engine.add(Box::new(AutoLoot::new(loot)));
+        engine.add(Box::new(loot));
         engine.add(Box::new(AutoSell::new(sell)));
         let mut world = SampleWorld::new();
         world.obs.position = Some(Place {
@@ -220,7 +246,12 @@ impl Errands {
             silent: Vec::new(),
             serving: true,
             fits: Vec::new(),
+            keys_unusable: false,
             walks_fail: false,
+            walks_cut: 0,
+            hidden_mana: Vec::new(),
+            full_stones: Vec::new(),
+            said: Vec::new(),
         };
         s.set();
         s
@@ -245,6 +276,7 @@ impl Errands {
     pub fn after(&mut self, secs: f64) {
         self.clock.advance(Duration::from_secs_f64(secs));
         self.set();
+        self.world.obs.loot_lines = std::mem::take(&mut self.said);
         self.engine.tick(&mut self.world);
     }
 
@@ -316,10 +348,11 @@ impl Errands {
                 if inv.items.get(id).is_some_and(|t| t.learn.is_some()) {
                     take_out(inv, *id);
                 }
-                // A locked chest stays shut.
+                // A locked chest stays shut, and an open one is shut by using it again.
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id && !c.locked) {
-                    c.open = true;
+                    c.open = !(c.open && c.source == Source::Chest);
                     c.distance = 1.0;
+                    inv.open = c.open.then_some(c.id);
                 }
             }
             Command::Take { item, container }
@@ -344,8 +377,30 @@ impl Errands {
                     t.container = *container;
                     put(inv, t);
                 }
+                inv.ground.retain(|g| g.id != *item);
             }
-            Command::Salvage(items) => {
+            Command::JoinSome {
+                item,
+                target,
+                count,
+            } => {
+                if self.silent.contains(item) {
+                    return None;
+                }
+                inv.items.get_mut(target)?.stack += count;
+                let left = inv.items.get_mut(item)?;
+                left.stack = left.stack.saturating_sub(*count);
+                if left.stack == 0 {
+                    take_out(inv, *item);
+                }
+            }
+            Command::OpenSalvagePanel => {
+                let tool = inv.salvage_tool?;
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| *i == tool) {
+                    return Some(Err(why.clone()));
+                }
+            }
+            Command::Salvage(items) | Command::SalvageInPanel(items) => {
                 let mut units = 0;
                 for i in items {
                     if take_out(inv, *i).is_some() {
@@ -357,12 +412,54 @@ impl Errands {
             }
             // A key on a chest: it unlocks if it fits.
             Command::UseOn { item, target } if inv.containers.iter().any(|c| c.id == *target) => {
+                if self.keys_unusable {
+                    return Some(Err("You can't use that (0x058D)".into()));
+                }
                 if !self.fits.contains(&(*item, *target)) {
                     return Some(Err("The key doesn't fit this lock (0x04B2)".into()));
                 }
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *target) {
                     c.locked = false;
                 }
+            }
+            // An Aetheria Mana Stone shows the sigil, which renames the piece.
+            Command::UseOn { item, target }
+                if inv
+                    .items
+                    .get(item)
+                    .is_some_and(|t| t.name == "Aetheria Mana Stone") =>
+            {
+                if self.silent.contains(target) {
+                    return None;
+                }
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| i == target) {
+                    return Some(Err(why.clone()));
+                }
+                "Aetheria".clone_into(&mut inv.items.get_mut(target)?.name);
+            }
+            // A mana stone takes the item's mana, which destroys the item.
+            Command::UseOn { item, target }
+                if inv
+                    .items
+                    .get(item)
+                    .is_some_and(|t| crate::rynth_loot::is_mana_stone(&t.name)) =>
+            {
+                if self.silent.contains(target) {
+                    return Some(Ok(()));
+                }
+                let name = inv.items.get(target)?.name.clone();
+                if self.full_stones.contains(item) {
+                    self.said
+                        .push(format!("The {name} is already full of mana."));
+                    return Some(Ok(()));
+                }
+                let mana = inv.items.get(target)?.extra.mana;
+                take_out(inv, *target)?;
+                inv.items.get_mut(item)?.extra.magic = true;
+                self.said.push(format!(
+                    "The Mana Stone drains {mana} points of mana from the {name}.
+The {name} is destroyed."
+                ));
             }
             Command::UseOn { item, target } => {
                 let a = take_out(inv, *item)?;
@@ -399,6 +496,9 @@ impl Errands {
                 }
                 if let Some(t) = inv.items.get_mut(id) {
                     t.appraised = true;
+                    if let Some((_, mana)) = self.hidden_mana.iter().find(|(i, _)| i == id) {
+                        t.extra.mana = *mana;
+                    }
                 }
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id) {
                     c.described = true;
@@ -416,6 +516,10 @@ impl Errands {
             Command::Walk { to, within } => {
                 if self.walks_fail {
                     return Some(Err("the walk got stuck".into()));
+                }
+                if self.walks_cut > 0 {
+                    self.walks_cut -= 1;
+                    return Some(Err(crate::activity::INTERRUPTED.into()));
                 }
                 self.world.obs.position = Some(*to);
                 for c in &mut inv.containers {

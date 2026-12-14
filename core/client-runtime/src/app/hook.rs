@@ -68,6 +68,7 @@ impl<S: Shell> App<S> {
         let session = self.hook_session_facts();
         let player_moving = self.player_moving();
         let player_control = self.player_control();
+        let server_control = self.server_control();
         let output = {
             let view = self.hud.view(&self.objects);
             let player = self
@@ -116,7 +117,8 @@ impl<S: Shell> App<S> {
                 self.movement.lists.control_losses != self.hook_control_losses,
             )
             .with_player_moving(player_moving)
-            .with_player_control(player_control);
+            .with_player_control(player_control)
+            .with_server_control(server_control);
             hook.step(&mut frame);
             frame.into_output()
         };
@@ -143,7 +145,7 @@ impl<S: Shell> App<S> {
             .pending_chat
             .extend(output.printed.into_iter().map(|m| (None, m)));
         if !output.requests.is_empty() {
-            self.interaction.queue(Vec::new(), output.requests);
+            self.interaction.queue_on_behalf(output.requests);
         }
         if let Some(verbs) = output.verbs {
             self.interaction.set_extension_verbs(verbs);
@@ -323,6 +325,30 @@ impl<S: Shell> App<S> {
             .or_else(|| looking.then_some(PlayerControl::Camera(CameraMove::Turned)))
     }
 
+    /// Whether the server is walking the character to something the client asked to use, pick
+    /// up, use an item on or give to (the player's request or automation's): the walk a hook's
+    /// keys would cancel, so the use never happens.
+    ///
+    /// The server's other control is not this: its chase of a monster Auto-Combat swung at out of
+    /// reach, its turn toward the target before an arrow or a spell, and a stance change's
+    /// motions. A hook that waited through those took one step at a time and stood behind walls
+    /// while the server chased in a straight line, so it takes the controls back from them as
+    /// RynthAi does in retail.
+    fn server_control(&self) -> bool {
+        self.world
+            .as_ref()
+            .and_then(|w| w.character.as_ref())
+            .is_some_and(|c| {
+                let d = c.driver();
+                let m = &d.movement;
+                m.is_moving_to()
+                    && self.interaction.asked_to_approach([
+                        m.moveto.sought_object_id,
+                        m.moveto.top_level_object_id,
+                    ])
+            })
+    }
+
     /// Whether a camera key that turns or tilts the view is held.
     pub(super) fn looking(&self) -> bool {
         let look = &self.input;
@@ -365,6 +391,7 @@ impl<S: Shell> App<S> {
         };
         c.face_heading(heading);
         let now = self.timer.cur_time;
+        self.steered_heading_at = now;
         if (now - self.steered_heading_sent).abs() < crate::camera::ROTATE_SERVER_MESSAGE_INTERVAL {
             return;
         }

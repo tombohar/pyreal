@@ -2007,6 +2007,57 @@ fn the_world_s_extensions_outlive_a_character_session() {
     assert!(interaction.has_extension(pyreal_protocol::extensions::AI_FELLOWS));
 }
 
+/// A world with the health bars extension is told once in the world when the bars are off, again
+/// when they change, and anew on another connection; any other world never.
+#[test]
+fn a_world_sending_every_health_is_told_when_the_bars_are_off() {
+    use pyreal_protocol::extensions::{HealthWatch, HEALTH_BARS};
+    let watches = |inter: &mut Interaction| -> Vec<u32> {
+        inter
+            .take_pending_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                pyreal_client_model::Request::HealthWatch(HealthWatch { on }) => Some(on),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let frame = |inter: &mut Interaction, game: &mut pyreal_client_model::World, r| {
+        inter.queue(Vec::new(), r);
+        inter.run_ui_requests(game, false, ServerTime(1.0));
+    };
+    // Bars on: nothing to say, the world sends them anyway.
+    inter.set_extensions(vec![HEALTH_BARS.to_owned()]);
+    game.player = Some(ObjectId(0x5000_0001));
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(true)]);
+    assert!(watches(&mut inter).is_empty());
+    // Off: said once, and not again while it stays off, past a character's session too.
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(false)]);
+    frame(&mut inter, &mut game, Vec::new());
+    assert_eq!(watches(&mut inter), [0]);
+    inter.on_end_character_session();
+    frame(&mut inter, &mut game, Vec::new());
+    assert!(watches(&mut inter).is_empty());
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(true)]);
+    assert_eq!(watches(&mut inter), [1]);
+    // A new connection's world has them on again; off, it is told once the player is in it.
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(false)]);
+    inter.set_extensions(vec![HEALTH_BARS.to_owned()]);
+    game.player = None;
+    frame(&mut inter, &mut game, Vec::new());
+    assert_eq!(watches(&mut inter), [0], "the old connection's");
+    game.player = Some(ObjectId(0x5000_0001));
+    frame(&mut inter, &mut game, Vec::new());
+    assert_eq!(watches(&mut inter), [0]);
+    // A world without the extension is never told.
+    inter.set_extensions(Vec::new());
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(true)]);
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(false)]);
+    assert!(watches(&mut inter).is_empty());
+}
+
 /// A world object picked to select is lit bright at once, then dim, bright, dim and restored a
 /// fifth of a second apart, and each frame's drain leaves the queue empty.
 #[test]
@@ -2131,6 +2182,78 @@ fn typed_wp_and_way_are_answered_by_this_client_and_nothing_reaches_the_server()
     assert_eq!(inter.stats.chat_commands_refused, 2);
 }
 
+/// The server's walk to something the client asked to use (the player's or automation's request)
+/// is the walk a frame hook waits for; its chase of a monster attacked is not, nor anything about
+/// the player's own things.
+#[test]
+fn only_a_use_of_something_in_the_world_is_a_walk_a_hook_waits_for() {
+    use pyreal_client_model::weenie::{item_useable, Weenie};
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    const VENDOR: ObjectId = ObjectId(0x7A9B_4081);
+    const CORPSE: ObjectId = ObjectId(0x7A9B_4082);
+    const MONSTER: ObjectId = ObjectId(0x7A9B_4083);
+    const POTION: ObjectId = ObjectId(0x8000_0010);
+    // The world as each use finds it: the client makes one use at a time.
+    let world = || {
+        let mut game = pyreal_client_model::World::new();
+        game.player = Some(PLAYER);
+        game.tables.weenies.insert(PLAYER, Weenie::new(PLAYER));
+        for (id, name) in [(VENDOR, "Vendor"), (CORPSE, "Corpse"), (MONSTER, "Monster")] {
+            let mut w = Weenie::new(id);
+            w.pwd.name = name.to_owned();
+            w.pwd.bitfield = pyreal_rules::weenie::bitfield::STUCK;
+            w.pwd.useability = Some(item_useable::REMOTE);
+            game.tables.weenies.insert(id, w);
+        }
+        let mut potion = Weenie::new(POTION);
+        potion.pwd.container_id = Some(PLAYER);
+        potion.pwd.useability = Some(item_useable::CONTAINED);
+        game.tables.weenies.insert(POTION, potion);
+        game
+    };
+    let game = world();
+    let mut inter = Interaction::new();
+    // Automation swings at a monster out of reach: the server chases it.
+    inter.outbox.push(Request::TargetedMeleeAttack(
+        pyreal_protocol::combat::CombatTargetedMeleeAttack {
+            target: MONSTER,
+            attack_height: 2,
+            power_level: 1.0,
+        },
+    ));
+    frame::flush_requests(&mut inter, &game, None, true);
+    assert!(!inter.asked_to_approach([MONSTER, MONSTER]), "the chase");
+    let used = |id: ObjectId, behalf: bool| {
+        let game = &mut world();
+        let mut inter = Interaction::new();
+        inter.note_arrival_pending(false);
+        if behalf {
+            inter.queue_on_behalf(vec![UiRequest::Use(id)]);
+        } else {
+            inter.queue(vec![], vec![UiRequest::Use(id)]);
+        }
+        inter.run_ui_requests(game, true, ServerTime(1.0));
+        frame::flush_requests(&mut inter, game, None, true);
+        inter
+    };
+    assert!(
+        used(VENDOR, false).asked_to_approach([VENDOR, VENDOR]),
+        "the player's use of a vendor"
+    );
+    assert!(
+        used(CORPSE, true).asked_to_approach([CORPSE, CORPSE]),
+        "automation's use of a corpse"
+    );
+    assert!(
+        !used(POTION, false).asked_to_approach([POTION, POTION]),
+        "the player's own potion"
+    );
+    assert!(
+        !inter.asked_to_approach([ObjectId(0), ObjectId(0)]),
+        "a walk to a place"
+    );
+}
+
 /// A use of something in the world made before the client has told the server it has arrived
 /// from a teleport waits, and goes out once the arrival is reported, in the order it was made;
 /// a use of the player's own things goes out at once; a character session that ends first sends
@@ -2200,4 +2323,90 @@ fn a_use_of_the_world_made_before_the_arrival_waits_for_it_and_the_players_own_d
     inter.note_arrival_pending(false);
     assert_eq!(frame(&mut inter, &mut game, 14.0, None), vec![]);
     assert_eq!(inter.held_uses(), 0);
+}
+
+/// A plugin's or automation's selection is marked as not the player's; the player's own selection,
+/// even of the same object, clears the mark.
+#[test]
+fn a_selection_made_on_the_player_s_behalf_is_marked_as_automatic() {
+    let (bat, rat) = (ObjectId(0x5000_0001), ObjectId(0x5000_0002));
+    let mut game = pyreal_client_model::World::new();
+    for id in [bat, rat] {
+        game.tables
+            .weenies
+            .insert(id, pyreal_client_model::Weenie::new(id));
+    }
+    let mut inter = Interaction::new();
+    inter.queue(vec![], vec![UiRequest::Select(bat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert!(!game.selection_automatic);
+    inter.queue_on_behalf(vec![UiRequest::Select(bat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert!(
+        !game.selection_automatic,
+        "a plugin selecting what the player had stays the player's"
+    );
+    inter.queue_on_behalf(vec![UiRequest::Select(rat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(3.0));
+    assert_eq!(game.selected, Some(rat));
+    assert!(game.selection_automatic);
+    inter.queue(vec![], vec![UiRequest::Select(rat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(4.0));
+    assert!(!game.selection_automatic, "the player picked it again");
+}
+
+/// A use on the player's behalf (Auto-Loot opening a corpse) is marked, and the player's own use
+/// clears the mark.
+#[test]
+fn a_use_on_the_player_s_behalf_is_marked_until_the_player_uses_something() {
+    let (corpse, chest) = (ObjectId(0x8000_0001), ObjectId(0x7000_0001));
+    let mut game = pyreal_client_model::World::new();
+    for id in [corpse, chest] {
+        game.tables
+            .weenies
+            .insert(id, pyreal_client_model::Weenie::new(id));
+    }
+    let mut inter = Interaction::new();
+    inter.queue_on_behalf(vec![UiRequest::Use(corpse)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(game.used_on_behalf, Some(corpse));
+    inter.queue(vec![], vec![UiRequest::Use(chest)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert_eq!(game.used_on_behalf, None, "the player opened the chest");
+    inter.queue_on_behalf(vec![UiRequest::Use(corpse)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(3.0));
+    inter.queue(vec![], vec![UiRequest::Use(corpse)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(4.0));
+    assert_eq!(game.used_on_behalf, None, "the player opened it again");
+}
+
+/// The player selecting an item has it assessed again on the next tick; a plugin or automation
+/// selecting it (an item buff naming its target) does not.
+#[test]
+fn only_the_player_s_selection_of_an_item_asks_for_a_new_assessment() {
+    use pyreal_client_model::{RecordingRequests, RecordingSink, Request, Weenie};
+    let (ring, sword) = (ObjectId(0x8000_0001), ObjectId(0x8000_0002));
+    let mut game = pyreal_client_model::World::new();
+    for id in [ring, sword] {
+        let mut w = Weenie::new(id);
+        w.pwd.obj_type = pyreal_rules::weenie::item_type::JEWELRY;
+        game.tables.weenies.insert(id, w);
+    }
+    let mut inter = Interaction::new();
+    let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+    inter.queue_on_behalf(vec![UiRequest::Select(ring)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    game.use_time(ServerTime(1.0), &mut out, &mut req);
+    inter.queue(vec![], vec![UiRequest::Select(sword)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    game.use_time(ServerTime(2.0), &mut out, &mut req);
+    let asked: Vec<ObjectId> = req
+        .0
+        .iter()
+        .filter_map(|r| match r {
+            Request::Appraise(a) => Some(a.target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![sword]);
 }

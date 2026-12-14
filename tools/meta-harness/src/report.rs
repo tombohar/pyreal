@@ -227,7 +227,7 @@ fn conformance_section(out: &mut String, results: &[CaseResult]) {
         "## Expression conformance\n\n{} cases from `tools/meta-harness/conformance.tsv` (RynthAi's \
          answers, mostly from its own expression tests), run through Pyreal's `dereth.expr` with the \
          harness's made-up world.\n\n| Outcome | Cases |\n|---|---|\n| Same answer | {} |\n| Known \
-         difference, for Pyreal's author to decide | {} |\n| Different answer | {} |\n| Pyreal \
+         difference, for the developer to decide | {} |\n| Different answer | {} |\n| Pyreal \
          raised an error | {} |\n\n{truth} of the same answers are Pyreal's true or false where \
          RynthAi says 1 or 0 (a ChatExpr prints True or False on Pyreal).\n",
         results.len(),

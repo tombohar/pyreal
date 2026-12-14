@@ -1,8 +1,8 @@
 //! The HUD: the log window, the hotbars and the selection's marks.
 
-mod automation_tab;
 mod centred;
 mod chat;
+mod chat_enter;
 mod combat_ammo;
 mod combat_numbers;
 mod corpse;
@@ -18,15 +18,18 @@ mod layout;
 mod low_health;
 mod menu_tips;
 mod nameplates;
+mod navigate;
 mod pad_mode;
 mod party_modes;
+mod power_bar;
+mod procs;
 mod radar_land;
 mod retail_ui;
 mod selection;
 mod sense_marks;
+mod spell_bars;
 mod spell_dimming;
 mod tracker;
-mod travel;
 mod warnings;
 mod waypoint;
 mod weakness;

@@ -4,18 +4,19 @@
 //! <suite>/                         C:\Games\Pyreal\RynthSuite, or where [`super::suite`] says
 //!   defaults.toml                  what a character with no file of its own starts from (shared)
 //!   old/                           the files of earlier versions, moved aside once read (shared)
-//!   claude-spend.txt               the owner's Claude spend, shared by every Pyreal (shared)
+//!   HazardTextures.txt             the lava and acid floor pictures, as RynthAi keeps it (shared)
+//!   DungeonHazards/XXXX.txt        each dungeon's hazard cells, as RynthAi keeps them (shared)
 //!   <ServerName>/                  one server; every folder below is made at login
 //!     Character/<name>.toml        one character's settings, chosen lists and kept switches
 //!     Character/Profiles/          named settings profiles, each with a Deleted/
-//!     Character/Lists/<kind>/      the lists the settings name (monsters, heal, buff-others, shop)
+//!     Character/Lists/<kind>/      the lists the settings name (monsters, heal)
 //!     Meta/                        metas, *.met and *.af, as other tools write them
 //!     Nav/                         routes, *.nav, as other tools write them
 //!     Layout/                      named layouts, each with a Deleted/
 //!     Loot/                        loot profiles, *.utl, as other tools write them
 //!     Buffs/<name>.toml            the buff profiles (the `buff-profiles` list)
-//!     AutoTrade/                   the shop's own files (its sales ledger per character)
-//!     AutoVendor/                  made and empty: nothing is kept there yet
+//!     AutoTrade/                   AutoTrade's profiles and auto-accept lists
+//!     AutoVendor/                  AutoVendor's loot profiles, *.utl, one per vendor
 //! ```
 //!
 //! `<ServerName>` is the world's name as the server gave it, made safe as one folder name
@@ -80,20 +81,10 @@ pub const LIST_KEYS: &[ListKey] = &[
         key: "item",
         kind: "heal",
     },
-    ListKey {
-        section: "buff_others",
-        key: "profiles",
-        kind: "buff-others",
-    },
-    ListKey {
-        section: "shop",
-        key: "stock",
-        kind: "shop",
-    },
 ];
 
 /// The list kinds, in the order the files are written.
-pub const LIST_KINDS: [&str; 5] = ["monsters", "buff-profiles", "heal", "buff-others", "shop"];
+pub const LIST_KINDS: [&str; 3] = ["monsters", "buff-profiles", "heal"];
 
 /// The list a character uses when its file names none.
 pub const DEFAULT_LIST: &str = "default";
@@ -158,7 +149,7 @@ pub fn write_doc(doc: &toml::Table) -> String {
 }
 
 /// The folders of a server, made at login: the settings of a character, the files the features
-/// read, and the two the shop and the vendor will keep theirs in.
+/// read, and the two RynthSuite's trade and vendor keep theirs in.
 pub const CHARACTER: &str = "Character";
 pub const META: &str = "Meta";
 pub const NAV: &str = "Nav";
@@ -167,6 +158,10 @@ pub const LOOT: &str = "Loot";
 pub const BUFFS: &str = "Buffs";
 pub const AUTO_TRADE: &str = "AutoTrade";
 pub const AUTO_VENDOR: &str = "AutoVendor";
+/// RynthAi's hazard files, shared by every server and named as RynthAi names them in its own
+/// folder, so the files a player has carry over.
+pub const HAZARD_TEXTURES: &str = "HazardTextures.txt";
+pub const DUNGEON_HAZARDS: &str = "DungeonHazards";
 /// Inside `Character/`: the named settings profiles, and the lists its settings name.
 pub const PROFILES: &str = "Profiles";
 pub const LISTS: &str = "Lists";
@@ -227,6 +222,13 @@ impl Files {
             .join(format!("{}.toml", safe_name(&self.character)))
     }
 
+    /// What the character's attack spells were learned to do to each monster, for the kill shot.
+    #[must_use]
+    pub fn damage_book_path(&self) -> PathBuf {
+        self.character_dir()
+            .join(format!("{} damage.txt", safe_name(&self.character)))
+    }
+
     #[must_use]
     pub fn defaults_path(&self) -> PathBuf {
         self.root.join("defaults.toml")
@@ -271,6 +273,18 @@ impl Files {
         self.server_dir().join(NAV)
     }
 
+    /// `HazardTextures.txt`: the lava and acid floor pictures, for every server.
+    #[must_use]
+    pub fn hazard_textures_path(&self) -> PathBuf {
+        self.root.join(HAZARD_TEXTURES)
+    }
+
+    /// `DungeonHazards/`: each dungeon's hazard cells, for every server.
+    #[must_use]
+    pub fn dungeon_hazards_dir(&self) -> PathBuf {
+        self.root.join(DUNGEON_HAZARDS)
+    }
+
     #[must_use]
     pub fn metas_dir(&self) -> PathBuf {
         self.server_dir().join(META)
@@ -282,7 +296,7 @@ impl Files {
         self.server_dir().join(BUFFS)
     }
 
-    /// `AutoTrade/`: the shop's files.
+    /// `AutoTrade/`: the trade's files.
     #[must_use]
     pub fn trade_dir(&self) -> PathBuf {
         self.server_dir().join(AUTO_TRADE)
@@ -351,7 +365,12 @@ impl Files {
         for kind in LIST_KINDS {
             let name = doc.list_name(kind);
             let path = self.list_path(kind, &name);
-            if let Some(t) = doc.read(&path) {
+            let read = doc.read(&path);
+            if !doc.refused.iter().any(|(r, _)| *r == path) {
+                let seen = read.clone().unwrap_or_default();
+                doc.seen.insert(kind.to_owned(), (path, seen));
+            }
+            if let Some(t) = read {
                 doc.lists.insert(kind.to_owned(), t);
             }
         }
@@ -368,6 +387,8 @@ pub struct Doc {
     pub lists: BTreeMap<String, toml::Table>,
     /// The files refused, with why.
     pub refused: Vec<(PathBuf, String)>,
+    /// Each list as this client last read or wrote it, with its file: what it changed since.
+    seen: BTreeMap<String, (PathBuf, toml::Table)>,
 }
 
 impl Doc {
@@ -502,17 +523,31 @@ impl Doc {
         }
     }
 
-    /// Write the character's file and the lists it uses: each file written, or why none was.
+    /// Write the character's file and the lists it uses that this client changed: each file
+    /// written, or why none was. A changed list is read again first and only the keys this client
+    /// changed are written over, so another client's edits to the same list are kept.
     ///
     /// # Errors
     /// A file refused when it was read (written by a newer Pyreal, say) is not written over; or
     /// a file could not be written.
-    pub fn save(&self, f: &Files) -> Result<Vec<PathBuf>, String> {
+    pub fn save(&mut self, f: &Files) -> Result<Vec<PathBuf>, String> {
         let mut out = vec![(f.character_path(), write_doc(&self.character))];
+        let mut seen = Vec::new();
         for kind in LIST_KINDS {
-            if let Some(l) = self.lists.get(kind) {
-                out.push((f.list_path(kind, &self.list_name(kind)), write_doc(l)));
+            let Some(l) = self.lists.get(kind) else {
+                continue;
+            };
+            let p = f.list_path(kind, &self.list_name(kind));
+            let base = self.seen.get(kind).filter(|(at, _)| *at == p).map(|s| &s.1);
+            if base == Some(l) {
+                continue;
             }
+            let table = match base {
+                Some(base) => merge_list(&p, base, l)?,
+                None => l.clone(),
+            };
+            out.push((p.clone(), write_doc(&table)));
+            seen.push((kind.to_owned(), (p, l.clone())));
         }
         for (p, _) in &out {
             if let Some((_, why)) = self.refused.iter().find(|(r, _)| r == p) {
@@ -527,8 +562,33 @@ impl Doc {
             write_file(&p, text.as_bytes())?;
             written.push(p);
         }
+        self.seen.extend(seen);
         Ok(written)
     }
+}
+
+/// The list at `path` as it is now, with the keys `ours` changed from `base` put in.
+///
+/// # Errors
+/// The file is there and is refused (another client's newer Pyreal wrote it, say).
+fn merge_list(path: &Path, base: &toml::Table, ours: &toml::Table) -> Result<toml::Table, String> {
+    let mut scratch = Doc::default();
+    let mut now = scratch.read(path).unwrap_or_default();
+    if let Some((_, why)) = scratch.refused.first() {
+        return Err(format!(
+            "{} was not written over: {why}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    for k in base.keys().chain(ours.keys()) {
+        if base.get(k) != ours.get(k) {
+            match ours.get(k) {
+                Some(v) => now.insert(k.clone(), v.clone()),
+                None => now.remove(k),
+            };
+        }
+    }
+    Ok(now)
 }
 
 /// Write `bytes` to `path`, making its folder first.
@@ -542,21 +602,10 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     files::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The name of the file a character's Buff Others state was kept in before this layout.
-#[must_use]
-pub fn old_kept_name(character: &str) -> String {
-    let safe: String = character
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    format!("{safe}.buff-others.txt")
-}
-
 /// Earlier versions' loose files in the suite folder (copied there from `automation/`) moved into this layout, once: the settings files
 /// (`auto-buff.toml` and the rest, shared by every character) become `defaults.toml` and the
-/// default lists, loot profiles go to `Loot/`, routes to `Nav/`, and this character's Buff
-/// Others state into its own file. The old files are moved to `old/`. Answers a line for each
-/// thing done or refused.
+/// default lists, loot profiles go to `Loot/` and routes to `Nav/`. The old files are moved to
+/// `old/`. Answers a line for each thing done or refused.
 pub fn migrate(f: &Files) -> Vec<String> {
     let mut lines = Vec::new();
     let Ok(entries) = files::list(&f.root) else {
@@ -625,39 +674,6 @@ pub fn migrate(f: &Files) -> Vec<String> {
                 "{} moved into defaults.toml and the lists",
                 moved.join(", ")
             ));
-        }
-    }
-    // This character's Buff Others state, into its own file.
-    let kept_old = f.root.join(old_kept_name(&f.character));
-    if files::exists(&kept_old) {
-        let text = files::read_to_string(&kept_old).unwrap_or_default();
-        let mut doc = f.load();
-        let mut t = toml::Table::new();
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once('\t') {
-                let v = v.trim();
-                match k {
-                    "on" => {
-                        t.insert("on".into(), (v == "yes").into());
-                    }
-                    _ if !v.is_empty() => {
-                        t.insert(k.to_owned(), v.into());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        doc.set_kept("buff_others", t);
-        match doc.save(f) {
-            Ok(_) => {
-                let _ = move_file(&kept_old, &f.old_dir().join(old_kept_name(&f.character)));
-                lines.push(format!(
-                    "{} moved into {}",
-                    old_kept_name(&f.character),
-                    name_of(&f.character_path())
-                ));
-            }
-            Err(e) => lines.push(e),
         }
     }
     for l in &lines {

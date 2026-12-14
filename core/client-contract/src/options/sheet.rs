@@ -878,15 +878,28 @@ const CLIENT: [Heading; 10] = [
     Heading {
         title: INFORMATION_HEADING,
         text: Text::literal(INFORMATION_HEADING),
-        rows: &[tip(
-            "Shows the frame rate and frame times in a small panel on screen.",
-            Impact::Information,
-            pref(
-                super::performance::CAPTION,
-                Value::Check(crate::options::performance::PERFORMANCE_PANEL),
-                Bool(false),
+        rows: &[
+            tip(
+                "Shows the frame rate, the frame times and the video memory in use in a small \
+                 panel on screen.",
+                Impact::Information,
+                pref(
+                    super::performance::CAPTION,
+                    Value::Check(crate::options::performance::PERFORMANCE_PANEL),
+                    Bool(false),
+                ),
             ),
-        )],
+            tip(
+                "Adds the time each part of the frame takes, the render scale and where the \
+                 video memory goes to the performance panel.",
+                Impact::Information,
+                pref(
+                    super::performance::DETAILED_CAPTION,
+                    Value::Check(crate::options::performance::DETAILED),
+                    Bool(false),
+                ),
+            ),
+        ],
     },
     Heading {
         title: SCREEN_HEADING,
@@ -899,6 +912,15 @@ const CLIENT: [Heading; 10] = [
                     "Full Screen",
                     Value::Check(crate::options::names::DISPLAY_FULL_SCREEN),
                     Bool(false),
+                ),
+            ),
+            tip(
+                super::pointer_fence::NOTE,
+                Impact::None,
+                pref(
+                    super::pointer_fence::CAPTION,
+                    Value::Check(crate::options::names::DISPLAY_KEEP_POINTER_ON_SCREEN),
+                    Bool(super::pointer_fence::DEFAULT),
                 ),
             ),
             fidelity_box(5, Impact::None),
@@ -979,6 +1001,7 @@ const CLIENT: [Heading; 10] = [
         title: LIGHTING_HEADING,
         text: Text::literal(LIGHTING_HEADING),
         rows: &[
+            fidelity_box(17, Impact::High),
             fidelity_box(0, Impact::High),
             tip(
                 super::shadow_distance::NOTE,
@@ -990,6 +1013,7 @@ const CLIENT: [Heading; 10] = [
                 ),
             ),
             fidelity_box(1, Impact::Medium),
+            fidelity_box(20, Impact::Low),
             fidelity_box(2, Impact::Medium),
             tip(
                 super::light_distance::NOTE,
@@ -1049,6 +1073,7 @@ const CLIENT: [Heading; 10] = [
         title: SURFACES_HEADING,
         text: Text::literal(SURFACES_HEADING),
         rows: &[
+            fidelity_box(18, Impact::Medium),
             tip(
                 super::object_detail::NOTE,
                 Impact::High,
@@ -1134,6 +1159,13 @@ const CLIENT: [Heading; 10] = [
             fidelity_box(10, Impact::Low),
             fidelity_box(7, Impact::Low),
             fidelity_box(9, Impact::Low),
+            fidelity_box(19, Impact::Low),
+            fidelity_box(11, Impact::Low),
+            fidelity_box(12, Impact::Low),
+            fidelity_box(13, Impact::Low),
+            fidelity_box(14, Impact::Low),
+            fidelity_box(15, Impact::Low),
+            fidelity_box(16, Impact::Low),
             tip(
                 super::portal_style::NOTE,
                 Impact::Low,
@@ -1501,7 +1533,11 @@ mod tests {
             assert_eq!(topic(graphics), Topic::Graphics, "{graphics}");
         }
         assert_eq!(topic("Camera and Mouse"), Topic::Camera);
-        for interface in [names::UI_BLUR, names::PERFORMANCE_PANEL] {
+        for interface in [
+            names::UI_BLUR,
+            names::PERFORMANCE_PANEL,
+            names::PERFORMANCE_PANEL_DETAILED,
+        ] {
             assert_eq!(
                 topic_of_preference(interface),
                 Some(Topic::Interface),
@@ -1556,10 +1592,21 @@ mod tests {
             (n::DISTANT_LANDMARKS, Impact::Low),
             (n::UPSCALER, Impact::Low),
             (n::NO_SILK_COBWEBS, Impact::Low),
+            (n::NO_WEAR_PATTERNS, Impact::Low),
+            (n::NO_VOLUMETRIC_SMOKE, Impact::Low),
+            (n::NO_FLOWING_WATERFALLS, Impact::Low),
+            (n::NO_FLOWING_FOUNTAINS, Impact::Low),
+            (n::NO_LIVING_FLAMES, Impact::Low),
+            (n::NO_LIGHT_BEAMS, Impact::Low),
+            (n::NO_ENHANCED_SPELL_EFFECTS, Impact::Low),
+            (n::NO_ENHANCED_LIGHTING, Impact::High),
+            (n::NO_ENHANCED_ASSETS, Impact::Medium),
             (n::NO_HIGH_RES_TEXTURES, Impact::Low),
             (names::DETAILED_FACES, Impact::Low),
             (n::NO_FLAME_FLICKER, Impact::None),
+            (n::NO_RAY_TRACED_REFLECTIONS, Impact::Low),
             (names::DISPLAY_SLOW_DOWN_IN_BACKGROUND, Impact::None),
+            (names::DISPLAY_KEEP_POINTER_ON_SCREEN, Impact::None),
             (n::DYNAMIC_RESOLUTION, Impact::Sharpness),
         ] {
             assert_eq!(impact(p), Some(want), "{p}");

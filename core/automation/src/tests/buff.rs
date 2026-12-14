@@ -185,8 +185,8 @@ fn the_casting_skill_buffs_go_first_in_pyramid_order() {
 
 #[test]
 fn the_best_level_the_skill_casts_reliably_is_chosen_and_climbs_as_the_mastery_lands() {
-    // 230 casts up to difficulty 210: level V (200).
-    let mut c = caster(catalogue(1800), 230);
+    // 240 meets level V's 235, and not VI's 285.
+    let mut c = caster(catalogue(1800), 240);
     let s = settings(&["Strength Self", "Creature Enchantment Mastery Self"]);
     let key = c.book.catalogue.family_named("Strength Self")[0];
     assert_eq!(
@@ -197,10 +197,10 @@ fn the_best_level_the_skill_casts_reliably_is_chosen_and_climbs_as_the_mastery_l
     // The mastery first, at V.
     r.tick();
     assert_eq!(commands(&r), [cast(35, None)]);
-    // It lands and raises Creature Enchantment to 280: the mastery climbs to VI first, as its
+    // It lands and raises Creature Enchantment to 290: the mastery climbs to VI first, as its
     // own skill rose, then Strength Self at VI.
     lands(&mut c, 35);
-    c.skills.get_mut(&CREATURE).expect("skill").current = 280;
+    c.skills.get_mut(&CREATURE).expect("skill").current = 290;
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
     r.run(2.0, 0.5);
@@ -247,14 +247,11 @@ fn a_buff_is_cast_again_its_rebuff_time_before_it_runs_out_and_earlier_when_idle
     age(&mut c, Duration::from_secs(2));
     set(&mut r, &c);
     r.run(1.5, 0.5);
-    assert!(
-        r.world.sent.is_empty(),
-        "299 seconds left is due, after the fight"
+    assert_eq!(
+        commands(&r),
+        [cast(7, None)],
+        "299 seconds left is due, and goes in the fight too"
     );
-    c.fighting = false;
-    set(&mut r, &c);
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)], "the fight is over");
     // Idle: 500 seconds before.
     let mut c2 = caster(catalogue(1800), 400);
     lands(&mut c2, 7);
@@ -306,7 +303,7 @@ fn a_buff_on_at_a_lower_level_is_cast_again_at_the_level_the_character_casts_now
         "{e:?}"
     );
     // Another's stronger buff in the family counts as on.
-    let mut c = caster(catalogue(1800), 230);
+    let mut c = caster(catalogue(1800), 240);
     lands(&mut c, 7);
     let e = buff::plan(&c, &s, Duration::ZERO, false, &BTreeMap::new());
     assert!(
@@ -391,7 +388,8 @@ fn a_spell_the_character_cannot_cast_is_skipped_with_its_reason() {
     let mut c = caster(catalogue(1800), 400);
     c.skills.get_mut(&LIFE).expect("life").trained = false;
     let mut book = (*c.book).clone();
-    book.known.retain(|id| !(11..=17).contains(id));
+    // No Blood Drinker I (51): level I is cast at any skill.
+    book.known.retain(|id| !(11..=17).contains(id) && *id != 51);
     c.book = Arc::new(book);
     c.skills.get_mut(&ITEM).expect("item").current = 15;
     c.equipped.retain(|i| i.id == SWORD);
@@ -416,7 +414,7 @@ fn a_spell_the_character_cannot_cast_is_skipped_with_its_reason() {
         "Frost Bane is not a spell in this world.",
         "Armor Self needs Life Magic, which this character hasn't trained.",
         "This character doesn't know any Focus Self spell.",
-        "Blood Drinker I needs Item Enchantment of 21 to cast reliably, and this character has 15.",
+        "Blood Drinker II needs Item Enchantment of 85 to cast reliably, and this character has 15.",
     ] {
         assert!(notes.contains(want), "{want} in {notes}");
         assert!(
@@ -490,6 +488,58 @@ fn a_fresh_appraisal_another_made_counts_as_the_first_mana_read() {
 }
 
 #[test]
+fn with_auto_buff_off_auto_heal_keeps_recharge_items_going_and_nothing_is_cast() {
+    let mut c = caster(catalogue(1800), 400);
+    c.mana_sources = vec![ManaSource {
+        id: CHARGE,
+        name: "Moderate Mana Charge".into(),
+        mana: None,
+    }];
+    // Strength Self is due: with Auto-Buff on it would be cast.
+    let mut s = settings(&["Strength Self"]);
+    s.recharge.on = true;
+    for it in &mut c.equipped {
+        it.appraised = None;
+    }
+    let mut r = rig(&c, s);
+    assert!(r.auto.is_on(BotFeature::Vitals), "Auto-Heal came with it");
+    r.auto
+        .set_feature(&mut r.world, BotFeature::SelfBuff, false)
+        .unwrap();
+    assert_ne!(r.auto.phase(), crate::Phase::Off, "the bot keeps running");
+    // The first read waits 5 seconds from the start.
+    r.run(6.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(crate::Command::Appraise(SWORD))]
+    );
+    c.equipped[0].mana = Some((200, 1000));
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.after(1.0);
+    assert_eq!(commands(&r)[1..], [on_me(&c, CHARGE)]);
+    never_on_gear(&r, &c);
+    r.world.answer_last(Ok(()));
+    c.equipped[0].mana = Some((1000, 1000));
+    set(&mut r, &c);
+    r.run(20.0, 0.5);
+    assert!(
+        commands(&r)
+            .iter()
+            .all(|c| !c.contains("Cast") && !c.contains("cast")),
+        "{:?}",
+        commands(&r)
+    );
+    // Auto-Heal off too: nothing runs, and nothing more goes.
+    r.auto
+        .set_feature(&mut r.world, BotFeature::Vitals, false)
+        .unwrap();
+    let sent = r.world.sent.len();
+    r.run(20.0, 0.5);
+    assert_eq!(r.world.sent.len(), sent);
+}
+
+#[test]
 fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_first_source() {
     let mut c = caster(catalogue(1800), 400);
     c.mana_sources = vec![
@@ -537,15 +587,9 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
     r.after(1.0);
-    // The sword at 20 percent: refilled before anything else, from a charge first, as the
-    // sources list it.
-    assert_eq!(
-        commands(&r)[1],
-        String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        })
-    );
+    // The sword at 20 percent: refilled before anything else, from the stone with the most
+    // charge read, used on the character so that every worn item is refilled.
+    assert_eq!(commands(&r)[1], on_me(&c, STONE));
     let row = r
         .auto
         .status()
@@ -554,7 +598,7 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
         .expect("row");
     assert_eq!(
         row.report.doing.as_deref(),
-        Some("Refilling Iron Sword from Moderate Mana Charge.")
+        Some("Refilling Iron Sword from Mana Stone.")
     );
     r.world.answer_last(Ok(()));
     r.run(5.0, 0.5);
@@ -597,22 +641,13 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     c.items_ready = true;
     set(&mut r, &c);
     r.run(1.0, 0.5);
-    assert_eq!(
-        commands(&r)[sent],
-        String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        }),
-        "then the refill"
-    );
+    // The stone gave its mana, though its charge still reads 4000: the charge now.
+    assert_eq!(commands(&r)[sent], on_me(&c, CHARGE), "then the refill");
     r.world.answer_last(Err("refused by the client"));
     r.run(1.0, 0.5);
     assert_eq!(
         commands(&r)[sent + 1],
-        String::from(crate::Command::UseOn {
-            item: CHARGE,
-            target: SWORD
-        }),
+        on_me(&c, CHARGE),
         "a refusal for readiness keeps the charge"
     );
     c.equipped[0].mana = Some((1000, 1000));
@@ -637,8 +672,391 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
         .cloned()
         .expect("row");
     assert!(row.report.notes.contains(
-        &"Iron Sword is low on mana and no Mana Charge or Mana Stone is in the pack.".to_owned()
+        &"Iron Sword is low on mana and no charged mana stone or Mana Charge is in the pack."
+            .to_owned()
     ));
+    never_on_gear(&r, &c);
+}
+
+/// The commands that used a stone or charge of `c`'s.
+fn stone_uses(r: &Rig, c: &Character) -> Vec<String> {
+    commands(r)
+        .into_iter()
+        .filter(|cmd| {
+            c.mana_sources
+                .iter()
+                .any(|m| cmd.starts_with(&format!("UseOn {{ item: {},", m.id)))
+        })
+        .collect()
+}
+
+/// `stone` used on the character, which refills every worn item.
+fn on_me(c: &Character, stone: u32) -> String {
+    String::from(crate::Command::UseOn {
+        item: stone,
+        target: c.id,
+    })
+}
+
+/// The rule that is never broken: a stone or charge is used on the character, never on an item,
+/// which an empty stone would drain and destroy.
+fn never_on_gear(r: &Rig, c: &Character) {
+    for cmd in stone_uses(r, c) {
+        for it in c.equipped.iter().chain(&c.stowed) {
+            for m in &c.mana_sources {
+                assert_ne!(
+                    cmd,
+                    String::from(crate::Command::UseOn {
+                        item: m.id,
+                        target: it.id
+                    }),
+                    "a stone was used on {}",
+                    it.name
+                );
+            }
+        }
+        assert!(
+            cmd.ends_with(&format!("target: {} }}", c.id)),
+            "a stone went on something other than the character: {cmd}"
+        );
+    }
+}
+
+/// Recharge Items alone, with Auto-Buff off and Auto-Heal on: the sword at `sword` of 1000 mana
+/// read a moment ago, the coat holding none, and `sources` in the pack.
+fn refill_rig(sword: u32, sources: &[(u32, &str, Option<u32>)]) -> (Rig, Character) {
+    let mut c = caster(catalogue(1800), 400);
+    c.mana_sources = sources
+        .iter()
+        .map(|(id, name, mana)| ManaSource {
+            id: *id,
+            name: (*name).to_owned(),
+            mana: *mana,
+        })
+        .collect();
+    c.equipped[0].mana = Some((sword, 1000));
+    c.equipped[1].mana = Some((0, 0));
+    for it in &mut c.equipped {
+        it.appraised = Some(crate::sample::read_now());
+    }
+    let mut s = settings(&[]);
+    s.recharge.on = true;
+    let mut r = rig(&c, s);
+    r.auto
+        .set_feature(&mut r.world, BotFeature::SelfBuff, false)
+        .unwrap();
+    (r, c)
+}
+
+/// The server's lines this tick, gone by the next.
+fn hear(r: &mut Rig, lines: &[&str]) {
+    r.world.obs.loot_lines = lines.iter().map(|l| (*l).to_owned()).collect();
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+}
+
+const STONE_B: u32 = 0x5000_0012;
+const STONE_C: u32 = 0x5000_0013;
+
+#[test]
+fn a_stone_or_charge_is_only_ever_used_on_the_character_and_never_on_a_worn_item() {
+    // Every way to a refill: the sword's read under the line, the server's word for the coat,
+    // a stone read first, and the macro off.
+    let (mut r, mut c) = refill_rig(
+        100,
+        &[
+            (STONE, "Major Mana Stone", Some(3000)),
+            (CHARGE, "Titan Mana Charge", None),
+            (STONE_B, "Greater Mana Stone", None),
+        ],
+    );
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)]);
+    r.world.answer_last(Ok(()));
+    c.equipped[0].mana = Some((1000, 1000));
+    set(&mut r, &c);
+    r.run(10.0, 0.5);
+    let outstanding: Vec<_> = r.world.outstanding.iter().copied().collect();
+    for id in outstanding {
+        r.world.answer(id, Ok(()));
+    }
+    hear(&mut r, &["Your Chainmail Coat is out of Mana."]);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c).last(),
+        Some(&on_me(&c, CHARGE)),
+        "the server's word, with the stone empty: the charge"
+    );
+    r.world.answer_last(Ok(()));
+    hear(&mut r, &["Your items are fully charged."]);
+    r.run(5.0, 0.5);
+    never_on_gear(&r, &c);
+    // With the macro off as well.
+    let (mut r, c) = refill_rig(50, &[(STONE, "Mana Stone", Some(5000))]);
+    r.auto
+        .set_option(BotFeature::SelfBuff, "recharge_macro_off", "yes")
+        .unwrap();
+    r.auto
+        .set_feature(&mut r.world, BotFeature::Vitals, false)
+        .unwrap();
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)]);
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn only_the_ordinary_stones_and_charges_refill_and_a_special_stone_only_where_items_names_it() {
+    let pack = [
+        (STONE, "Aligned Mana Stone", Some(9000)),
+        (STONE_B, "Unstable Mana Stone", Some(8000)),
+        (STONE_C, "Major Mana Stone", Some(3000)),
+        (CHARGE, "Titan Mana Charge", None),
+    ];
+    let (mut r, c) = refill_rig(100, &pack);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, STONE_C)],
+        "the Major stone, never a special one"
+    );
+    // Named in the Items list: that stone, and the charges, but no stone it doesn't name.
+    for (named, want) in [
+        ("Aligned Mana Stone", STONE),
+        ("Greater Mana Stone", CHARGE),
+    ] {
+        let (mut r, c) = refill_rig(100, &pack);
+        r.auto
+            .set_option(BotFeature::SelfBuff, "recharge_sources", named)
+            .unwrap();
+        r.run(2.0, 0.5);
+        assert_eq!(stone_uses(&r, &c), [on_me(&c, want)], "{named}");
+    }
+    // An Eternal Mana Charge first, its charge unread.
+    let mut eternal = pack.to_vec();
+    eternal.push((0x5000_0014, "Eternal Mana Charge", None));
+    let (mut r, c) = refill_rig(100, &eternal);
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, 0x5000_0014)]);
+}
+
+#[test]
+fn a_stone_whose_charge_is_unread_is_read_first_then_used_and_an_empty_one_never() {
+    let (mut r, mut c) = refill_rig(100, &[(STONE, "Greater Mana Stone", None)]);
+    r.run(2.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(crate::Command::Appraise(STONE))],
+        "read, not used"
+    );
+    let row = r
+        .auto
+        .status()
+        .feature(BotFeature::SelfBuff)
+        .cloned()
+        .expect("row");
+    assert!(
+        row.report.notes.contains(
+            &"Iron Sword is low on mana. A mana stone is read for its charge first.".to_owned()
+        ),
+        "{:?}",
+        row.report.notes
+    );
+    c.mana_sources[0].mana = Some(3000);
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.run(6.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)], "then it refills");
+    assert_eq!(
+        commands(&r)
+            .iter()
+            .filter(|cmd| **cmd == String::from(crate::Command::Appraise(STONE)))
+            .count(),
+        1,
+        "read once"
+    );
+    // A stone read as empty is never used, and is not read again for 5 minutes.
+    let (mut r, c) = refill_rig(100, &[(STONE, "Greater Mana Stone", Some(0))]);
+    r.run(60.0, 1.0);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    // A Mana Charge needs no read.
+    let (mut r, c2) = refill_rig(100, &[(CHARGE, "Massive Mana Charge", Some(0))]);
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c2), [on_me(&c2, CHARGE)]);
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn the_servers_low_on_mana_refills_though_the_read_says_otherwise_until_it_says_full() {
+    let (mut r, c) = refill_rig(
+        900,
+        &[
+            (CHARGE, "Great Mana Charge", Some(1000)),
+            (STONE, "Great Mana Charge", Some(1000)),
+        ],
+    );
+    r.run(30.0, 1.0);
+    assert!(stone_uses(&r, &c).is_empty(), "the read says 90 percent");
+    hear(&mut r, &["Your Iron Sword is low on Mana."]);
+    r.run(1.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, CHARGE)],
+        "the server's word wins"
+    );
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 1,000 points of mana to the following items: Iron Sword.\nYou need 2,000 more mana to fully charge your items.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    r.run(2.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, CHARGE), on_me(&c, STONE)],
+        "still short of full: the next charge"
+    );
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 1,000 points of mana to the following items: Iron Sword.".to_owned(),
+        "Your items are fully charged.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    r.run(300.0, 2.0);
+    assert_eq!(stone_uses(&r, &c).len(), 2, "full: back to the reads");
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn a_stone_that_gave_its_mana_is_not_used_again_and_fully_charged_holds_the_refills() {
+    let (mut r, mut c) = refill_rig(
+        0,
+        &[
+            (STONE, "Major Mana Stone", Some(3000)),
+            (STONE_B, "Greater Mana Stone", Some(2000)),
+            (STONE_C, "Mana Stone", Some(1000)),
+        ],
+    );
+    // Each read of the sword answered at once; its read stays where the test puts it.
+    let serve_reads = |r: &mut Rig| {
+        let read = String::from(crate::Command::Appraise(SWORD));
+        let ids: Vec<_> = r
+            .world
+            .sent
+            .iter()
+            .filter(|(id, a)| {
+                r.world.outstanding.contains(id)
+                    && matches!(&a.body, crate::Body::Command(t) if *t == read)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            r.world.answer(id, Ok(()));
+        }
+    };
+    r.run(1.0, 0.5);
+    assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)], "the fullest stone");
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 3,000 points of mana to the following items: Iron Sword.\nYou need 2,000 more mana to fully charge your items.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    for _ in 0..20 {
+        r.after(0.5);
+        serve_reads(&mut r);
+    }
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, STONE), on_me(&c, STONE_B)],
+        "the sword still reads empty: stone B, not A again, whose charge still reads 3000"
+    );
+    r.world.obs.loot_lines = vec![
+        "The Mana Stone gives 2,000 points of mana to the following items: Iron Sword.\nYour items are fully charged.".to_owned(),
+    ];
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    r.world.obs.loot_lines.clear();
+    for _ in 0..1200 {
+        r.after(1.0);
+        serve_reads(&mut r);
+    }
+    assert_eq!(
+        stone_uses(&r, &c).len(),
+        2,
+        "the same read as when the server said full counts as full, past the 2 minutes too"
+    );
+    // A newer read is real again.
+    c.equipped[0].mana = Some((100, 1000));
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(stone_uses(&r, &c).last(), Some(&on_me(&c, STONE_C)));
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn a_refill_with_no_answer_sets_the_stone_aside_five_minutes_and_an_eternal_charge_twenty_seconds()
+{
+    let (mut r, c) = refill_rig(100, &[(STONE, "Major Mana Stone", Some(3000))]);
+    r.run(1.0, 0.5);
+    assert_eq!(stone_uses(&r, &c).len(), 1);
+    // No answer: it times out at 8 seconds.
+    r.run(60.0, 1.0);
+    assert_eq!(stone_uses(&r, &c).len(), 1, "set aside");
+    r.run(250.0, 2.0);
+    assert_eq!(stone_uses(&r, &c).len(), 2, "tried again after 5 minutes");
+    let (mut r, c) = refill_rig(500, &[(CHARGE, "Eternal Mana Charge", None)]);
+    r.run(1.0, 0.5);
+    assert_eq!(
+        stone_uses(&r, &c),
+        [on_me(&c, CHARGE)],
+        "under 75 percent with an Eternal Mana Charge"
+    );
+    r.run(9.0, 1.0);
+    assert_eq!(stone_uses(&r, &c).len(), 1, "set aside after the timeout");
+    r.run(21.0, 1.0);
+    assert_eq!(stone_uses(&r, &c).len(), 2, "tried again within 20 seconds");
+    never_on_gear(&r, &c);
+}
+
+#[test]
+fn with_the_macro_off_stones_refill_while_auto_buff_and_auto_heal_are_both_off() {
+    for macro_off in [true, false] {
+        let (mut r, c) = refill_rig(100, &[(STONE, "Major Mana Stone", Some(3000))]);
+        let word = if macro_off { "yes" } else { "no" };
+        r.auto
+            .set_option(BotFeature::SelfBuff, "recharge_macro_off", word)
+            .unwrap();
+        r.auto
+            .set_feature(&mut r.world, BotFeature::Vitals, false)
+            .unwrap();
+        assert!(!r.auto.is_on(BotFeature::SelfBuff) && !r.auto.is_on(BotFeature::Vitals));
+        r.run(3.0, 0.5);
+        assert_eq!(r.auto.off_duty_wanted(), macro_off, "{word}");
+        if macro_off {
+            assert_eq!(stone_uses(&r, &c), [on_me(&c, STONE)]);
+            assert!(
+                r.auto
+                    .log()
+                    .lines()
+                    .any(|l| l.text.contains("while its feature is off")),
+                "said in the log"
+            );
+        } else {
+            assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+        }
+    }
+    // With nothing to refill from, nothing is wanted with the macro off.
+    let (mut r, _) = refill_rig(100, &[]);
+    r.auto
+        .set_option(BotFeature::SelfBuff, "recharge_macro_off", "yes")
+        .unwrap();
+    r.auto
+        .set_feature(&mut r.world, BotFeature::Vitals, false)
+        .unwrap();
+    r.run(3.0, 0.5);
+    assert!(!r.auto.off_duty_wanted());
+    assert!(commands(&r).is_empty());
 }
 
 #[test]
@@ -699,14 +1117,14 @@ fn the_player_taking_the_controls_holds_casting_a_few_seconds() {
     let c = caster(catalogue(1800), 400);
     let mut r = rig(&c, settings(&["Strength Self"]));
     r.auto.note_input(InputKind::Movement);
-    r.run(9.5, 0.5);
+    r.run(2.5, 0.5);
     assert!(r.world.sent.is_empty());
     r.run(1.0, 0.5);
     assert_eq!(commands(&r), [cast(7, None)]);
 }
 
 #[test]
-fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_last_action() {
+fn auto_buff_casts_and_changes_no_stance_or_wield_until_3_s_after_the_players_last_action() {
     // A fighter standing still: sword in hand, the wand in the pack, at peace after a fight.
     let mut c = caster(catalogue(1800), 400);
     c.caster = None;
@@ -719,8 +1137,8 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
         r.run(2.0, 0.5);
     }
     assert!(r.world.sent.is_empty(), "nothing while the player moves");
-    r.run(7.5, 0.5);
-    assert!(r.world.sent.is_empty(), "nothing until 10 s after the last");
+    r.run(0.5, 0.5);
+    assert!(r.world.sent.is_empty(), "nothing until 3 s after the last");
     r.run(1.0, 0.5);
     assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
     c.caster = Some(WAND);
@@ -733,13 +1151,13 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
     r.auto.note_input(InputKind::Movement);
     r.after(0.1);
     assert_eq!(r.world.count("halt"), 1);
-    r.run(9.5, 0.5);
+    r.run(2.5, 0.5);
     assert_eq!(r.world.sent.len(), 2);
     let mut notes = r.lines(LineKind::Note);
     notes.retain(|l| !l.starts_with("You took the controls"));
     assert_eq!(
         notes,
-        ["Auto-Buff was turned on."],
+        ["Auto-Buff was turned on, with Auto-Heal."],
         "giving way is no failure"
     );
     r.run(1.0, 0.5);
@@ -933,6 +1351,74 @@ fn a_character_with_a_weapon_holds_a_caster_from_the_pack_and_puts_the_weapon_ba
 }
 
 #[test]
+fn a_caster_held_only_to_cast_does_not_count_as_giving_the_buff() {
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
+    c.stance = Stance::Peace;
+    let strength = c.book.catalogue.spells[&7].clone();
+    // The wand gives Strength Self for as long as it is held.
+    let given = Effect {
+        spell: 7,
+        category: strength.family.category,
+        difficulty: strength.difficulty,
+        left: None,
+        source: Some(WAND),
+    };
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    let mut seen = 0;
+    for _ in 0..120 {
+        r.after(0.5);
+        let sent = commands(&r);
+        for text in &sent[seen..] {
+            if *text == String::from(crate::Command::Wield(WAND)) {
+                c.caster = Some(WAND);
+                c.weapon = None;
+                c.effects.push(given);
+            } else if *text == String::from(crate::Command::Wield(SWORD)) {
+                c.caster = None;
+                c.weapon = Some(SWORD);
+                c.effects.retain(|e| e.source != Some(WAND));
+            } else if *text == String::from(crate::Command::Fight(true)) {
+                c.stance = Stance::Magic;
+            } else if *text == String::from(crate::Command::Fight(false)) {
+                c.stance = Stance::Peace;
+            } else if spell_of(text) == Some(7) {
+                c.effects.push(Effect {
+                    left: strength.duration,
+                    source: None,
+                    ..given
+                });
+            }
+        }
+        seen = sent.len();
+        set(&mut r, &c);
+        let outstanding: Vec<_> = r.world.outstanding.iter().copied().collect();
+        for id in outstanding {
+            r.world.answer(id, Ok(()));
+        }
+    }
+    // One round: the wand out, one cast, the sword back. No swapping to and fro.
+    assert_eq!(
+        commands(&r),
+        [
+            String::from(crate::Command::Wield(WAND)),
+            String::from(crate::Command::Fight(true)),
+            cast(7, None),
+            String::from(crate::Command::Wield(SWORD)),
+            String::from(crate::Command::Fight(false)),
+        ]
+    );
+    // A character who fights with the wand keeps what it gives.
+    let mut c = caster(catalogue(1800), 400);
+    c.effects.push(given);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(3.0, 0.5);
+    assert!(r.world.sent.is_empty());
+}
+
+#[test]
 fn the_row_says_its_profile_what_it_is_casting_and_what_is_next() {
     let mut c = caster(catalogue(1800), 400);
     // 100 Hyssops at 3 x 0.1125 a round.
@@ -1012,6 +1498,75 @@ fn the_standard_profile_takes_the_attributes_and_the_trained_skills_buffs() {
     assert!(w
         .iter()
         .any(|w| w.name == "Blood Drinker" && w.item == Some(SWORD)));
+}
+
+#[test]
+fn the_standard_profile_keeps_rynthais_order_and_casts_the_defenses_untrained() {
+    let cat = catalogue(1800);
+    let mut spells: Vec<Spell> = cat.spells.values().cloned().collect();
+    for (n, name) in [
+        "Life Magic Mastery Self",
+        "Heavy Weapons Mastery Self",
+        "Alchemy Mastery Self",
+        "Invulnerability Self",
+        "Impregnability Self",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = 82 + u32::try_from(n).expect("few");
+        family(
+            &mut spells,
+            base,
+            name,
+            17,
+            School::Creature,
+            Aim::Caster,
+            1800,
+        );
+    }
+    let mut c = caster(Catalogue::new(spells, cat.components.clone()), 400);
+    for (id, name, trained) in [
+        (0x2, "Melee Defense", false),
+        (0x3, "Alchemy", true),
+        (0x4, "Heavy Weapons", true),
+        (0x5, "Life Magic", true),
+    ] {
+        c.skills.insert(
+            id,
+            Skill {
+                name: name.into(),
+                current: 200,
+                trained,
+            },
+        );
+    }
+    let names = buff::standard_families(&c, true);
+    let at = |n: &str| {
+        names
+            .iter()
+            .position(|o| o == n)
+            .unwrap_or_else(|| panic!("{n} is on the list: {names:?}"))
+    };
+    assert_eq!(
+        &names[..4],
+        [
+            "Creature Enchantment Mastery Self",
+            "Focus Self",
+            "Willpower Self",
+            "Life Magic Mastery Self"
+        ]
+    );
+    assert!(at("Strength Self") < at("Invulnerability Self"));
+    assert!(at("Impregnability Self") < at("Heavy Weapons Mastery Self"));
+    assert!(at("Heavy Weapons Mastery Self") < at("Alchemy Mastery Self"));
+    assert!(at("Alchemy Mastery Self") < at("Regeneration Self"));
+    assert!(at("Bludgeoning Protection Self") < at("Blood Drinker"));
+    assert_eq!(names.last().map(String::as_str), Some("Piercing Bane"));
+    assert!(!names.iter().any(|n| n == "Mana Conversion Mastery Self"));
+    assert!(buff::left_out(&c, &BuffSettings::default())
+        .iter()
+        .all(|l| !l.contains("Invulnerability")));
 }
 
 #[test]
@@ -1485,26 +2040,73 @@ fn details(r: &Rig) -> Vec<String> {
         .collect()
 }
 
+// BuffManager.BuffsWaitForFight: buffs go in a fight, and only health under Heal At holds a new
+// cast, until the heals bring it back over the line or the fight ends.
 #[test]
-fn buffs_wait_while_a_monster_is_near_and_go_once_the_fight_is_over() {
-    let c = caster(catalogue(1800), 400);
+fn buffs_go_in_a_fight_and_wait_only_while_health_is_under_heal_at() {
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
     let mut r = rig(&c, settings(&["Strength Self"]));
-    monster_at(&mut r, Some(30.0));
+    r.world.obs.heal_at = Some(60);
+    monster_at(&mut r, Some(10.0));
     r.tick();
-    assert_eq!(commands(&r), [cast(7, None)], "30 metres off is no fight");
+    assert_eq!(
+        commands(&r),
+        [cast(7, None)],
+        "full health casts in the fight"
+    );
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self"]));
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(10.0));
     r.run(20.0, 0.5);
     assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
-    assert!(details(&r).contains(
-        &"Auto-Buff: Buffs wait for the fight because a monster is within 20 metres.".to_owned()
-    ));
+    assert!(
+        details(&r).contains(
+            &"Auto-Buff: Buffs wait for the fight because a monster is within 20 metres and health is 50%, under Heal At 60%. The heals go first."
+                .to_owned()
+        ),
+        "{:?}",
+        details(&r)
+    );
+    c.health = (200, 300);
+    set(&mut r, &c);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+    assert!(details(&r)
+        .iter()
+        .any(|l| l.starts_with("Auto-Buff: Buffs go on because health is back over Heal At.")));
+    // No Heal At known (nothing heals): nothing counts as under it.
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    c.health = (60, 300);
+    set(&mut r, &c);
+    monster_at(&mut r, Some(10.0));
+    r.tick();
+    assert_eq!(commands(&r), [cast(7, None)]);
+}
+
+// With Recast dispelled buffs in a fight off, a fight with only gone buffs due waits for its end
+// (BuffsWaitForFight's dispel wait).
+#[test]
+fn with_recast_dispelled_off_a_fight_holds_buffs_that_are_gone() {
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
+    let mut s = settings(&["Strength Self"]);
+    s.recast_dispelled = false;
+    let mut r = rig(&c, s);
+    monster_at(&mut r, Some(10.0));
+    r.run(5.0, 0.5);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    assert!(
+        details(&r)
+            .iter()
+            .any(|l| l.contains("Only gone buffs are due")),
+        "{:?}",
+        details(&r)
+    );
     monster_at(&mut r, None);
     r.run(1.0, 0.5);
     assert_eq!(commands(&r), [cast(7, None)]);
-    assert!(details(&r).contains(
-        &"Auto-Buff: Buffs go on because the fight is over. They waited 20 seconds.".to_owned()
-    ));
 }
 
 #[test]
@@ -1514,29 +2116,53 @@ fn falling_health_counts_as_a_fight_for_5_seconds() {
     let mut r = Rig::new();
     r.auto
         .add(Box::new(AutoBuff::new(settings(&["Strength Self"]))));
+    r.world.obs.heal_at = Some(60);
     set(&mut r, &c);
     r.tick();
-    c.health = (250, 300);
+    c.health = (150, 300);
     set(&mut r, &c);
     r.on(BotFeature::SelfBuff).expect("allowed");
     r.run(4.5, 0.5);
     assert!(r.world.sent.is_empty(), "health fell 4.5 seconds ago");
-    assert!(details(&r).contains(
-        &"Auto-Buff: Buffs wait for the fight because something is hurting the character."
-            .to_owned()
-    ));
+    assert!(
+        details(&r).contains(
+            &"Auto-Buff: Buffs wait for the fight because something is hurting the character and health is 50%, under Heal At 60%. The heals go first."
+                .to_owned()
+        ),
+        "{:?}",
+        details(&r)
+    );
     r.run(1.0, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)]);
+    assert_eq!(commands(&r), [cast(7, None)], "the fight is over");
 }
 
 #[test]
-fn a_round_under_way_pauses_for_a_fight_and_carries_on_after() {
+fn a_round_under_way_goes_on_in_a_fight_and_pauses_under_heal_at() {
     let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
+    let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
+    r.world.obs.heal_at = Some(60);
+    r.tick();
+    assert_eq!(commands(&r), [cast(17, None)]);
+    lands(&mut c, 17);
+    set(&mut r, &c);
+    monster_at(&mut r, Some(8.0));
+    r.world.answer_last(Ok(()));
+    r.run(1.5, 0.5);
+    assert_eq!(
+        commands(&r),
+        [cast(17, None), cast(7, None)],
+        "the round goes on in the fight"
+    );
+    // Hurt in the fight: the round waits for the heals.
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
     assert_eq!(commands(&r), [cast(17, None)]);
     lands(&mut c, 17);
     set(&mut r, &c);
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(8.0));
     r.world.answer_last(Ok(()));
     r.run(30.0, 0.5);
@@ -1553,6 +2179,7 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
     c.weapon = Some(SWORD);
     c.pack_casters = vec![WAND];
     c.stance = Stance::Peace;
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
     assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
@@ -1561,6 +2188,8 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
     c.stance = Stance::Magic;
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
+    // A fight with health under Heal At pauses the round.
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(8.0));
     r.run(1.0, 0.5);
     assert_eq!(
@@ -1585,40 +2214,18 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
 }
 
 #[test]
-fn a_fight_that_does_not_end_lets_a_round_through_after_two_minutes_but_not_under_60_percent_health(
-) {
-    let mut c = caster(catalogue(1800), 400);
-    c.health = (300, 300);
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    monster_at(&mut r, Some(8.0));
-    r.run(119.0, 0.5);
-    assert!(r.world.sent.is_empty());
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)], "a round goes in the fight");
-    assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Buffs waited 2 minutes for a fight that does not end, so a round goes now."
-            .to_owned()
-    ));
-    // Hurt: the round waits however long the fight lasts.
-    c.health = (150, 300);
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    monster_at(&mut r, Some(8.0));
-    r.run(200.0, 0.5);
-    assert!(r.world.sent.is_empty(), "never under 60 percent health");
-    c.health = (200, 300);
-    set(&mut r, &c);
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)]);
-}
-
-#[test]
-fn the_mana_reserve_is_one_and_a_half_times_the_best_stamina_to_mana_at_most_half_the_mana() {
+fn the_mana_reserve_is_one_and_a_half_times_the_best_stamina_to_mana_at_most_halfway_to_the_most() {
     // Stamina to Mana VI (difficulty 250) costs 60.
     let mut c = crate::sample::healer(400, 0);
     assert_eq!(c.stamina_to_mana().map(|s| s.level), Some(6));
     assert_eq!(c.mana_reserve(), 90);
     c.mana = (100, 150);
-    assert_eq!(c.mana_reserve(), 75, "half the most mana");
+    assert_eq!(c.mana_reserve(), 90, "60 and half of the 90 over it is 105");
+    c.mana = (100, 100);
+    assert_eq!(c.mana_reserve(), 80, "halfway from 60 to 100");
+    c.mana = (50, 60);
+    assert_eq!(c.mana_reserve(), 0, "it costs all the mana there is");
+    c.mana = (400, 400);
     // Life Magic 120 casts III (difficulty 100) at best: 30 mana.
     let mut c = crate::sample::healer(120, 0);
     assert_eq!(c.mana_reserve(), 45);
@@ -1724,8 +2331,9 @@ fn auto_buff_steps_aside_after_three_stance_changes_that_do_not_take() {
     c.stance = Stance::Peace;
     let mut r = rig(&c, settings(&["Strength Self"]));
     fighter(&mut r);
+    // Each answered within RynthAi's 2 s for a stance change.
     for _ in 0..3 {
-        r.run(2.5, 0.5);
+        r.run(1.5, 0.5);
         r.world.answer_last(Ok(()));
     }
     let stances = commands(&r)
@@ -1741,8 +2349,10 @@ fn auto_buff_steps_aside_after_three_stance_changes_that_do_not_take() {
     ));
 }
 
+// RynthAiPlugin.cs, the buffing coma: buffs wanting the turn for 5 minutes with nothing cast for
+// 90 seconds give the others one tick every 10 seconds, said once.
 #[test]
-fn auto_buff_steps_aside_after_wanting_to_cast_for_90_seconds_with_nothing_cast() {
+fn auto_buff_gives_the_others_a_turn_after_wanting_one_for_5_minutes_with_nothing_cast() {
     // The wand can't be taken: the client never has its hands free.
     let mut c = caster(catalogue(1800), 400);
     c.caster = None;
@@ -1752,14 +2362,24 @@ fn auto_buff_steps_aside_after_wanting_to_cast_for_90_seconds_with_nothing_cast(
     c.items_ready = false;
     let mut r = rig(&c, settings(&["Strength Self"]));
     fighter(&mut r);
-    r.run(89.0, 0.5);
+    r.run(299.0, 0.5);
     assert_eq!(attacks(&r), 0);
     r.run(2.0, 0.5);
     assert_eq!(attacks(&r), 1);
-    assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Auto-Buff has wanted to cast for 90 seconds and cast nothing, so it steps aside for 10 seconds. The stance may be stuck."
-            .to_owned()
-    ));
+    let said = "Auto-Buff: Auto-Buff has wanted a turn for 5 minutes with buffs still due and cast nothing for 90 seconds, so it gives the others a turn every 10 seconds. The stance may be stuck.";
+    let notes = r.lines(LineKind::Note);
+    assert!(notes.contains(&said.to_owned()), "{notes:?}");
+    r.world.answer_last(Ok(()));
+    r.run(11.0, 0.5);
+    assert_eq!(attacks(&r), 2, "one turn every 10 seconds");
+    assert_eq!(
+        r.lines(LineKind::Note)
+            .iter()
+            .filter(|l| *l == said)
+            .count(),
+        1,
+        "said once"
+    );
 }
 
 #[test]
@@ -1920,7 +2540,7 @@ fn a_cannot_be_cast_on_refusal_is_never_retried() {
     let mut r = rig(&c, settings(&["Impenetrability"]));
     r.tick();
     r.world.answer_last(Err("refused by the client"));
-    r.run(130.0, 1.0);
+    r.run(125.0, 1.0);
     assert_eq!(r.world.sent.len(), 2, "tried again once, two minutes on");
     r.world.answer_last(Err("refused by the client"));
     r.run(1800.0, 5.0);
@@ -2140,11 +2760,14 @@ fn a_put_back_that_fails_is_tried_again_and_the_shield_still_follows() {
 #[test]
 fn a_fight_gets_both_hands_back() {
     let mut c = two_handed_up(SHIELD);
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
     takes_wand(&mut c);
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
+    // Health under Heal At in a fight pauses the round.
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(8.0));
     r.run(1.0, 0.5);
     takes_up(&mut c, SWORD);
@@ -2435,10 +3058,7 @@ fn the_items_windows_stones_and_no_buff_reach_auto_buff_while_it_runs() {
     r.world.answer_last(Ok(()));
     r.after(1.0);
     assert!(
-        commands(&r).contains(&String::from(crate::Command::UseOn {
-            item: STONE,
-            target: SWORD
-        })),
+        commands(&r).contains(&on_me(&c, STONE)),
         "{:?}",
         commands(&r)
     );
@@ -2461,5 +3081,217 @@ fn the_items_windows_stones_and_no_buff_reach_auto_buff_while_it_runs() {
     r.auto
         .set_option(BotFeature::SelfBuff, "never", "Kite Shield")
         .expect("taken");
-    assert!(r.auto.set_option(BotFeature::SelfBuff, "never", " ").is_err());
+    assert!(r
+        .auto
+        .set_option(BotFeature::SelfBuff, "never", " ")
+        .is_err());
+}
+
+#[test]
+fn a_dispelled_buff_goes_back_on_in_a_fight_unless_set_to_wait() {
+    for recast in [true, false] {
+        let mut c = caster(catalogue(1800), 400);
+        let mut r = rig(
+            &c,
+            BuffSettings {
+                recast_dispelled: recast,
+                ..settings(&["Strength Self"])
+            },
+        );
+        assert_eq!(serve(&mut r, &mut c, 1), [cast(7, None)]);
+        c.fighting = true;
+        set(&mut r, &c);
+        r.run(5.0, 0.5);
+        c.effects.clear();
+        set(&mut r, &c);
+        r.run(5.0, 0.5);
+        assert_eq!(commands(&r).len(), if recast { 2 } else { 1 }, "{recast}");
+    }
+}
+
+#[test]
+fn two_buff_casts_are_the_interval_apart() {
+    let mut c = caster(catalogue(1800), 400);
+    let mut r = rig(
+        &c,
+        BuffSettings {
+            cast_interval: Duration::from_secs(5),
+            ..settings(&["Strength Self", "Focus Self"])
+        },
+    );
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(17, None)]);
+    lands(&mut c, 17);
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r).len(), 1);
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r), [cast(17, None), cast(7, None)]);
+}
+
+#[test]
+fn weapon_buffs_with_nothing_to_go_on_are_left_out_and_said() {
+    let mut c = caster(catalogue(1800), 400);
+    c.arms = Some(crate::Arms {
+        physical: false,
+        caster: true,
+    });
+    let blood = |s: &BuffSettings| {
+        buff::wanted(&c, s)
+            .0
+            .iter()
+            .any(|w| w.name == "Blood Drinker")
+    };
+    let skip = BuffSettings::default();
+    assert!(!blood(&skip));
+    assert_eq!(
+        buff::left_out(&c, &skip),
+        ["Left out with no melee or missile weapon: Blood Drinker."]
+    );
+    let all = BuffSettings {
+        skip_unusable: false,
+        ..BuffSettings::default()
+    };
+    assert!(blood(&all));
+    assert_eq!(buff::left_out(&c, &all), ["No buff is left out."]);
+    // One the player added is cast all the same.
+    assert!(blood(&BuffSettings {
+        extra: vec!["Blood Drinker".into()],
+        ..BuffSettings::default()
+    }));
+}
+
+#[test]
+fn a_buff_item_is_used_only_when_asked_and_rested_when_its_buff_never_shows() {
+    let favor = 0x5000_0020;
+    let mut c = caster(catalogue(1800), 400);
+    c.buff_items = vec![(favor, "Blackmoor's Favor".into())];
+    lands(&mut c, 7);
+    let used = String::from(crate::Command::Use(favor));
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(10.0, 0.5);
+    assert!(r.world.sent.is_empty(), "off until asked");
+    let mut r = rig(
+        &c,
+        BuffSettings {
+            use_items: true,
+            ..settings(&["Strength Self"])
+        },
+    );
+    for _ in 0..200 {
+        r.after(0.5);
+        for id in r.world.outstanding.iter().copied().collect::<Vec<_>>() {
+            r.world.answer(id, Ok(()));
+        }
+    }
+    assert_eq!(commands(&r), [used.clone(), used]);
+}
+
+#[test]
+fn field_rations_cook_from_elaborate_and_infinite_first_and_need_the_pot() {
+    let items = |list: &[(u32, &str, u32)]| {
+        let c = Character {
+            ration_items: list.iter().map(|(i, n, k)| (*i, (*n).into(), *k)).collect(),
+            ..Character::default()
+        };
+        buff::ration_plan(&c)
+    };
+    let pot = (1, "Cooking Pot", 1);
+    assert_eq!(items(&[(2, "Simple Dried Rations", 10)]), None, "no pot");
+    assert_eq!(items(&[pot]), None, "nothing to cook");
+    assert_eq!(
+        items(&[
+            pot,
+            (2, "Simple Dried Rations", 10),
+            (3, "Simple Field Rations", 4),
+        ]),
+        Some((1, 2, 4))
+    );
+    assert_eq!(
+        items(&[
+            pot,
+            (2, "Simple Dried Rations", 10),
+            (3, "Elaborate Dried Rations", 10),
+            (4, "Infinite Elaborate Dried Rations", 1),
+            (5, "Simple Field Rations", 9),
+            (6, "Elaborate Field Rations", 2),
+        ]),
+        Some((1, 4, 2))
+    );
+}
+
+#[test]
+fn field_rations_are_cooked_under_the_line_and_rest_after_three_tries_that_raise_nothing() {
+    let (pot, dried) = (0x5000_0030, 0x5000_0031);
+    let mut c = caster(catalogue(1800), 400);
+    c.ration_items = vec![
+        (pot, "Cooking Pot".into(), 1),
+        (dried, "Simple Dried Rations".into(), 20),
+        (0x5000_0032, "Simple Field Rations".into(), 2),
+    ];
+    lands(&mut c, 7);
+    let cook = String::from(crate::Command::UseOn {
+        item: pot,
+        target: dried,
+    });
+    let answered = |r: &mut Rig, secs: u32| {
+        for _ in 0..secs * 2 {
+            r.after(0.5);
+            for id in r.world.outstanding.iter().copied().collect::<Vec<_>>() {
+                r.world.answer(id, Ok(()));
+            }
+        }
+    };
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    answered(&mut r, 100);
+    assert_eq!(commands(&r), [cook.clone(), cook.clone(), cook.clone()]);
+    assert!(
+        r.lines(LineKind::Note)
+            .iter()
+            .any(|n| n.contains("tried again in 10 minutes")),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+    // At the line, or with the line at 0, none is cooked.
+    for (left, below) in [(5, 5), (2, 0)] {
+        c.ration_items[2].2 = left;
+        let mut r = rig(
+            &c,
+            BuffSettings {
+                make_rations_below: below,
+                ..settings(&["Strength Self"])
+            },
+        );
+        answered(&mut r, 20);
+        assert!(commands(&r).is_empty(), "{left} {below}");
+    }
+}
+
+#[test]
+fn in_a_fellowship_the_fellowship_version_is_cast_when_asked() {
+    let mut spells = Vec::new();
+    family(
+        &mut spells,
+        901,
+        "Fellowship Strength",
+        1,
+        School::Creature,
+        Aim::Caster,
+        1800,
+    );
+    let cat = catalogue(1800).with_fellowship_spells(spells);
+    for (asked, in_one, spell) in [(true, true, 907), (true, false, 7), (false, true, 7)] {
+        let mut c = caster(cat.clone(), 400);
+        c.in_fellowship = in_one;
+        let r = &mut rig(
+            &c,
+            BuffSettings {
+                fellowship: asked,
+                ..settings(&["Strength Self"])
+            },
+        );
+        r.run(1.0, 0.5);
+        assert_eq!(commands(r), [cast(spell, None)], "{asked} {in_one}");
+    }
 }

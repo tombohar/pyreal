@@ -48,7 +48,7 @@ fn base_config() -> Config {
 
 /// Oracle: Horizon's default key map. Its camera controls — registered for the whole run, so on
 /// the pre-game screen the client starts on too — bind `DIK_LEFT` (0xCB) with meta-mode 0 to
-/// action **0x36**, which `pyreal_client_runtime::actions::camera::action` names `ROTATE_RIGHT`. (The character session's
+/// action **0x35**, which `pyreal_client_runtime::actions::camera::action` names `ROTATE_LEFT`. (The character session's
 /// maps, movement among them, are not registered until the player is in the world, so a movement
 /// key here would reach no map at all.)
 ///
@@ -90,12 +90,12 @@ fn a_window_message_reaches_the_input_manager_through_the_frame_and_fires_its_ac
 
     // The assertion is made **where the action went**: `App::apply_input_actions`, the
     // command-handler leg of the listener dispatch, consumes the queued camera action, so the
-    // queue is empty after a frame and the camera's turn-right input is held. A still-queued action
+    // queue is empty after a frame and the camera's turn-left input is held. A still-queued action
     // would mean nothing anywhere was listening, and it would be re-offered to the UI on every
     // frame.
     assert!(
-        app.probe().camera_input().look_right,
-        "the camera must be turning right while the key is down"
+        app.probe().camera_input().look_left,
+        "the camera must be turning left while the key is down"
     );
     let input = app.input_manager_mut().expect("present");
     assert!(
@@ -103,7 +103,7 @@ fn a_window_message_reaches_the_input_manager_through_the_frame_and_fires_its_ac
         "and it was consumed rather than left in the queue to be re-offered on every frame"
     );
     assert!(
-        input.is_action_in_progress(pyreal_client_runtime::actions::camera::action::ROTATE_RIGHT)
+        input.is_action_in_progress(pyreal_client_runtime::actions::camera::action::ROTATE_LEFT)
     );
     assert_eq!(input.stats.messages_offered, 1);
     assert_eq!(input.stats.messages_handled, 1);

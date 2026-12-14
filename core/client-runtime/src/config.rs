@@ -456,8 +456,9 @@ pub struct Config {
     /// `pyreal-client` the offline one.
     pub connect: bool,
     /// `--low-power [buff|combat|idle]`: Low-Power Mode held on from the first frame, whatever
-    /// the window's focus, ticking at a buff bot's rate unless another is named, for the power
-    /// runs ([`crate::low_power::LowPower::set_held`]).
+    /// the window's focus, ticking at a buff bot's rate unless another is named, with the
+    /// keep-awake hold running automation takes, for the power runs
+    /// ([`crate::low_power::LowPower::set_held`]).
     pub low_power: Option<u32>,
     /// `--play-world`, `--play-account` and `--play-character`: a client Play Several started,
     /// which signs in to the saved world as the account with its kept password and enters the
@@ -537,6 +538,9 @@ pub struct Config {
     /// `--plugin-policy-source server|list`: who named `--plugin-policy`, the world's own server
     /// (its status ping) or its world-list entry; absent, the entry.
     pub plugin_policy_source: Option<String>,
+    /// Pyreal's list of known community servers, which the client fills from its own list:
+    /// what a session's host or world name is matched against ([`crate::known_servers`]).
+    pub known_servers: Vec<crate::known_servers::ServerIdentity>,
 
     // ---- the shell ----
     /// Bring up the UI element tree and flow controller, run the mode machine, and draw the current screen
@@ -569,8 +573,9 @@ pub struct Config {
     /// The live diagnostic traces are targets of their own at `debug`, off at the default level:
     /// `pyreal::trace::net` (every received datagram's header), `pyreal::trace::camera` (the
     /// camera's fields every 30th frame), `pyreal::trace::raise` (the `+10` raise inputs) and
-    /// `pyreal::trace::notice` (every text-bearing notice and where its chat line went).
-    /// `--log info,pyreal::trace=debug` turns on all four ([`crate::trace`]).
+    /// `pyreal::trace::notice` (every text-bearing notice and where its chat line went) and
+    /// `pyreal::trace::items` (every stack count and item move the server sends).
+    /// `--log info,pyreal::trace=debug` turns them all on ([`crate::trace`]).
     ///
     /// The preference takes a level only: the profile format drops every `=` in a value, so a
     /// directive list cannot survive the file.
@@ -644,6 +649,7 @@ impl Default for Config {
             plugin_dev: false,
             plugin_policy: None,
             plugin_policy_source: None,
+            known_servers: Vec::new(),
             ui: true,
             sound: true,
             bulk_patch: true,

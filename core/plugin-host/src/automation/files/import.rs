@@ -1,6 +1,6 @@
-//! Importing a file the player put in the import folder: read it into what it brings, report
-//! what comes in, what is left out and how the world's rules apply, and only when the player says
-//! so write it into the character's settings, as one step that can be undone.
+//! Importing a file from the import folder: read it into what it brings, report what comes in,
+//! what is left out and how the world's rules apply, and write it into the character's settings
+//! as one step that can be undone. No window calls it since the import desk went.
 
 use std::path::PathBuf;
 
@@ -265,8 +265,6 @@ fn what_for(f: BotFeature) -> &'static str {
         BotFeature::Loot => "The loot settings are",
         BotFeature::VendorTrip => "The selling settings are",
         BotFeature::Follow => "The follow settings are",
-        BotFeature::BuffBot => "The Buff Others profiles are",
-        BotFeature::Shop => "The Shop's stock is",
         _ => "The settings are",
     }
 }
@@ -336,7 +334,7 @@ pub fn report(
             for n in never {
                 r.left_out.push(LeftOut {
                     name: n.clone(),
-                    why: "This rule names a colour, a palette or a buff-computed value, which never match here".into(),
+                    why: "This rule names a color, a palette or a buff-computed value, which never match here".into(),
                 });
             }
             features = vec![BotFeature::Loot];

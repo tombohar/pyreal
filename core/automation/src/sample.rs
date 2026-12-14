@@ -384,10 +384,6 @@ pub struct SampleWorld {
     pub told: Vec<String>,
     /// Each halt and each call for peace, in order.
     pub calls: Vec<&'static str>,
-    /// Every request for Claude handed to the world, in order.
-    pub claude_out: Vec<crate::ai::Outgoing>,
-    /// Why the world can't send to Claude, when it can't.
-    pub claude_refuses: Option<String>,
 }
 
 impl SampleWorld {
@@ -403,8 +399,6 @@ impl SampleWorld {
             outstanding: Vec::new(),
             told: Vec::new(),
             calls: Vec::new(),
-            claude_out: Vec::new(),
-            claude_refuses: None,
         }
     }
 
@@ -447,10 +441,9 @@ impl World for SampleWorld {
         let o = self.obs.clone();
         self.obs.answers.clear();
         self.obs.signals.clear();
-        self.obs.tells.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
-        self.obs.claude.clear();
+        self.obs.pet_lines.clear();
         self.obs.journeys.clear();
         o
     }
@@ -496,14 +489,6 @@ impl World for SampleWorld {
 
     fn tell(&mut self, line: &str) {
         self.told.push(line.to_owned());
-    }
-
-    fn ask_claude(&mut self, request: &crate::ai::Outgoing) -> Result<(), String> {
-        if let Some(why) = &self.claude_refuses {
-            return Err(why.clone());
-        }
-        self.claude_out.push(request.clone());
-        Ok(())
     }
 }
 

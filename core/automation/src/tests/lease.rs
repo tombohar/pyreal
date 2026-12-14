@@ -63,7 +63,7 @@ fn taking_an_activity_the_native_feature_runs_is_refused() {
     r.on(BotFeature::Follow).expect("on");
     assert_eq!(
         r.auto.take(&r.world, TANK, "Tank", BotFeature::Follow),
-        Err("Follow and Assist is already on in the Automation window.".into())
+        Err("Follow and Assist is already on. The player switched it on.".into())
     );
     assert!(r.auto.lease(BotFeature::Follow).is_none());
 }
@@ -311,7 +311,7 @@ fn the_published_state_reads_back_the_holder_and_what_it_says() {
 }
 
 #[test]
-fn turning_automations_off_ends_what_a_plugin_runs_and_refuses_it_after() {
+fn turning_rynthsuite_off_ends_what_a_plugin_runs_and_refuses_it_after() {
     let mut r = rig();
     r.auto
         .take(&r.world, TANK, "Tank", BotFeature::Follow)
@@ -319,7 +319,7 @@ fn turning_automations_off_ends_what_a_plugin_runs_and_refuses_it_after() {
     r.auto.set_allowed(&mut r.world, false);
     assert!(r.auto.lease(BotFeature::Follow).is_none());
     let news = r.auto.take_lease_news();
-    assert_eq!(news[0].why, "Stopped because Automations was turned off.");
+    assert_eq!(news[0].why, "Stopped because RynthSuite was turned off.");
     assert_eq!(
         r.auto.take(&r.world, TANK, "Tank", BotFeature::Follow),
         Err(crate::AUTOMATIONS_OFF.to_owned())
@@ -328,4 +328,71 @@ fn turning_automations_off_ends_what_a_plugin_runs_and_refuses_it_after() {
         .auto
         .switch_by(&mut r.world, TANK, "Tank", BotFeature::SelfBuff, true)
         .is_err());
+}
+
+#[test]
+fn a_plugins_automated_action_waits_in_a_domain_a_native_feature_works_in() {
+    let mut r = rig();
+    assert_eq!(r.auto.plugin_wait(OTHER, AutoDomain::Nav, true), None);
+    r.on(BotFeature::Follow).expect("on");
+    assert_eq!(
+        r.auto.plugin_wait(OTHER, AutoDomain::Nav, true),
+        Some("automation_running")
+    );
+    // Only where it does its own work: Follow and Assist leaves a plugin's buffs alone.
+    assert_eq!(r.auto.plugin_wait(OTHER, AutoDomain::Buff, true), None);
+    // A feature the plugin turned on itself is its own.
+    r.auto
+        .switch_by(&mut r.world, TANK, "Tank", BotFeature::SelfBuff, true)
+        .expect("on");
+    assert_eq!(r.auto.plugin_wait(TANK, AutoDomain::Buff, true), None);
+    assert_eq!(
+        r.auto.plugin_wait(OTHER, AutoDomain::Buff, true),
+        Some("automation_running")
+    );
+}
+
+#[test]
+fn pause_and_the_players_hold_reach_a_plugin_that_holds_an_activity() {
+    let mut r = rig();
+    r.auto
+        .take(&r.world, TANK, "Tank", BotFeature::Follow)
+        .expect("taken");
+    assert_eq!(r.auto.plugin_wait(TANK, AutoDomain::Nav, true), None);
+    r.auto.pause(&mut r.world);
+    assert_eq!(r.auto.take_lease_stops(), [TANK]);
+    assert_eq!(
+        r.auto.plugin_wait(TANK, AutoDomain::Support, false),
+        Some("automation_paused")
+    );
+    // A plugin holding nothing in the domain isn't held.
+    assert_eq!(r.auto.plugin_wait(OTHER, AutoDomain::Nav, true), None);
+    assert_eq!(r.auto.plugin_wait(TANK, AutoDomain::Loot, false), None);
+    r.auto.resume();
+    assert_eq!(r.auto.plugin_wait(TANK, AutoDomain::Nav, true), None);
+    // The player takes the controls: what yields to them waits, the rest goes.
+    r.auto.note_input(InputKind::Movement);
+    assert_eq!(
+        r.auto.plugin_wait(TANK, AutoDomain::Nav, true),
+        Some("player_moving")
+    );
+    assert_eq!(r.auto.plugin_wait(TANK, AutoDomain::Support, false), None);
+    r.after(5.0);
+    assert_eq!(r.auto.plugin_wait(TANK, AutoDomain::Nav, true), None);
+}
+
+#[test]
+fn stop_all_stops_the_actions_of_a_plugin_that_holds_an_activity() {
+    let mut r = rig();
+    r.auto
+        .take(&r.world, TANK, "Tank", BotFeature::Follow)
+        .expect("taken");
+    r.auto
+        .switch_by(&mut r.world, OTHER, "Other", BotFeature::SelfBuff, true)
+        .expect("on");
+    r.auto.stop_all(&mut r.world);
+    let mut stops = r.auto.take_lease_stops();
+    stops.sort();
+    assert_eq!(stops, [OTHER, TANK]);
+    assert!(r.auto.take_lease_stops().is_empty());
 }

@@ -17,6 +17,8 @@ pub enum Glyph {
     ArrowsIn,
     ArrowsOut,
     ArrowsClockwise,
+    /// One arrow turning clockwise, its head at the top clear of a key's corner light: Rotate.
+    ArrowClockwise,
     FileCode,
     Skull,
     Gear,
@@ -33,14 +35,24 @@ pub enum Glyph {
     Sliders,
     X,
     Plus,
+    /// An outlined medical cross: Replenish Vitals.
+    Cross,
     Minus,
     CaretDown,
+    CaretLeft,
+    CaretRight,
+    CaretUp,
+    Copy,
+    Trash,
+    Desktop,
     Star,
     TreasureChest,
     Sparkle,
     Magnifier,
     Scroll,
     ArrowSquareOut,
+    /// The same frame with the arrow coming in: Dock.
+    ArrowSquareIn,
     Info,
     Flask,
     Battery,
@@ -59,6 +71,8 @@ pub enum Glyph {
     Code,
     SortAscending,
     Pin,
+    /// A turned-back arrow: Undo.
+    Undo,
 }
 
 /// `g` centred in the box at `min` of `size`, `px` pixels across, in `colour`.
@@ -131,6 +145,11 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             poly(c, &[(10.5, 2.2), (13.3, 4.9), (13.6, 1.5)], false);
             arc(c, 8.0, 8.0, 5.5, PI * 0.05, PI * 0.9);
             poly(c, &[(5.5, 13.8), (2.7, 11.1), (2.4, 14.5)], false);
+        }
+        Glyph::ArrowClockwise => {
+            c.path_arc_to(at(8.0, 8.6), 5.0 * s, -0.52, 4.10, 24);
+            c.path_stroke(colour, false, w);
+            fill(c, &[(3.3, 1.9), (8.6, 2.1), (7.0, 7.1)]);
         }
         Glyph::FileCode => {
             poly(
@@ -259,8 +278,63 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             line(c, (8.0, 2.5), (8.0, 13.5));
             line(c, (2.5, 8.0), (13.5, 8.0));
         }
+        Glyph::Cross => poly(
+            c,
+            &[
+                (6.0, 2.5),
+                (10.0, 2.5),
+                (10.0, 6.0),
+                (13.5, 6.0),
+                (13.5, 10.0),
+                (10.0, 10.0),
+                (10.0, 13.5),
+                (6.0, 13.5),
+                (6.0, 10.0),
+                (2.5, 10.0),
+                (2.5, 6.0),
+                (6.0, 6.0),
+            ],
+            true,
+        ),
         Glyph::Minus => line(c, (2.5, 8.0), (13.5, 8.0)),
         Glyph::CaretDown => poly(c, &[(3.0, 6.0), (8.0, 11.0), (13.0, 6.0)], false),
+        Glyph::CaretLeft => poly(c, &[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)], false),
+        Glyph::CaretRight => poly(c, &[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)], false),
+        Glyph::CaretUp => poly(c, &[(3.0, 10.0), (8.0, 5.0), (13.0, 10.0)], false),
+        Glyph::Desktop => {
+            rect(c, 1.5, 2.5, 14.5, 11.0, 1.5);
+            line(c, (8.0, 11.0), (8.0, 13.5));
+            line(c, (5.0, 13.5), (11.0, 13.5));
+        }
+        Glyph::Copy => {
+            rect(c, 5.5, 5.5, 14.0, 14.0, 1.5);
+            poly(
+                c,
+                &[
+                    (10.5, 5.5),
+                    (10.5, 2.0),
+                    (2.0, 2.0),
+                    (2.0, 10.5),
+                    (5.5, 10.5),
+                ],
+                false,
+            );
+        }
+        Glyph::Trash => {
+            line(c, (2.0, 4.0), (14.0, 4.0));
+            poly(
+                c,
+                &[(6.0, 4.0), (6.0, 2.0), (10.0, 2.0), (10.0, 4.0)],
+                false,
+            );
+            poly(
+                c,
+                &[(3.5, 4.0), (4.5, 14.5), (11.5, 14.5), (12.5, 4.0)],
+                false,
+            );
+            line(c, (6.5, 7.0), (6.5, 11.5));
+            line(c, (9.5, 7.0), (9.5, 11.5));
+        }
         Glyph::Star => {
             let pts: Vec<(f32, f32)> = (0..10u8)
                 .map(|i| {
@@ -310,6 +384,21 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             );
             line(c, (7.0, 9.0), (14.5, 1.5));
             poly(c, &[(10.0, 1.5), (14.5, 1.5), (14.5, 6.0)], false);
+        }
+        Glyph::ArrowSquareIn => {
+            poly(
+                c,
+                &[
+                    (9.0, 2.0),
+                    (2.0, 2.0),
+                    (2.0, 14.0),
+                    (14.0, 14.0),
+                    (14.0, 7.0),
+                ],
+                false,
+            );
+            line(c, (7.0, 9.0), (14.5, 1.5));
+            poly(c, &[(7.0, 4.5), (7.0, 9.0), (11.5, 9.0)], false);
         }
         Glyph::Info => {
             ring(c, 8.0, 8.0, 6.5);
@@ -450,6 +539,33 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
                 true,
             );
             line(c, (8.0, 9.0), (8.0, 14.5));
+        }
+        Glyph::Undo => {
+            poly(c, &[(6.0, 2.5), (2.5, 6.0), (6.0, 9.5)], false);
+            line(c, (2.5, 6.0), (10.0, 6.0));
+            arc(c, 10.0, 9.5, 3.5, -PI * 0.5, PI * 0.5);
+            line(c, (10.0, 13.0), (7.0, 13.0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_row_keys_glyphs_draw_something() {
+        for g in [
+            Glyph::CaretUp,
+            Glyph::Copy,
+            Glyph::Trash,
+            Glyph::Desktop,
+            Glyph::Undo,
+            Glyph::ArrowClockwise,
+        ] {
+            let mut c = Canvas::new();
+            glyph(&mut c, g, (0.0, 0.0), (16.0, 16.0), 16.0, 0xFFFF_FFFF);
+            assert!(!c.ops.is_empty(), "{g:?}");
         }
     }
 }

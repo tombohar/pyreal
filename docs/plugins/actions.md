@@ -38,6 +38,9 @@ applied what settled it, after that frame's state events.
 | `refused by the client` | the client's own checks stopped it: nothing was sent (a use while busy, an item already moving, a spell the character cannot cast) |
 | `target_gone` | an attack's target stopped being the selection before the attack was answered: its swing was dropped, or cancelled if it had gone out, and never lands on what is selected now ([automation](automation.md)) |
 | `denied_by_world` | the world does not allow the action's automation domain without a gesture |
+| `automation_running` | the client's own automation works in the action's domain, or moves the character, and the action had no gesture behind it ([automation](automation.md#the-control-lease-automation)) |
+| `automation_paused` | the plugin holds an activity in the action's domain and the client's automation is paused; no gesture was behind it |
+| `player_moving` | the plugin holds an activity in the action's domain, the player has the controls, and the action is a cast, attack or stance change with no gesture behind it (a movement: [navigation](nav.md)) |
 | `unavailable` | the host has no way to carry it out, so nothing was sent. `unavailable (why)` is one the host cannot carry out just now |
 
 **Which refusal is an action's.** A server refusal names no request: `Communication_WeenieError`
@@ -68,6 +71,8 @@ Movements, pre-game operations and HTTPS requests are settled by their own signa
 | `items.unwield(id)` | a put-in-container to the main pack | as `items.move` | 10 s | as `items.wield` |
 | `items.inscribe(id, text)` | an inscription | at once | 2 s | `craft` |
 | `items.salvage(ids [, tool])` | the salvage of the items, with the pack's salvaging tool when none is named | every item has left the pack (salvaged into bags), or the use is acknowledged | 10 s | `craft` |
+| `items.salvage{ ids = ids, panel = true }` | the items put in the open salvage panel, then its Salvage button (fails when no panel is open) | as `items.salvage` | 10 s | `craft` |
+| `items.open_salvage([tool])` | a use of the salvaging tool (the pack's when none is named), which opens the salvage panel | the panel is open with that tool | 10 s | `craft` |
 | `vendor.buy{ … }` | the items added to the buy list (a stackable one given first the stack size the vendor's list gives it when it shows the stock, so the count asked for is bought), then a buy of the list | the vendor answers | 10 s | `vendor` |
 | `vendor.sell(ids)` | the items added to the sell list, then a sale of the list | the vendor answers | 10 s | `vendor` |
 | `vendor.close()` | nothing (the window closes) | the vendor is closed | 2 s | `vendor` |

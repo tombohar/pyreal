@@ -29,6 +29,7 @@
 use pyreal_client_contract::options::auto_quality;
 use pyreal_client_contract::options::fidelity;
 use pyreal_client_contract::options::names;
+use pyreal_client_contract::options::performance;
 use pyreal_client_contract::options::sheet::{self, Impact, PageId, Row, Value};
 use pyreal_client_contract::options::store;
 use pyreal_client_contract::view::PrefValue;
@@ -87,26 +88,47 @@ const SCALE_CAPTION: &str = "Interface Scale";
 const SCALE_NOTE: &str =
     "Sets the size of the windows, text and HUD. Auto picks the largest size that fits the window.";
 
+/// The caption of the pointer's size row, under the interface scale, and what it does.
+pub const CURSOR_SIZE_CAPTION: &str = "Cursor Size";
+const CURSOR_SIZE_NOTE: &str =
+    "Sets the size of the mouse pointer. At 100% it follows the Interface Scale and your \
+     display's scaling, and the other sizes are larger or smaller than that.";
+
+/// Which of `steps` the list shows for `chosen`: the nearest, for a value a settings file holds
+/// that the list does not offer.
+fn nearest_step(steps: &[f32], chosen: f32) -> usize {
+    steps
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - chosen).abs().total_cmp(&(b.1 - chosen).abs()))
+        .map_or(0, |(i, _)| i)
+}
+
 /// The caption of the colour scheme's row, under the interface scale, and what it does.
-const COLOUR_SCHEME_CAPTION: &str = "Colour Scheme";
-const COLOUR_SCHEME_NOTE: &str = "Sets the colours of the windows, the HUD and the chat.";
+const COLOUR_SCHEME_CAPTION: &str = "Color Scheme";
+const COLOUR_SCHEME_NOTE: &str = "Sets the colors of the windows, the HUD and the chat.";
+
+/// The caption of the pop-out switch's row, under the colour scheme, and what it does.
+const POPOUTS_CAPTION: &str = "Allow Window Pop-Outs";
+const POPOUTS_NOTE: &str = "Puts a button on each window's title bar that moves the window into a window of its own on the desktop. Turning this off brings every popped-out window back into the game's window.";
+
+/// The caption of the switch that keeps each character's windows where it left them, and what it
+/// does.
+pub const REMEMBER_WINDOWS_CAPTION: &str = "Remember Open Windows and Positions";
+const REMEMBER_WINDOWS_NOTE: &str = "Each character's windows open where it left them, and the ones it left open open again when it comes into the world. Turned off, nothing is kept or opened again.";
 
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
 const STATUS_STYLE_NOTE: &str = "Sets what the health, stamina and mana bars show.";
 
-/// The caption of the waypoints' row, under the status bar style, and what it does.
-pub const NAV_MARKERS_CAPTION: &str = "Navigation Markers";
-const NAV_MARKERS_NOTE: &str = "Lays rings on the ground at the points of the route automation walks, or the one being recorded: the next point turning in aqua, the points after it teal, those passed grey, and portals, recalls, jumps, vendors and waits in colours of their own, with a dashed trail between them.";
-pub const NAV_MARKER_REACH_CAPTION: &str = "Navigation Marker Distance";
-const NAV_MARKER_REACH_NOTE: &str = "How far from your character, in metres, a route's points are marked. The next three points are always marked. Type a distance in the box and press Enter, or drag the slider.";
-/// The Navigation Marker Distance box's name among the page's controls.
-pub const NAV_MARKER_REACH_METRES: &str = "Navigation Marker Distance metres";
-/// The id of the Navigation Marker Distance box.
-pub const NAV_REACH_FIELD: u32 = 0x0C4A_7181;
-const WAYPOINTS_CAPTION: &str = "Waypoints";
-const WAYPOINTS_NOTE: &str =
-    "Sets where the arrow to a waypoint is shown. On Character lays a ring with an arrow on the ground around your character. Neither is shown in dungeons.";
+/// The captions of the navigation arrows' rows, under the status bar style, and what they do.
+pub const NAV_CHARACTER_CAPTION: &str = "Navigation on Character";
+const NAV_CHARACTER_NOTE: &str = "Lays a ring with an arrow on the ground around your character. It points to the next point of the route automation walks, else your journey's next stop, else your waypoint, as the Navigation card's compass does. It is not shown in dungeons.";
+pub const NAV_RADAR_CAPTION: &str = "Navigation on Radar";
+/// The caption of the units' row, last under Navigation, and what it does.
+pub const UNITS_CAPTION: &str = "Distance Units";
+const UNITS_NOTE: &str = "Sets whether distances are told in metres and kilometres or in feet and miles. It covers the Navigation card, the radar and its rings, the labels over a route's points and the map.";
+const NAV_RADAR_NOTE: &str = "Puts an arrow on the radar's rim, with how far it is, pointing where the Navigation card's compass points. It is not shown in dungeons. The Navigation card itself always shows.";
 
 /// The caption of the assess on hover row, under the waypoints, and what it does.
 const ASSESS_ON_HOVER_CAPTION: &str = "Assess on Hover";
@@ -117,6 +139,11 @@ const ASSESS_ON_HOVER_NOTE: &str =
 const ASSESS_LOOTED_CAPTION: &str = "Assess Looted Items";
 const ASSESS_LOOTED_NOTE: &str =
     "Assesses each item that reaches your packs, and everything in a corpse when you open it. Items you have already assessed are not asked about again.";
+
+/// The caption of the character backup row, under assess looted items, and what it does.
+const CHARACTER_BACKUP_CAPTION: &str = "Character Backup";
+const CHARACTER_BACKUP_NOTE: &str =
+    "Writes a record of your character and everything it carries each time you log in and log out, over the last one. Each character's record is a zip file in the Character Backups folder beside your settings, in a folder for its world. Items you have assessed are recorded with all their details, and the rest by name.";
 
 /// The caption of the Experience Tracker's row, under the HUD heading, and what it does.
 const XP_TRACKER_CAPTION: &str = "Experience Tracker";
@@ -138,6 +165,11 @@ const COMPARE_WORN_CAPTION: &str = "Compare With Worn Items";
 const COMPARE_WORN_NOTE: &str =
     "Automatically shows a comparison with what is already equipped. Hold Shift to compare items if this option is disabled.";
 
+/// The caption of the skill formula row, under the worn-item comparison, and what it does.
+const SKILL_FORMULAS_CAPTION: &str = "Show Skill Formulas";
+const SKILL_FORMULAS_NOTE: &str =
+    "Shows how a skill's base comes from your attributes when you point at its name in the character window, such as (Strength + Coordination) / 3, and what your attributes give it now.";
+
 /// The caption of the spell dimming row, under loot sorting, and what it does.
 const SPELL_DIMMING_CAPTION: &str = "Dim Unready Spells";
 const SPELL_DIMMING_NOTE: &str =
@@ -147,6 +179,11 @@ const SPELL_DIMMING_NOTE: &str =
 const COMBAT_AMMO_CAPTION: &str = "Show Ammunition in Combat";
 const COMBAT_AMMO_NOTE: &str =
     "Shows the arrows, bolts or darts you have equipped over the stance button when you fight with a missile weapon, and how many are left. A thrown weapon shows how many you hold.";
+
+/// The caption of the bar lock row, under spell dimming, and what it does.
+const BARS_LOCKED_CAPTION: &str = "Lock Bars";
+const BARS_LOCKED_NOTE: &str =
+    "Keeps your spell bars and shortcut bar from being changed by accident. Clicking a spell or shortcut uses it and picks nothing up. Hold Shift and drag to move one along a bar or off it. Spells and items can still be dragged onto the bars.";
 
 /// The caption of the effects ending soon row, under the worn-item comparison, and what it does.
 const EFFECTS_ENDING_CAPTION: &str = "Effects Ending Soon";
@@ -162,17 +199,22 @@ const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
     "Opens the Journal at its Deaths tab when you die. The tab names what killed you and lists the last hits you took. It keeps your last 10 deaths until you log out.";
 
-/// The heading at the bottom of the Interface tab, its warning, and the Automations row under them.
+/// The heading at the bottom of the Interface tab, its warning, and the RynthSuite row under them.
 const EXPERIMENTAL_HEADING: &str = "Experimental Features";
 const EXPERIMENTAL_WARNING: &str =
     "These features are still under active development and may be incomplete or buggy at this time.";
-pub const AUTOMATION_MENU_CAPTION: &str = "Automations";
-const AUTOMATION_MENU_NOTE: &str =
-    "Shows the Automations menu in the Character menu. Its key opens the Automation window either way.";
+pub const RYNTHSUITE_CAPTION: &str = "Enable RynthSuite";
+pub const RYNTHSUITE_NOTE: &str =
+    "Lets RynthSuite's automation run and puts RynthSuite in the Character menu. Turning it off closes its windows and stops everything it runs.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
 const KEY_LAYOUT_NOTE: &str = "The layout your keys start from. Modern uses W, A, S and D to move and Q and E to side step. Classic uses the original game's keys, with Z and C to side step and X to walk backwards. The buttons below set your keys to a layout's defaults.";
+
+/// The caption of Inverted Camera Keys, beside the key layout, and what it does.
+pub const INVERTED_CAMERA_KEYS_CAPTION: &str = "Inverted Camera Keys";
+const INVERTED_CAMERA_KEYS_NOTE: &str =
+    "Makes the arrow keys in Modern and the keypad's 4, 6, 8 and 2 in Classic turn and tilt the camera the opposite way.";
 
 /// The key page's button that sets every key to `layout`'s defaults.
 const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str {
@@ -186,6 +228,9 @@ const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str
 const ALERT_SOUND_CAPTION: &str = "Alert Sound";
 const ALERT_SOUND_NOTE: &str =
     "Plays a soft chime when another player sends you a tell, or also when a line mentions your name or one of your words. It plays at most once every three seconds, even while Pyreal is in the background. Turn on Chat Alerts on the Sound page to hear it and to set how loud it is.";
+
+/// The Chat page's switch for the rule under the player's target's death line.
+const TARGET_DEATH_LINE: &str = "Draw a Line After My Target's Death";
 
 const CHAT_INPUT_CAPTION: &str = "Chat Input";
 const CHAT_INPUT_NOTE: &str =
@@ -202,6 +247,8 @@ pub struct OpenMenu {
     /// The box, where it was last drawn.
     pub anchor: Rect,
     pub names: Vec<String>,
+    /// Each name's tooltip, for a choice the window cannot draw now: drawn dim. Empty for none.
+    pub tips: Vec<Option<String>>,
     /// The choice the box shows.
     pub at: usize,
     /// The first row shown of a long list.
@@ -218,6 +265,8 @@ pub struct OptionsState {
     key_group: usize,
     /// The interface scale the player chose; `None` for the automatic one.
     pub scale: Option<f32>,
+    /// The pointer's size the player chose, times the size the interface and display give it.
+    pub cursor_size: f32,
     /// The window's size in pixels, which says which scales are offered.
     pub window: (f32, f32),
     /// The camera's movement scheme and pointer directions as they stand.
@@ -230,14 +279,25 @@ pub struct OptionsState {
     pub assess_on_hover: bool,
     /// Whether looted items and an opened corpse's contents are assessed.
     pub assess_looted: bool,
+    /// Whether a record of the character is written at each log in and log out.
+    pub character_backup: bool,
     /// Whether the Experience Tracker shows on the HUD.
     pub experience_tracker: bool,
     /// Whether item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// Whether a skill's tooltip shows how attributes make its base.
+    pub skill_formulas: bool,
+    /// Whether windows can be popped out, and whether the host offers it at all.
+    pub allow_popouts: bool,
+    pub popouts_host: bool,
+    /// Whether each character's windows open where it left them.
+    pub remember_windows: bool,
     /// Whether spell bar slots dim for a missing component or a target out of range.
     pub spell_dimming: bool,
     /// Whether the ammunition slot shows over the stance button in the missile stance.
     pub combat_ammo: bool,
+    /// Whether spells stay where they are on the spell bars.
+    pub bars_locked: bool,
     /// Whether Item Counts shows on the HUD.
     pub item_counts: bool,
     /// Whether new loot goes into the packs its rules name.
@@ -250,8 +310,8 @@ pub struct OptionsState {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// Whether the Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
-    /// Whether Automation is listed in the Character menu.
-    pub automation_menu: bool,
+    /// Whether RynthSuite is on.
+    pub rynthsuite: bool,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
     /// The interface's colours.
@@ -260,14 +320,20 @@ pub struct OptionsState {
     pub awareness: crate::ui::awareness::Settings,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether distances are told in metres or in feet.
+    pub distance_units: crate::ui::waypoint::Units,
     /// Whether a route's points are marked on the ground, and how far from the character.
     pub nav_marks: crate::nav_marks::Settings,
-    /// The reach typed into its box, while it is being typed.
-    pub nav_reach_typed: Option<String>,
+    /// RynthSuite's Theme and the player's own colours.
+    pub rynth_colours: crate::rynth_colours::Settings,
+    /// RynthSuite's views of the land a character can't cross, which its Settings window sets.
+    pub land_view: crate::land_view::Settings,
     /// How the chat input line works.
     pub chat_style: crate::ui::chat::ChatStyle,
     /// The layout the keys start from.
     pub key_layout: crate::options::KeyLayout,
+    /// Whether the camera keys turn and tilt the camera the opposite ways.
+    pub inverted_camera_keys: bool,
     /// The layout whose defaults the player asked for, while the page asks whether to use them.
     pub key_layout_asked: Option<crate::options::KeyLayout>,
     /// The log's tabs and windows as they stand.
@@ -303,6 +369,8 @@ pub struct OptionsState {
     pub controls: Vec<(String, Rect)>,
     /// The art packs, while the host offers them: first under Surfaces & Detail.
     pub art_packs: Option<crate::art_packs::ArtPacksView>,
+    /// The Interface tab scrolls to the markers when it next draws.
+    seek_markers: bool,
     /// What the player asked of them, for the host.
     pub art_pack_requests: Vec<crate::art_packs::ArtPackRequest>,
 }
@@ -327,6 +395,16 @@ impl OptionsState {
 }
 
 impl Windows {
+    /// Open the Options window on its Interface tab, scrolled to the markers: what a map's Markers
+    /// button does.
+    pub fn show_marker_options(&mut self, now: f64) {
+        self.open(super::WindowId::Options, now);
+        let page = &mut self.options_page;
+        page.tab = tab::INTERFACE;
+        page.menu = None;
+        page.seek_markers = true;
+    }
+
     pub(super) fn options(
         &mut self,
         p: &mut Painter<'_>,
@@ -379,8 +457,22 @@ impl Windows {
         // The open list, over the page, its choice acted on by its row next frame.
         if let Some(menu) = self.options_page.menu.as_mut() {
             let names: Vec<&str> = menu.names.iter().map(String::as_str).collect();
-            if let Some(i) = kit::dropdown_list(p, ctx, menu.anchor, &names, menu.at, &mut menu.top)
-            {
+            let greyed: Vec<bool> = menu.tips.iter().map(Option::is_some).collect();
+            let (chosen, over) = kit::dropdown_list_greyed(
+                p,
+                ctx,
+                menu.anchor,
+                &names,
+                menu.at,
+                &mut menu.top,
+                &greyed,
+            );
+            if let Some(i) = over {
+                if let Some(Some(tip)) = menu.tips.get(i) {
+                    self.tip = Some((menu.names[i].clone(), vec![tip.clone()]));
+                }
+            }
+            if let Some(i) = chosen {
                 let key = menu.key.clone();
                 self.options_page.menu = None;
                 self.options_page.menu_choice = Some((key, i));
@@ -400,6 +492,22 @@ impl Windows {
         names: &[&str],
         at: usize,
     ) -> Option<usize> {
+        self.dropdown_with_tips(p, ctx, key, r, names, at, &[])
+    }
+
+    /// [`Self::dropdown`], each name with a tooltip in `tips` drawn dim in the list, still to be
+    /// chosen.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dropdown_with_tips(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        key: &str,
+        r: Rect,
+        names: &[&str],
+        at: usize,
+        tips: &[Option<String>],
+    ) -> Option<usize> {
         let page = &mut self.options_page;
         let open = page.menu.as_ref().is_some_and(|m| m.key == key);
         if open {
@@ -414,6 +522,7 @@ impl Windows {
                 key: key.to_owned(),
                 anchor: r,
                 names: names.iter().map(|n| (*n).to_owned()).collect(),
+                tips: tips.to_vec(),
                 at,
                 top: at.saturating_sub(kit::DROPDOWN_ROWS / 2),
             });
@@ -842,7 +951,7 @@ Press Escape to leave it as it is.",
         let dim = label.colour(ctx.colours.dim());
         let refusal = state.feature_refusal("chat_settings");
         let row_h = 34.0 * k;
-        let rows = 18 + usize::from(refusal.is_some());
+        let rows = 19 + usize::from(refusal.is_some());
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * rows as f32 + 8.0 * k;
         self.mark("list", inner);
@@ -980,6 +1089,23 @@ Press Escape to leave it as it is.",
                 .push(("chat-hide-bad-language".into(), now.to_string()));
         }
         y += row_h;
+        if on {
+            self.mark(TARGET_DEATH_LINE, Rect::new(x, y, 20.0 * k, row_h));
+            if let Some(now) = kit::check_row(
+                p,
+                ctx,
+                check(y),
+                look.target_death_line,
+                &label,
+                TARGET_DEATH_LINE,
+            ) {
+                out.settings
+                    .push(("chat-target-death-line".into(), now.to_string()));
+            }
+        } else {
+            kit::check_row_greyed(p, check(y), look.target_death_line, &dim, TARGET_DEATH_LINE);
+        }
+        y += row_h;
         p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Mentions");
         y += row_h;
         if on {
@@ -1020,14 +1146,14 @@ Press Escape to leave it as it is.",
         }
         y += row_h;
         if on {
-            p.text_in(&label, caption_at(y), Align::Left, "Highlight Colour");
-            self.mark("Highlight Colour", control_at(y));
+            p.text_in(&label, caption_at(y), Align::Left, "Highlight Color");
+            self.mark("Highlight Color", control_at(y));
             let names = Highlight::ALL.map(Highlight::name);
             let shown = Highlight::ALL
                 .iter()
                 .position(|c| *c == look.highlight)
                 .unwrap_or(0);
-            if let Some(i) = self.dropdown(p, ctx, "Highlight Colour", control_at(y), &names, shown)
+            if let Some(i) = self.dropdown(p, ctx, "Highlight Color", control_at(y), &names, shown)
             {
                 out.settings.push((
                     "chat-highlight-colour".into(),
@@ -1035,7 +1161,7 @@ Press Escape to leave it as it is.",
                 ));
             }
         } else {
-            greyed(p, y, "Highlight Colour", look.highlight.name());
+            greyed(p, y, "Highlight Color", look.highlight.name());
         }
         y += row_h;
         p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Alerts");
@@ -1452,15 +1578,15 @@ Press Escape to leave it as it is.",
                 &label,
                 Rect::new(x, y, caption_w, row_h),
                 Align::Left,
-                "Colour",
+                "Color",
             );
-            self.mark("Colour", first);
+            self.mark("Color", first);
             let names: Vec<&str> = Colouring::ALL.iter().map(|c| c.name()).collect();
             let at = Colouring::ALL
                 .iter()
                 .position(|c| *c == rule.colouring)
                 .unwrap_or(0);
-            if let Some(i) = self.dropdown(p, ctx, "Colour", first, &names, at) {
+            if let Some(i) = self.dropdown(p, ctx, "Color", first, &names, at) {
                 let colouring = Colouring::ALL[i];
                 set(&|e| e.colouring = colouring);
                 dirty = true;
@@ -1767,6 +1893,10 @@ Press Escape to leave it as it is.",
         let k = p.scale;
         let page_tab = self.options_page.tab;
         let mut rows = client_lines(page_tab, state);
+        // Marker Visibility's boxes only while it is Custom.
+        if !self.options_page.awareness.custom() {
+            rows.retain(|l| !matches!(l, Line::RadarShow(Some(_))));
+        }
         // The art pack heads Surfaces & Detail while the library holds one.
         if page_tab == tab::GRAPHICS
             && self
@@ -1782,12 +1912,10 @@ Press Escape to leave it as it is.",
                 rows.insert(at + 1, Line::ArtPack);
             }
         }
-        // Under the scale's choices, what a larger window would offer, when there is something
-        // to say.
-        let scale_note = crate::scale::note(self.options_page.scale, self.options_page.window);
-        if scale_note.is_some() {
-            if let Some(at) = rows.iter().position(|l| matches!(l, Line::Scale)) {
-                rows.insert(at + 1, Line::ScaleNote);
+        // Where the host offers windows of their own, the switch for them under the colours.
+        if page_tab == tab::INTERFACE && self.options_page.popouts_host {
+            if let Some(at) = rows.iter().position(|l| matches!(l, Line::ColourScheme)) {
+                rows.insert(at + 1, Line::AllowPopouts);
             }
         }
         let row_h = 34.0 * k;
@@ -1798,6 +1926,15 @@ Press Escape to leave it as it is.",
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * rows.len() as f32;
         self.mark("list", list);
+        // Opened at the markers: their row at the list's top.
+        if page_tab == tab::INTERFACE && std::mem::take(&mut self.options_page.seek_markers) {
+            let markers = |l: &Line| matches!(l, Line::Awareness(AwarenessRow::RadarMarkers));
+            if let Some(at) = rows.iter().position(markers) {
+                #[allow(clippy::cast_precision_loss)]
+                let top = row_h * at as f32;
+                self.options_page.scroll[page_tab] = top;
+            }
+        }
         let offset = kit::scroll(
             p,
             ctx,
@@ -1821,6 +1958,15 @@ Press Escape to leave it as it is.",
                     Line::Row(row) => {
                         let at = Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h);
                         self.caption(p, ctx, at, list, row.caption, row.note, None, row.impact);
+                        // What the effect needs and lacks, in red at the tooltip's end.
+                        if let Some(why) = effect_box(row)
+                            .and_then(|name| effect_blocked(name, state))
+                            .filter(|why| why.in_tooltip())
+                        {
+                            if self.tip.as_ref().is_some_and(|(t, _)| t == row.caption) {
+                                self.tip_alert = Some(why.reason().to_owned());
+                            }
+                        }
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(row.caption, control);
@@ -1861,10 +2007,42 @@ Press Escape to leave it as it is.",
                         }
                     }
                     &Line::RadarShow(kind) => {
+                        use crate::ui::awareness::{self as aw, Visible};
                         let (caption, indent) = match kind {
-                            Some(i) => (crate::ui::awareness::SHOWN[i].1, 32.0),
+                            Some(v) => (v.caption(), 54.0),
                             None => (RADAR_SHOW_CAPTION, 16.0),
                         };
+                        // The marker before its name, as the radar draws it now.
+                        let at = Rect::new(list.x + 30.0 * k, y + 7.0 * k, 20.0 * k, 20.0 * k);
+                        let centre = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+                        match kind {
+                            Some(Visible::Kind(i)) => {
+                                let shapes = self.options_page.awareness.shapes(state);
+                                aw::draw_sample(p, aw::SHOWN[i].0, centre, 1.5 * k, shapes);
+                            }
+                            Some(Visible::YourCorpse) => {
+                                use crate::ui::corpse as cp;
+                                if let Some(stone) =
+                                    p.art.cached(cp::MARK_KEY, || Some(cp::mark_image()))
+                                {
+                                    p.sprite(&stone, at, crate::draw::WHITE);
+                                }
+                            }
+                            Some(Visible::Stairs) => {
+                                aw::stair_sign(p, centre, k, true, (0.0, -1.0));
+                            }
+                            Some(Visible::JournalEntries) => {
+                                use crate::ui::hud::glyphs;
+                                let quill = at.inset(2.0 * k);
+                                let (orange, edge) =
+                                    (super::map::JOURNAL_COLOUR, super::map::JOURNAL_EDGE);
+                                glyphs::draw_edged(p, glyphs::QUILL, quill, orange, edge, k, true);
+                            }
+                            None => {}
+                        }
+                        if kind.is_some() {
+                            self.mark(&format!("{caption} marker"), at);
+                        }
                         self.caption(
                             p,
                             ctx,
@@ -1875,18 +2053,32 @@ Press Escape to leave it as it is.",
                             None,
                             None,
                         );
-                        if let Some(i) = kind {
-                            let control = Rect::new(
-                                list.x + list.w * 0.55,
-                                y + 3.0 * k,
-                                list.w * 0.42,
-                                28.0 * k,
-                            );
-                            self.mark(caption, control);
-                            let (mark, _, key) = crate::ui::awareness::SHOWN[i];
-                            let on = self.options_page.awareness.shows(mark);
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(caption, control);
+                        if let Some(v) = kind {
+                            let on = self.options_page.awareness.ticked(v);
                             if let Some(on) = kit::checkbox(p, ctx, control, on) {
-                                out.settings.push((key.into(), on.to_string()));
+                                out.settings.push((v.key().into(), on.to_string()));
+                                // Kept Custom, though every box comes to be ticked.
+                                let custom = aw::Choice::word(aw::MarkerVisibility::Custom);
+                                out.settings
+                                    .push((aw::MARKER_VISIBILITY_KEY.into(), custom.into()));
+                            }
+                        } else {
+                            // All shows every marker; Custom lists the boxes under it.
+                            use aw::{Choice as _, MarkerVisibility};
+                            let names: Vec<&str> =
+                                MarkerVisibility::ALL.iter().map(|m| m.name()).collect();
+                            let mode = self.options_page.awareness.marker_mode();
+                            let at = MarkerVisibility::ALL
+                                .iter()
+                                .position(|m| *m == mode)
+                                .unwrap_or(0);
+                            if let Some(i) = self.dropdown(p, ctx, caption, control, &names, at) {
+                                let word = MarkerVisibility::ALL[i].word();
+                                out.settings
+                                    .push((aw::MARKER_VISIBILITY_KEY.into(), word.into()));
                             }
                         }
                     }
@@ -2009,27 +2201,65 @@ Press Escape to leave it as it is.",
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(SCALE_CAPTION, control);
-                        // Auto, then the steps the window offers; a step it does not offer is
-                        // left out, and the note under the row says why.
-                        let steps = crate::scale::ladder(self.options_page.window);
-                        let labels: Vec<String> =
-                            steps.iter().map(|s| crate::scale::label(*s)).collect();
+                        // Auto, then every step; one the window does not offer is dim, its
+                        // tooltip says what it needs, and chosen it is drawn at the largest that
+                        // fits.
+                        let window = self.options_page.window;
+                        let steps = crate::scale::STEPS;
+                        let labels = steps.map(crate::scale::label);
                         let names: Vec<&str> = std::iter::once(AUTOMATIC_SCALE)
                             .chain(labels.iter().map(String::as_str))
                             .collect();
-                        let at = match self.options_page.scale {
-                            None => Some(0),
-                            Some(chosen) => steps
-                                .iter()
-                                .position(|s| (s - chosen).abs() < 0.01)
-                                .map(|i| i + 1),
-                        };
-                        if let Some(i) = kit::radios(p, ctx, control, &names, at) {
+                        let tips: Vec<Option<String>> = std::iter::once(None)
+                            .chain(
+                                steps
+                                    .iter()
+                                    .map(|s| crate::scale::withheld_because(*s, window)),
+                            )
+                            .collect();
+                        let at = self
+                            .options_page
+                            .scale
+                            .map_or(0, |chosen| nearest_step(&steps, chosen) + 1);
+                        if let Some(i) = self.dropdown_with_tips(
+                            p,
+                            ctx,
+                            SCALE_CAPTION,
+                            control,
+                            &names,
+                            at,
+                            &tips,
+                        ) {
                             let value = i
                                 .checked_sub(1)
                                 .and_then(|i| steps.get(i))
                                 .map_or_else(|| "auto".to_owned(), |s| format!("{s:.2}"));
                             out.settings.push(("scale".into(), value));
+                        }
+                    }
+                    Line::CursorSize => {
+                        use crate::options::{CURSOR_SIZES, CURSOR_SIZE_KEY};
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            CURSOR_SIZE_CAPTION,
+                            Some(CURSOR_SIZE_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(CURSOR_SIZE_CAPTION, control);
+                        let labels = CURSOR_SIZES.map(crate::scale::label);
+                        let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        let at = nearest_step(&CURSOR_SIZES, self.options_page.cursor_size);
+                        if let Some(i) =
+                            self.dropdown(p, ctx, CURSOR_SIZE_CAPTION, control, &names, at)
+                        {
+                            out.settings
+                                .push((CURSOR_SIZE_KEY.into(), format!("{:.2}", CURSOR_SIZES[i])));
                         }
                     }
                     Line::ColourScheme => {
@@ -2057,6 +2287,50 @@ Press Escape to leave it as it is.",
                         {
                             out.settings
                                 .push(("colour-scheme".into(), ColourScheme::ALL[i].word().into()));
+                        }
+                    }
+                    Line::AllowPopouts => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            POPOUTS_CAPTION,
+                            Some(POPOUTS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(POPOUTS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.allow_popouts)
+                        {
+                            out.settings
+                                .push((crate::options::POPOUTS_KEY.into(), on.to_string()));
+                        }
+                    }
+                    Line::RememberWindows => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            REMEMBER_WINDOWS_CAPTION,
+                            Some(REMEMBER_WINDOWS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(REMEMBER_WINDOWS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.remember_windows)
+                        {
+                            out.settings.push((
+                                crate::options::REMEMBER_WINDOWS_KEY.into(),
+                                on.to_string(),
+                            ));
                         }
                     }
                     Line::StatusStyle => {
@@ -2088,112 +2362,69 @@ Press Escape to leave it as it is.",
                             ));
                         }
                     }
-                    Line::WaypointStyle => {
+                    Line::NavOnCharacter | Line::NavOnRadar => {
                         use crate::ui::waypoint::WaypointStyle;
-                        self.caption(
-                            p,
-                            ctx,
-                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
-                            list,
-                            WAYPOINTS_CAPTION,
-                            Some(WAYPOINTS_NOTE),
-                            None,
-                            None,
-                        );
-                        let control =
-                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
-                        self.mark(WAYPOINTS_CAPTION, control);
-                        let names = WaypointStyle::ALL.map(WaypointStyle::name);
-                        let at = WaypointStyle::ALL
-                            .iter()
-                            .position(|s| *s == self.options_page.waypoint_style)
-                            .unwrap_or(0);
-                        if let Some(i) =
-                            self.dropdown(p, ctx, WAYPOINTS_CAPTION, control, &names, at)
-                        {
-                            out.settings
-                                .push(("waypoints".into(), WaypointStyle::ALL[i].word().into()));
-                        }
-                    }
-                    Line::NavMarkers => {
-                        self.caption(
-                            p,
-                            ctx,
-                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
-                            list,
-                            NAV_MARKERS_CAPTION,
-                            Some(NAV_MARKERS_NOTE),
-                            None,
-                            None,
-                        );
-                        let control =
-                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
-                        self.mark(NAV_MARKERS_CAPTION, control);
-                        if let Some(on) =
-                            kit::checkbox(p, ctx, control, self.options_page.nav_marks.on)
-                        {
-                            out.settings.push(crate::nav_marks::setting(on));
-                        }
-                    }
-                    Line::NavMarkerReach => {
-                        use crate::nav_marks::{reach_setting, REACH_RANGE};
-                        self.caption(
-                            p,
-                            ctx,
-                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
-                            list,
-                            NAV_MARKER_REACH_CAPTION,
-                            Some(NAV_MARKER_REACH_NOTE),
-                            None,
-                            None,
-                        );
-                        // A slider, and beside it a box the metres are typed in.
-                        let control =
-                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
-                        let box_w = 64.0 * k;
-                        let slider = Rect::new(
-                            control.x,
-                            control.y,
-                            (control.w - box_w - 8.0 * k).max(0.0),
-                            control.h,
-                        );
-                        let field = Rect::new(control.right() - box_w, control.y, box_w, control.h);
-                        self.mark(NAV_MARKER_REACH_CAPTION, slider);
-                        self.mark(NAV_MARKER_REACH_METRES, field);
-                        let reach = self.options_page.nav_marks.reach;
-                        if let Some(v) =
-                            kit::slider_whole(p, ctx, slider, reach, REACH_RANGE.0, REACH_RANGE.1)
-                        {
-                            out.settings.push(reach_setting(v));
-                        }
-                        let was = self.typing_field == NAV_REACH_FIELD;
-                        let mut text = match (&self.options_page.nav_reach_typed, was) {
-                            (Some(t), true) => t.clone(),
-                            _ => reach.to_string(),
+                        let style = self.options_page.waypoint_style;
+                        let character = matches!(line, Line::NavOnCharacter);
+                        let (caption, note, on) = if character {
+                            (
+                                NAV_CHARACTER_CAPTION,
+                                NAV_CHARACTER_NOTE,
+                                style.on_character(),
+                            )
+                        } else {
+                            (NAV_RADAR_CAPTION, NAV_RADAR_NOTE, style.on_radar())
                         };
-                        let entered = kit::text_box_aligned(
+                        self.caption(
                             p,
                             ctx,
-                            field,
-                            &mut text,
-                            &mut self.typing_field,
-                            NAV_REACH_FIELD,
-                            Align::Right,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            caption,
+                            Some(note),
+                            None,
+                            None,
                         );
-                        let typing = self.typing_field == NAV_REACH_FIELD;
-                        // Taken up afresh: the number is typed in place of the one shown.
-                        if typing && !was {
-                            text.clear();
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(caption, control);
+                        if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                            let style = if character {
+                                WaypointStyle::of(style.on_radar(), on)
+                            } else {
+                                WaypointStyle::of(on, style.on_character())
+                            };
+                            self.options_page.waypoint_style = style;
+                            out.settings.push(("waypoints".into(), style.word().into()));
                         }
-                        if entered {
-                            if let Some(m) =
-                                text.trim().parse::<f32>().ok().filter(|m| m.is_finite())
-                            {
-                                out.settings.push(reach_setting(m));
-                            }
-                            self.typing_field = 0;
+                    }
+                    Line::DistanceUnits => {
+                        use crate::ui::waypoint::Units;
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            UNITS_CAPTION,
+                            Some(UNITS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(UNITS_CAPTION, control);
+                        let names = Units::ALL.map(Units::name);
+                        let at = Units::ALL
+                            .iter()
+                            .position(|u| *u == self.options_page.distance_units)
+                            .unwrap_or(0);
+                        if let Some(i) = self.dropdown(p, ctx, UNITS_CAPTION, control, &names, at) {
+                            self.options_page.distance_units = Units::ALL[i];
+                            out.settings.push((
+                                crate::ui::waypoint::UNITS_KEY.into(),
+                                Units::ALL[i].word().into(),
+                            ));
                         }
-                        self.options_page.nav_reach_typed = (typing && !entered).then_some(text);
                     }
                     Line::AssessOnHover => {
                         self.caption(
@@ -2234,6 +2465,29 @@ Press Escape to leave it as it is.",
                             kit::checkbox(p, ctx, control, self.options_page.assess_looted)
                         {
                             out.settings.push(("assess-looted".into(), on.to_string()));
+                        }
+                    }
+                    Line::CharacterBackup => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            CHARACTER_BACKUP_CAPTION,
+                            Some(CHARACTER_BACKUP_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(CHARACTER_BACKUP_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.character_backup)
+                        {
+                            out.settings.push((
+                                crate::options::CHARACTER_BACKUP_KEY.into(),
+                                on.to_string(),
+                            ));
                         }
                     }
                     Line::ExperienceTracker => {
@@ -2342,6 +2596,27 @@ Press Escape to leave it as it is.",
                             out.settings.push(("spell-dimming".into(), on.to_string()));
                         }
                     }
+                    Line::BarsLocked => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            BARS_LOCKED_CAPTION,
+                            Some(BARS_LOCKED_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(BARS_LOCKED_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.bars_locked)
+                        {
+                            out.settings
+                                .push((crate::options::BARS_LOCKED_KEY.into(), on.to_string()));
+                        }
+                    }
                     Line::CombatAmmo => {
                         self.caption(
                             p,
@@ -2380,6 +2655,27 @@ Press Escape to leave it as it is.",
                             kit::checkbox(p, ctx, control, self.options_page.compare_worn)
                         {
                             out.settings.push(("compare-worn".into(), on.to_string()));
+                        }
+                    }
+                    Line::SkillFormulas => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            SKILL_FORMULAS_CAPTION,
+                            Some(SKILL_FORMULAS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(SKILL_FORMULAS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.skill_formulas)
+                        {
+                            out.settings
+                                .push((crate::options::SKILL_FORMULAS_KEY.into(), on.to_string()));
                         }
                     }
                     Line::EffectsEnding => {
@@ -2475,25 +2771,25 @@ Press Escape to leave it as it is.",
                                 .push((crate::ui::death_recap::OPENS_KEY.into(), on.to_string()));
                         }
                     }
-                    Line::AutomationMenu => {
+                    Line::RynthSuite => {
                         self.caption(
                             p,
                             ctx,
                             Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
                             list,
-                            AUTOMATION_MENU_CAPTION,
-                            Some(AUTOMATION_MENU_NOTE),
+                            RYNTHSUITE_CAPTION,
+                            Some(RYNTHSUITE_NOTE),
                             None,
                             None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
-                        self.mark(AUTOMATION_MENU_CAPTION, control);
+                        self.mark(RYNTHSUITE_CAPTION, control);
                         if let Some(on) =
-                            kit::checkbox(p, ctx, control, self.options_page.automation_menu)
+                            kit::checkbox(p, ctx, control, self.options_page.rynthsuite)
                         {
                             out.settings
-                                .push(("automation-menu".into(), on.to_string()));
+                                .push((crate::options::RYNTHSUITE_KEY.into(), on.to_string()));
                         }
                     }
                     Line::ExperimentalWarning => {
@@ -2502,16 +2798,6 @@ Press Escape to leave it as it is.",
                         let at = Rect::new(list.x + 16.0 * k, y, list.w - 32.0 * k, row_h);
                         p.text_in(&dim, at, Align::Left, EXPERIMENTAL_WARNING);
                         self.mark(EXPERIMENTAL_WARNING, at);
-                    }
-                    Line::ScaleNote => {
-                        if let Some(text) = &scale_note {
-                            let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
-                                .edge(ctx.colours.edge());
-                            let at = Rect::new(list.x + 16.0 * k, y, list.w - 32.0 * k, row_h);
-                            p.text_in(&dim, at, Align::Left, text);
-                            // Marked by its words, so a run can read what the page says.
-                            self.mark(text, at);
-                        }
                     }
                 }
             }
@@ -2557,6 +2843,11 @@ Press Escape to leave it as it is.",
                     // An effect whose prerequisite is off keeps its tick, greyed, and cannot be
                     // changed until it can draw.
                     if effect_box(row).is_some() && effect_greyed(name, state) {
+                        kit::checkbox_greyed(p, control, on);
+                        return;
+                    }
+                    // The detailed panel keeps its tick, greyed, while the panel is off.
+                    if name == performance::DETAILED && !performance::shown() {
                         kit::checkbox_greyed(p, control, on);
                         return;
                     }
@@ -2621,6 +2912,12 @@ Press Escape to leave it as it is.",
                         names.push(fidelity::CUSTOM_PRESET);
                         names.len() - 1
                     });
+                // An effect whose prerequisite is off shows its choice, greyed.
+                if effect_box(row).is_some() && effect_greyed(name, state) {
+                    let shown = names.get(at).copied().unwrap_or("");
+                    kit::dropdown_box(p, ctx, control, shown, false, false);
+                    return;
+                }
                 if let Some(i) = self.dropdown(p, ctx, name, control, &names, at) {
                     if let Some((value, _)) = choices.get(i) {
                         set_preference(name, PrefValue::Int(*value), out);
@@ -2772,6 +3069,29 @@ Press Escape to leave it as it is.",
             Align::Left,
             self.options_page.key_layout.name(),
         );
+        // Inverted Camera Keys, on the layout's line at the right.
+        let caption = Rect::new(area.right() - 240.0 * k, area.y, 200.0 * k, 28.0 * k);
+        self.caption(
+            p,
+            ctx,
+            caption,
+            area,
+            INVERTED_CAMERA_KEYS_CAPTION,
+            Some(INVERTED_CAMERA_KEYS_NOTE),
+            None,
+            None,
+        );
+        let check = Rect::new(
+            area.right() - 36.0 * k,
+            area.y + 2.0 * k,
+            26.0 * k,
+            24.0 * k,
+        );
+        self.mark(INVERTED_CAMERA_KEYS_CAPTION, check);
+        if let Some(on) = kit::checkbox(p, ctx, check, self.options_page.inverted_camera_keys) {
+            out.settings
+                .push((crate::options::INVERTED_CAMERA_KEYS.into(), on.to_string()));
+        }
         let area = Rect::new(area.x, area.y + 36.0 * k, area.w, area.h - 36.0 * k);
         let names: Vec<&str> = groups.iter().map(|g| KEY_GROUPS[*g]).collect();
         let at = groups
@@ -2891,8 +3211,19 @@ Press Escape to leave it as it is.",
         let k = p.scale;
         let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let row_h = 28.0 * k;
+        // Down to the foot of the pad's last slider, the last row, 17.2 rows down.
+        let content = 8.0 * k + 18.2 * row_h;
+        self.mark("list", area);
+        let offset = kit::scroll(
+            p,
+            ctx,
+            area,
+            content,
+            &mut self.options_page.scroll[tab::CONTROLS],
+        );
+        p.list.push_clip(area);
         let row = |i: f32| {
-            let y = area.y + 8.0 * k + i * row_h;
+            let y = area.y - offset + 8.0 * k + i * row_h;
             (
                 Rect::new(area.x + 16.0 * k, y, area.w * 0.5, row_h),
                 Rect::new(area.x + area.w * 0.55, y + 2.0 * k, area.w * 0.42, 26.0 * k),
@@ -3096,6 +3427,7 @@ Press Escape to leave it as it is.",
                 out.settings.push((name.into(), format!("{v:.2}")));
             }
         }
+        p.list.pop_clip();
     }
 }
 
@@ -3131,26 +3463,38 @@ enum Line {
     WindowSize,
     /// This interface's scale, under the window's size.
     Scale,
+    /// The mouse pointer's size, under the interface's scale.
+    CursorSize,
     /// The interface's colour scheme, under its scale.
     ColourScheme,
+    /// Whether windows can be popped out, under the colour scheme.
+    AllowPopouts,
+    /// Whether each character's windows open where it left them, under the colour scheme.
+    RememberWindows,
     /// What the vitals' bars read.
     StatusStyle,
-    /// Where the way to a waypoint is shown.
-    WaypointStyle,
-    /// Whether a route's points are marked on the ground.
-    NavMarkers,
-    /// How far from the character they are marked.
-    NavMarkerReach,
+    /// Whether the ring with the navigation arrow lies round the character.
+    NavOnCharacter,
+    /// Whether the radar carries the navigation arrow.
+    NavOnRadar,
+    /// Whether distances are told in metres or in feet.
+    DistanceUnits,
     /// Whether resting the pointer on an item assesses it.
     AssessOnHover,
     /// Whether looted items are assessed.
     AssessLooted,
+    /// Whether the character is backed up at each log in and log out.
+    CharacterBackup,
     /// Whether item details compare with what is worn without Shift held.
     CompareWorn,
+    /// Whether a skill's tooltip shows its formula.
+    SkillFormulas,
     /// Whether spell bar slots dim when a spell cannot be cast.
     SpellDimming,
     /// Whether the ammunition slot shows over the stance button.
     CombatAmmo,
+    /// Whether spells stay where they are on the spell bars.
+    BarsLocked,
     /// Whether the Experience Tracker shows on the HUD.
     ExperienceTracker,
     /// Whether Item Counts shows on the HUD.
@@ -3167,20 +3511,17 @@ enum Line {
     LowHealth,
     /// Whether the Journal opens at its Deaths tab on a death.
     DeathRecap,
-    /// Whether Automation is listed in the Character menu.
-    AutomationMenu,
+    /// Whether RynthSuite is on.
+    RynthSuite,
     /// Under the Experimental Features heading, that these features are unfinished.
     ExperimentalWarning,
     /// A Maps and Awareness setting.
     Awareness(AwarenessRow),
-    /// Show on Radar, then a box for each kind of marker by its place in
-    /// [`crate::ui::awareness::SHOWN`].
-    RadarShow(Option<usize>),
+    /// Marker Visibility, then a box for each kind of marker by its place in
+    /// [`crate::ui::awareness::Visible::ALL`], its marker before its name.
+    RadarShow(Option<crate::ui::awareness::Visible>),
     /// Why the world turns the feature of this key off, under its greyed row.
     Refused(&'static str),
-    /// Under the scale, which scales a larger window would offer, or why the one chosen is not
-    /// the one drawn.
-    ScaleNote,
     /// The pack drawn, first under Surfaces & Detail while the library holds one.
     ArtPack,
 }
@@ -3320,10 +3661,12 @@ const fn tab_of(topic: sheet::Topic) -> Option<usize> {
 const HUD_HEADING: &str = "HUD";
 /// The heading of the radar's and the map's rows, under the HUD's, and of the health bars'.
 const MAPS_HEADING: &str = "Radar and Map";
+const NAV_HEADING: &str = "Navigation";
 const CREATURES_HEADING: &str = "Over Creatures";
-/// The caption over the radar's boxes for each kind of marker, and their note.
-const RADAR_SHOW_CAPTION: &str = "Show on Radar";
-const RADAR_SHOW_NOTE: &str = "Choose which kinds of markers the radar shows.";
+/// The caption over the boxes for each kind of marker, and their note.
+const RADAR_SHOW_CAPTION: &str = "Marker Visibility";
+const RADAR_SHOW_NOTE: &str =
+    "All shows every kind of marker on the radar and the maps. Custom lets you choose which kinds show.";
 
 /// A Maps and Awareness row of the Interface tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3372,7 +3715,7 @@ impl AwarenessRow {
     const fn caption(self) -> &'static str {
         match self {
             Self::RadarRings => "Radar Rings",
-            Self::RadarMarkers => "Radar Markers",
+            Self::RadarMarkers => "Markers",
             Self::MiniMap => "Mini Map",
             Self::HealthBars => "Health Bars",
             Self::BarDebuffs => "Creature Debuff Bars",
@@ -3407,7 +3750,7 @@ impl AwarenessRow {
 
     /// The choices' names, and which the settings hold.
     fn choices(self, s: crate::ui::awareness::Settings) -> (Vec<&'static str>, usize) {
-        use crate::ui::awareness::Choice;
+        use crate::ui::awareness::{Choice, RadarRings};
         fn of<C: Choice>(at: C) -> (Vec<&'static str>, usize) {
             (
                 C::ALL.iter().map(|c| c.name()).collect(),
@@ -3415,7 +3758,16 @@ impl AwarenessRow {
             )
         }
         match self {
-            Self::RadarRings => of(s.radar_rings),
+            Self::RadarRings => (
+                RadarRings::ALL
+                    .iter()
+                    .map(|r| r.name_in(crate::ui::waypoint::units()))
+                    .collect(),
+                RadarRings::ALL
+                    .iter()
+                    .position(|r| *r == s.radar_rings)
+                    .unwrap_or(0),
+            ),
             Self::RadarMarkers => of(s.radar_markers),
             Self::MiniMap => of(s.mini_map),
             Self::HealthBars => of(s.health_bars),
@@ -3474,7 +3826,9 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
             // The interface's scale opens the Interface tab.
             sheet::GENERAL_HEADING => {
                 push(Line::Scale);
+                push(Line::CursorSize);
                 push(Line::ColourScheme);
+                push(Line::RememberWindows);
             }
             // The window's size, which its own edges set, opens the Graphics tab.
             sheet::SCREEN_HEADING => push(Line::WindowSize),
@@ -3497,6 +3851,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
             if let Some(why) = effect_box(row)
                 .filter(|_| effects(state).offered())
                 .and_then(|name| effect_blocked(name, state))
+                .filter(|why| !why.in_tooltip())
             {
                 push(Line::Notice(why.reason()));
             }
@@ -3505,23 +3860,23 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
             for line in [
                 Line::AssessOnHover,
                 Line::AssessLooted,
+                Line::CharacterBackup,
                 Line::CompareWorn,
+                Line::SkillFormulas,
                 Line::DeathRecap,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
                 Line::ExperienceTracker,
                 Line::EffectsEnding,
                 Line::LowHealth,
-                Line::WaypointStyle,
-                Line::NavMarkers,
-                Line::NavMarkerReach,
                 Line::ItemCounts,
                 Line::SortLoot,
                 Line::SpellDimming,
+                Line::BarsLocked,
                 Line::CombatAmmo,
             ]
             .into_iter()
-            .chain((0..4).map(Line::CombatNumbers))
+            .chain((0..crate::ui::combat_numbers::KEYS.len()).map(Line::CombatNumbers))
             {
                 push(line);
                 if matches!(line, Line::ItemCounts)
@@ -3538,6 +3893,14 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                     push(Line::FeatureNote(crate::ui::session_rates::FEATURE));
                 }
             }
+            for line in [
+                Line::Heading(NAV_HEADING),
+                Line::NavOnCharacter,
+                Line::NavOnRadar,
+                Line::DistanceUnits,
+            ] {
+                push(line);
+            }
             for row in AwarenessRow::ALL {
                 if let Some(heading) = row.heading() {
                     push(Line::Heading(heading));
@@ -3548,8 +3911,8 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 }
                 if row == AwarenessRow::RadarMarkers {
                     push(Line::RadarShow(None));
-                    for i in 0..crate::ui::awareness::SHOWN.len() {
-                        push(Line::RadarShow(Some(i)));
+                    for v in crate::ui::awareness::Visible::ALL {
+                        push(Line::RadarShow(Some(v)));
                     }
                 }
             }
@@ -3558,7 +3921,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
     if page == PageId::Client {
         out.push((tab::INTERFACE, Line::Heading(EXPERIMENTAL_HEADING)));
         out.push((tab::INTERFACE, Line::ExperimentalWarning));
-        out.push((tab::INTERFACE, Line::AutomationMenu));
+        out.push((tab::INTERFACE, Line::RynthSuite));
     }
     out
 }
@@ -3698,17 +4061,19 @@ mod hidden_tests {
             matches!(lines[n - 2], Line::ExperimentalWarning),
             "{lines:?}"
         );
-        assert!(matches!(lines[n - 1], Line::AutomationMenu), "{lines:?}");
+        assert!(matches!(lines[n - 1], Line::RynthSuite), "{lines:?}");
         assert_eq!(
             EXPERIMENTAL_WARNING,
             "These features are still under active development and may be incomplete or buggy at this time."
         );
-        assert_eq!(AUTOMATION_MENU_CAPTION, "Automations");
+        assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     }
 
     #[test]
-    fn the_automations_box_starts_off() {
-        assert!(!OptionsState::default().automation_menu);
+    fn the_rynthsuite_box_follows_the_options_not_its_own_default() {
+        // The page's copy is set from the options every frame; the options start it on.
+        assert!(!OptionsState::default().rynthsuite);
+        assert!(crate::options::HorizonOptions::default().rynthsuite);
     }
 
     #[test]

@@ -6,19 +6,23 @@
 
 use std::sync::Arc;
 
+use pyreal_client_contract::UiRequest;
 use pyreal_horizon::art::Art;
 use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::{GameState, Item, Target};
 use pyreal_horizon::ui::input::{vk, InputFrame};
-use pyreal_horizon::ui::panels::automation::{AutomationRequest, Tab};
-use pyreal_horizon::ui::panels::item_rules::{model, Carried, CarriedKind, ItemsAsk, ItemsView};
+use pyreal_horizon::ui::panels::automation::loot::LootView;
+use pyreal_horizon::ui::panels::automation::AutomationRequest;
+use pyreal_horizon::ui::panels::item_rules::{
+    model, Carried, CarriedKind, ItemsAsk, ItemsView, PetCareView, PetKind, PetRowView, PetsTabView,
+};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_primitives::ObjectId;
 
-use super::automation::{breaks_text_rules, click_rect, in_world};
+use super::common::{breaks_text_rules, click_rect, in_world};
 use crate::Harness;
 
 fn carried(id: u32, name: &str, kind: CarriedKind, held: bool, element: Option<&str>) -> Carried {
@@ -53,7 +57,7 @@ fn lists() -> ItemsView {
         ],
         recharge: true,
         recharge_below: 25,
-        restock: 2,
+        pets: None,
         carried: vec![
             carried(1, "Iron Sword", CarriedKind::Melee, true, Some("Slash")),
             carried(2, "Fire Axe", CarriedKind::Melee, false, Some("Fire")),
@@ -98,6 +102,7 @@ fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
     let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
     let options = HorizonOptions {
         colour_scheme: scheme,
+        rynthsuite: true,
         ..HorizonOptions::default()
     };
     let h = Harness {
@@ -175,19 +180,20 @@ fn it_opens_by_name_and_lists_weapons_by_kind_and_the_consumables() {
     let h = opened(&state);
     assert!(h.ui.windows.is_open(WindowId::Items));
     assert_eq!(WindowId::from_name("item-rules"), Some(WindowId::Items));
+    // Section and group heads in small capitals, as the RynthAi panel's labels are.
     for text in [
-        "Weapons",
-        "Consumable Items",
-        "Mana",
-        "Melee  2",
-        "Wands and casters  1",
-        "Shields  1",
-        "Not carried  1",
+        "WEAPONS",
+        "CONSUMABLE ITEMS",
+        "MANA",
+        "MELEE",
+        "WANDS AND CASTERS",
+        "SHIELDS",
+        "NOT CARRIED",
         "Old Axe  (missing)",
         "Healing Kit",
         "Mana Stone",
         "General",
-        "Recharge Items: on",
+        "Recharge Items",
     ] {
         assert!(
             shows(&h, text),
@@ -195,6 +201,10 @@ fn it_opens_by_name_and_lists_weapons_by_kind_and_the_consumables() {
             h.ui.windows.item_rules.texts
         );
     }
+    // Each group's count follows its name.
+    let texts = &h.ui.windows.item_rules.texts;
+    let melee = texts.iter().position(|t| t == "MELEE").expect("melee");
+    assert_eq!(texts.get(melee + 1).map(String::as_str), Some("2"));
     // The default weapon and the caster that debuffs are named on their rows.
     assert!(shows(&h, "default weapon"));
     assert!(shows(&h, "debuffs"));
@@ -205,6 +215,20 @@ fn it_opens_by_name_and_lists_weapons_by_kind_and_the_consumables() {
     h.ui.windows.open_by_name("items");
     h.frame(&in_world());
     assert!(shows(&h, "No character in the world."));
+}
+
+#[test]
+fn it_draws_at_the_rynthai_panels_size() {
+    let state = world();
+    let mut h = opened(&state);
+    let at_100 = control(&h, "Remove Missing");
+    h.ui.windows.rynthai.state.prefs.size = 150;
+    h.frame(&state);
+    let at_150 = control(&h, "Remove Missing");
+    assert!(
+        (at_150.h - at_100.h * 1.5).abs() < 1.0 && (at_150.w - at_100.w * 1.5).abs() < 1.0,
+        "{at_100:?} then {at_150:?}"
+    );
 }
 
 #[test]
@@ -343,33 +367,68 @@ fn recharge_items_and_its_line_take_presses_and_typed_numbers() {
     assert!(r.w >= 60.0 && r.h >= 20.0, "{r:?}");
 }
 
+/// The engine settings the window set since the last call.
+fn knobs_set(h: &mut Harness) -> Vec<(&'static str, String)> {
+    h.ui.windows
+        .automation
+        .take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            AutomationRequest::Knob(k, w) => Some((k, w)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tapping_told(h: &mut Harness, on: bool) {
+    let v = &mut h.ui.windows.automation.view;
+    v.knobs
+        .insert("rynth.mana_tapping", if on { "yes" } else { "no" }.into());
+    v.knobs.insert("rynth.mana_stones_keep", "5".into());
+    v.knobs.insert("rynth.mana_tap_min", "2500".into());
+    v.knobs.insert("rynth.mana_tap_macro_off", "yes".into());
+    v.loot = Some(LootView::default());
+}
+
 #[test]
-fn stone_tapping_is_greyed_with_its_reason_and_asks_nothing() {
+fn stone_tapping_sets_the_rynth_looters_mana_tap() {
     let state = world();
     let mut h = opened(&state);
-    for name in [
-        "enable tapping",
-        "keep count",
-        "with macro off",
-        "least max mana",
-    ] {
-        click(&mut h, &state, name);
-        assert!(asked(&mut h).is_empty(), "{name}");
-        let r = control(&h, name);
-        h.move_to(r.x + 4.0, r.y + 4.0);
-        for _ in 0..40 {
-            h.frame(&state);
-        }
-        assert!(
-            shows(&h, "Pyreal doesn't drain items into mana stones yet."),
-            "{name}: {:?}",
-            h.ui.windows.item_rules.texts
-        );
-    }
-    // The element is read from the weapon: shown, greyed, saying so.
-    click(&mut h, &state, "weapon Fire Axe element");
-    assert!(asked(&mut h).is_empty());
-    assert!(shows(&h, "Fire"));
+    tapping_told(&mut h, false);
+    h.frame(&state);
+    // Off: the least mana is not shown.
+    assert!(find(&h, "least mana").is_none());
+    click(&mut h, &state, "enable tapping");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_tapping", "yes".to_owned())]
+    );
+    h.frame(&state);
+    click(&mut h, &state, "keep count up");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_stones_keep", "6".to_owned())]
+    );
+    click(&mut h, &state, "least mana down");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_tap_min", "2499".to_owned())]
+    );
+    // With macro off is on, as in RynthAi, and turns off.
+    click(&mut h, &state, "with macro off");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_tap_macro_off", "no".to_owned())]
+    );
+}
+
+#[test]
+fn a_weapon_has_no_element_to_pick() {
+    let state = world();
+    let h = opened(&state);
+    // Pyreal reads a weapon's element from the weapon itself.
+    control(&h, "weapon Fire Axe delete");
+    assert!(find(&h, "weapon Fire Axe element").is_none());
 }
 
 #[test]
@@ -405,10 +464,10 @@ fn the_selected_item_is_added_and_the_buttons_say_why_when_they_cant() {
 }
 
 #[test]
-fn the_marks_and_the_restock_list_open_their_own_windows() {
+fn the_marks_open_the_inventory() {
     let state = world();
     let mut h = opened(&state);
-    assert!(shows(&h, "Auto-Sell restocks 2 wares."));
+    assert!(!shows(&h, "Open Auto-Sell"));
     // The links are at the bottom: the wheel over the lists brings them up.
     let top = control(&h, "Remove Missing");
     h.move_to(top.x + top.w / 2.0, top.bottom() + 120.0);
@@ -420,9 +479,6 @@ fn the_marks_and_the_restock_list_open_their_own_windows() {
     h.frame(&state);
     click(&mut h, &state, "Open Inventory");
     assert!(h.ui.windows.is_open(WindowId::Inventory));
-    click(&mut h, &state, "Open Auto-Sell");
-    assert!(h.ui.windows.is_open(WindowId::Automation));
-    assert_eq!(h.ui.windows.automation.tab, Tab::PlayAssistance);
 }
 
 #[test]
@@ -458,6 +514,8 @@ fn every_control_is_big_enough_and_every_line_follows_the_text_rules() {
 #[test]
 fn the_model_guesses_kinds_by_name_and_keeps_moves_within_a_kind() {
     assert_eq!(model::kind_of_name("Frost K'nath Essence (50)"), "pet");
+    assert_eq!(model::kind_of_name("Common Golem Essence"), "pet");
+    assert_ne!(model::kind_of_name("Essence of Zerzelikyr"), "pet");
     assert_eq!(model::kind_of_name("Plentiful Healing Kit"), "kit");
     assert_eq!(model::kind_of_name("Mana Stone"), "stone");
     assert_eq!(model::kind_of_name("Major Mana Potion"), "mana");
@@ -489,8 +547,19 @@ fn draw_the_items_window_for_a_person_to_look_at() {
     for (scheme, name) in [
         (ColourScheme::Horizon, "horizon"),
         (ColourScheme::ThroneOfDestiny, "throne"),
+        (ColourScheme::Horizon, "custom"),
     ] {
         let (mut h, art) = harness_and_art(scheme);
+        if name == "custom" {
+            use pyreal_horizon::rynth_colours::{COLOUR_KEYS, THEME_KEY};
+            h.ui.options.rynth_colours.set(THEME_KEY, "custom");
+            for (key, colour) in COLOUR_KEYS.iter().zip([
+                "#5BD6C8", "#F0E070", "#141C24", "#0E141A", "#222E3A", "#3A4A5A", "#E6EEF4",
+                "#8A9AA8",
+            ]) {
+                h.ui.options.rynth_colours.set(key, colour);
+            }
+        }
         h.frame(&state);
         h.ui.windows.open_by_name("items");
         h.ui.windows.item_rules.set_view(lists());
@@ -500,9 +569,292 @@ fn draw_the_items_window_for_a_person_to_look_at() {
         h.move_to(0.0, 0.0);
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("items-{name}.png")), &h, &art);
+        // The Mana section, with Mana Tap on.
+        let top = control(&h, "Remove Missing");
+        for shot in ["tapping"] {
+            tapping_told(&mut h, true);
+            h.move_to(top.x + top.w / 2.0, top.bottom() + 120.0);
+            for _ in 0..40 {
+                h.input.wheel = -1.0;
+                h.frame(&state);
+            }
+            h.input.wheel = 0.0;
+            h.move_to(0.0, 0.0);
+            h.frame(&state);
+            crate::ui_shots::write(&dir.join(format!("items-{name}-{shot}.png")), &h, &art);
+        }
+        h.move_to(top.x + top.w / 2.0, top.bottom() + 120.0);
+        for _ in 0..40 {
+            h.input.wheel = 1.0;
+            h.frame(&state);
+        }
+        h.input.wheel = 0.0;
+        h.frame(&state);
         click(&mut h, &state, "consumable Pumpkin Pie type");
         h.move_to(0.0, 0.0);
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("items-{name}-types.png")), &h, &art);
+    }
+}
+
+fn pet_row(
+    id: u32,
+    name: &str,
+    kind: PetKind,
+    chosen: bool,
+    priority: Option<usize>,
+) -> PetRowView {
+    PetRowView {
+        id,
+        name: name.into(),
+        kind,
+        chosen,
+        priority,
+        lines: [
+            format!("{name}  level 50"),
+            format!("Bond {id}, potency 3 of 5"),
+            if id == 32 {
+                "No uses left of 50".to_owned()
+            } else {
+                "Uses 40 of 50".to_owned()
+            },
+        ],
+        damage: "Fire".into(),
+        empty: id == 32,
+        appraised: id != 32,
+        bond: i32::try_from(id).unwrap_or(0),
+        ..PetRowView::default()
+    }
+}
+
+/// Three combat essences, two on the summon list, and a healing one, with a pet out.
+fn pets() -> PetsTabView {
+    PetsTabView {
+        rows: vec![
+            pet_row(30, "Fire Banshee Essence", PetKind::Combat, true, Some(1)),
+            pet_row(
+                31,
+                "Frost K'nath Essence (50)",
+                PetKind::Combat,
+                true,
+                Some(0),
+            ),
+            pet_row(32, "Acid Wasp Essence", PetKind::Combat, false, None),
+            pet_row(33, "Healing Buddy Essence", PetKind::Healing, false, None),
+        ],
+        active: Some("Frost K'nath".into()),
+        heal_status: "Off.".into(),
+        cosmetic_status: String::new(),
+        care: PetCareView::default(),
+        summon: true,
+        monsters: 2,
+        refill: true,
+        element: None,
+    }
+}
+
+/// The window open at its Pets section, as the Character menu's Pets opens it; the requests the
+/// frames made.
+fn pets_open(state: &GameState) -> (Harness, Vec<UiRequest>) {
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(state);
+    h.ui.windows.pets_window("show", 0.0);
+    h.ui.windows.item_rules.set_view(ItemsView {
+        pets: Some(pets()),
+        ..lists()
+    });
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        requests.extend(h.frame(state).requests);
+    }
+    let _ = h.ui.windows.automation.take_requests();
+    (h, requests)
+}
+
+fn appraised(requests: &[UiRequest]) -> Vec<u32> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::Appraise(id) => Some(id.0),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_pets_section_lists_the_type_shown_with_three_lines_and_asks_for_each_change() {
+    let state = world();
+    let (mut h, requests) = pets_open(&state);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+    for text in [
+        "PETS",
+        "Active summon: Frost K'nath",
+        "Frost K'nath Essence (50)  level 50",
+        "Bond 31, potency 3 of 5",
+        "No uses left of 50",
+        "HEALING PET SETTINGS",
+    ] {
+        assert!(
+            shows(&h, text),
+            "{text:?} in {:?}",
+            h.ui.windows.item_rules.texts
+        );
+    }
+    // Priority: the ticked ones first in their summon order.
+    let at = |h: &Harness, t: &str| {
+        h.ui.windows
+            .item_rules
+            .texts
+            .iter()
+            .position(|x| x.starts_with(t))
+    };
+    assert!(at(&h, "Frost") < at(&h, "Fire Banshee") && at(&h, "Fire Banshee") < at(&h, "Acid"));
+    assert!(
+        !shows(&h, "Healing Buddy Essence  level 50"),
+        "the Combat type is shown"
+    );
+    // The essence no appraisal came for is appraised on its own.
+    assert_eq!(appraised(&requests), [32]);
+    click(&mut h, &state, "pet tick 32");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetPick(
+            "Acid Wasp Essence".into(),
+            PetKind::Combat,
+            true
+        )]
+    );
+    click(&mut h, &state, "pet up 30");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetMove("Fire Banshee Essence".into(), true)]
+    );
+    assert!(
+        find(&h, "pet up 32").is_none(),
+        "an unticked pet has no place to move"
+    );
+    click(&mut h, &state, "pet summon");
+    assert_eq!(asked(&mut h), [ItemsAsk::PetSummon(None, PetKind::Combat)]);
+    click(&mut h, &state, "pet row 30");
+    click(&mut h, &state, "pet summon");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetSummon(Some(30), PetKind::Combat)]
+    );
+    click(&mut h, &state, "pet despawn");
+    assert_eq!(asked(&mut h), [ItemsAsk::PetDespawn]);
+    click(&mut h, &state, "pet heal on");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetCare(PetCareView {
+            heal: true,
+            ..PetCareView::default()
+        })]
+    );
+    // Auto-Combat's summoning is asked for as the Monsters window asks it.
+    click(&mut h, &state, "pet summon near");
+    let combat = h.ui.windows.automation.combat_requests().to_vec();
+    assert_eq!(
+        combat,
+        [pyreal_horizon::ui::panels::automation::CombatRequest::Pets(
+            pyreal_horizon::ui::panels::automation::PetsAsk::Summon(false)
+        )]
+    );
+    // Scan pack appraises every essence.
+    let r = control(&h, "pet scan");
+    let mut sent = appraised(&click_rect(&mut h, &state, r));
+    sent.sort_unstable();
+    sent.dedup();
+    assert_eq!(sent, [30, 31, 32, 33]);
+    assert!(shows(&h, "Appraising 4 pets."));
+}
+
+#[test]
+fn the_type_list_shows_another_type_and_a_rows_menu_moves_it_there() {
+    let state = world();
+    let (mut h, _) = pets_open(&state);
+    click(&mut h, &state, "pet type");
+    click(&mut h, &state, "pet type Healing");
+    assert_eq!(h.ui.windows.item_rules.pet_kind, PetKind::Healing);
+    h.frame(&state);
+    assert!(shows(&h, "Healing Buddy Essence  level 50"));
+    assert!(!shows(&h, "Acid Wasp Essence  level 50"));
+    click(&mut h, &state, "pet type");
+    click(&mut h, &state, "pet type Cosmetic");
+    h.frame(&state);
+    assert!(shows(&h, "No cosmetic pets yet. Select an essence in your pack and press Add sel., or right-click a pet of another type."));
+    click(&mut h, &state, "pet type");
+    click(&mut h, &state, "pet type Combat");
+    // A right-click on a row opens its menu.
+    let r = control(&h, "pet row 31");
+    h.move_to(r.x + 20.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    click(&mut h, &state, "pet row Move to Healing");
+    assert_eq!(
+        asked(&mut h),
+        [ItemsAsk::PetKind(
+            "Frost K'nath Essence (50)".into(),
+            Some(PetKind::Healing)
+        )]
+    );
+    // Escape closes an open list.
+    click(&mut h, &state, "pet sort");
+    assert!(h.ui.windows.item_rules.takes_escape());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert!(!h.ui.windows.item_rules.takes_escape());
+}
+
+#[test]
+fn ra_pets_shows_hides_and_toggles_the_window() {
+    let state = world();
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(&state);
+    h.ui.windows.pets_window("toggle", 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+    h.ui.windows.pets_window("show", 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+    h.ui.windows.pets_window("toggle", 0.0);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Items));
+    h.ui.windows.pets_window("hide", 0.0);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Items));
+}
+
+#[test]
+fn every_pets_control_is_big_enough_and_every_line_follows_the_text_rules() {
+    let state = world();
+    let (mut h, _) = pets_open(&state);
+    for kind in ["Combat", "Healing", "Cosmetic"] {
+        click(&mut h, &state, "pet type");
+        click(&mut h, &state, &format!("pet type {kind}"));
+        h.frame(&state);
+        let names: Vec<String> =
+            h.ui.windows
+                .item_rules
+                .controls
+                .iter()
+                .filter(|(n, _)| n.starts_with("pet"))
+                .map(|(n, _)| n.clone())
+                .collect();
+        let mut all: Vec<String> = h.ui.windows.item_rules.texts.clone();
+        for name in &names {
+            let r = control(&h, name);
+            assert!(r.h >= 20.0 && r.w >= 20.0, "{name}: {r:?}");
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+            all.extend(h.ui.windows.item_rules.texts.clone());
+        }
+        for t in &all {
+            assert_eq!(breaks_text_rules(t), None, "{t:?}");
+        }
     }
 }

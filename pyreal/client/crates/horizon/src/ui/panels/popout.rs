@@ -6,9 +6,10 @@
 //! Every panel is docked until the player pops it out with the pip on its title bar. A popped-out
 //! panel stays open: it is drawn on its own window instead of the game's, in the frame it has
 //! there, takes the pointer there and none here, and goes back where it stood in the game's window
-//! when its Dock button is pressed. Its close button closes it, and opened again it is in its own
-//! window, where that stood. What it asks of the game goes the way a docked panel's does. Which
-//! panels were out, and where, is kept for each character ([`saved`]).
+//! when the Dock pip that stands there in its Pop Out pip's place is pressed. Its close button
+//! closes it, and opened again it is in its own window, where that stood. What it asks of the game
+//! goes the way a docked panel's does. Which panels were out, and where, is kept for each
+//! character ([`saved`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,9 +28,6 @@ use crate::ui::{colours::Colours, surface, Drag, HorizonUi, Outcome, Screen};
 
 pub mod saved;
 
-/// The room under a popped-out panel's contents its Dock button stands in, in layout units.
-pub const FOOT: f32 = 40.0;
-
 /// Where a pointer that is not over a popped-out window stands.
 const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 
@@ -38,9 +36,8 @@ const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 const HOLD: f32 = 4.0;
 
 /// The name panel `id` is kept by, if it is one that can be popped out. Every window of the
-/// client's own is but the HUD Layout, which arranges the game's window, and RynthAi's dashboard,
-/// which stands bare, with no title bar to pop it out from; a plugin's windows are their
-/// plugin's.
+/// client's own is but the HUD Layout, which arranges the game's window; a plugin's windows are
+/// their plugin's.
 #[must_use]
 pub const fn kept_name(id: WindowId) -> Option<&'static str> {
     Some(match id {
@@ -66,31 +63,29 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Vitae => "vitae",
         WindowId::Burden => "burden",
         WindowId::Admin => "admin",
-        WindowId::Travel => "travel",
         WindowId::BugReport => "bug-report",
         WindowId::LootSorting => "loot-sorting",
         WindowId::FilterItems => "filter-items",
         WindowId::Enlightenment => "enlightenment",
-        WindowId::Automation => "automation",
-        WindowId::ClientMonitor => "client-monitor",
         WindowId::AwayReport => "away-report",
-        WindowId::Clients => "clients",
-        WindowId::ConnectClaude => "connect-claude",
-        WindowId::ImportSettings => "import-settings",
-        WindowId::ExportSettings => "export-settings",
         WindowId::PlayerShop => "player-shop",
         WindowId::Monsters => "monsters",
         WindowId::Navigation => "navigation",
+        WindowId::DungeonMap => "dungeon-map",
         WindowId::Items => "items",
         WindowId::LootEditor => "loot-editor",
         WindowId::RynthSettings => "rynth-settings",
-        WindowId::Layout | WindowId::RynthAi | WindowId::Plugin(_) => return None,
+        WindowId::Scribe => "scribe",
+        WindowId::CommandButtons => "command-buttons",
+        WindowId::DreamWeave => "dreamweave",
+        WindowId::RynthAi => "rynthai",
+        WindowId::Layout | WindowId::Plugin(_) => return None,
     })
 }
 
 /// Whether a panel left open in its own window is opened again with the character: one the player
 /// opens at any time, not one the game opens on something that will be gone by then.
-const fn reopens(id: WindowId) -> bool {
+pub(super) const fn reopens(id: WindowId) -> bool {
     matches!(
         id,
         WindowId::Character
@@ -103,17 +98,17 @@ const fn reopens(id: WindowId) -> bool {
             | WindowId::Journal
             | WindowId::House
             | WindowId::Admin
-            | WindowId::Travel
             | WindowId::LootSorting
             | WindowId::Enlightenment
-            | WindowId::Automation
             | WindowId::Monsters
             | WindowId::Navigation
+            | WindowId::DungeonMap
             | WindowId::Items
             | WindowId::LootEditor
             | WindowId::RynthSettings
-            | WindowId::ClientMonitor
-            | WindowId::Clients
+            | WindowId::Scribe
+            | WindowId::CommandButtons
+            | WindowId::RynthAi
     )
 }
 
@@ -132,25 +127,6 @@ pub fn host_id(id: WindowId) -> Option<u32> {
 pub fn panel_of(n: u32) -> Option<WindowId> {
     let id = *WindowId::ALL.get(usize::try_from(n).ok()?)?;
     kept_name(id).map(|_| id)
-}
-
-/// `body`'s contents and, under them, the room its Dock button stands in.
-#[must_use]
-pub fn split_foot(body: Rect, k: f32) -> (Rect, Rect) {
-    let foot = (FOOT * k).min(body.h);
-    let content = Rect::new(body.x, body.y, body.w, body.h - foot);
-    (content, Rect::new(body.x, content.bottom(), body.w, foot))
-}
-
-/// The Dock button in the room `foot`.
-#[must_use]
-pub fn foot_button(foot: Rect, k: f32) -> Rect {
-    Rect::new(
-        foot.right() - 120.0 * k,
-        foot.y + 5.0 * k,
-        110.0 * k,
-        30.0 * k,
-    )
 }
 
 /// What one window's pointer keeps to itself: what it rests on, and the boxes opened on its
@@ -213,6 +189,25 @@ impl Windows {
             .collect()
     }
 
+    /// The panels out in windows of their own, in [`WindowId::ALL`]'s order, and whether each is
+    /// open.
+    #[must_use]
+    pub fn popped_list(&self) -> Vec<(WindowId, bool)> {
+        WindowId::ALL
+            .iter()
+            .copied()
+            .filter(|id| self.is_popped(*id))
+            .map(|id| (id, self.is_open(id) && !self.retail_hidden.contains(&id)))
+            .collect()
+    }
+
+    /// Put every panel out in a window of its own back in the game's window.
+    pub fn dock_all(&mut self) {
+        for (id, _) in self.popped_list() {
+            self.dock(id);
+        }
+    }
+
     /// Keep which panels of the character `name` on the server at `address` are out in windows
     /// of their own, under `dir`: taken up when the character is new here, then noted as they
     /// stand at `now`. Only for a host that offers such windows. With nothing kept every panel
@@ -265,12 +260,19 @@ impl Windows {
     }
 
     /// The size of popped-out panel `id`'s window, in the pixels `p` draws the game's window in:
-    /// its window as it stands there, title bar and all, and the room for Dock.
+    /// its window as it stands there, title bar and all.
     fn popped_size(&self, p: &Painter<'_>, id: WindowId) -> (u32, u32) {
-        let ((w, h), _) = self.geometry_of(id);
+        let ((mut w, mut h), _) = self.geometry_of(id);
+        // The dashboard's open menu or list, which no window but its own can show, fits in it.
+        if id == WindowId::RynthAi {
+            if let Some((right, bottom)) = self.rynthai.popped_reach {
+                w = w.max(right);
+                h = h.max(bottom);
+            }
+        }
         let k = p.scale;
         let wide = w * k;
-        let tall = (h + FOOT) * k;
+        let tall = h * k;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // LINT-OK: a panel's size in pixels, positive and small.
         let size = (wide.round().max(1.0) as u32, tall.round().max(1.0) as u32);
@@ -290,8 +292,8 @@ impl Windows {
     }
 
     /// Popped-out panel `id` on its own window, which is the painter's whole screen: the frame it
-    /// has in the game's window, its contents, Dock under them, and over them what a panel opens
-    /// on itself. Its close button closes the panel, which stays popped out. `typing` when one of
+    /// has in the game's window with a Dock pip for its Pop Out pip, its contents, and over them
+    /// what a panel opens on itself. Its close button closes the panel, which stays popped out. `typing` when one of
     /// its text boxes had the keyboard as it was last drawn; `held` where the pointer took hold of
     /// the title bar. Whether the window is now to be moved with the pointer.
     #[allow(clippy::too_many_arguments)]
@@ -316,20 +318,14 @@ impl Windows {
             self.item_menu = None;
             self.sort_menu = None;
         }
-        // Escape in this window is its own: what is open on the panel closes first, then the
-        // panel, unless a list or a text box in it takes the key itself.
-        let capturing = typing
-            || state
-                .key_bindings
-                .as_ref()
-                .is_some_and(|b| b.capture.is_some())
-            || self.options_page.menu.is_some()
-            || self.filter_list.is_some()
-            || self.buttons_list.is_some();
+        // Escape in this window is its own: what is open on the panel closes first, then the page
+        // it rests on, then the panel, unless a list, menu, question or text box in it takes the
+        // key itself, as in the game's window.
+        let capturing = typing || self.escape_held(state) || self.keeps_escape(id);
         if !capturing && ctx.input.take_key(vk::ESCAPE) {
             if self.menu_open() {
                 self.close_menus();
-            } else {
+            } else if !self.leave_page(id) {
                 self.close(id);
             }
         }
@@ -346,22 +342,84 @@ impl Windows {
             pos: Some((0.0, 0.0)),
             // Open long since: the desktop's window is not faded in.
             opened_at: ctx.time - 1.0,
+            pop_out: true,
+            popped: true,
             ..kit::WindowState::default()
         };
-        let win = kit::window(
-            p,
-            ctx,
-            &mut frame,
-            &title,
-            (all.w / k, all.h / k),
-            (0.0, 0.0),
-        );
+        // A RynthSuite window's theme and size, for its frame.
+        let flat = super::rynthai::flat_glyph(id).map(|glyph| {
+            let theme = pyreal_rynthai_panel::theme::Theme::of(
+                ctx,
+                self.options_page.rynth_colours.custom(),
+            );
+            let size = if super::rynthai::follows_size(id) {
+                self.rynthai.state.prefs.size
+            } else {
+                100
+            };
+            (glyph, theme, size)
+        });
+        let dash = id == WindowId::RynthAi;
+        let win = match flat {
+            // The dashboard stands bare, on a ground of its own colour that fills the window:
+            // it is held by its header, docked by its Dock chip and closed by its X
+            // ([`Windows::rynthai_window`]).
+            None if dash => {
+                let theme = pyreal_rynthai_panel::theme::Theme::of(
+                    ctx,
+                    self.options_page.rynth_colours.custom(),
+                );
+                let size = self.rynthai.state.prefs.size;
+                let mut ui = pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme);
+                pyreal_rynthai_panel::flat::ground(&mut ui, all, 1.0);
+                let _ = ui.finish();
+                ctx.input
+                    .nav
+                    .layer(all, "RynthAi", pyreal_ui_kit::nav::PanelKind::Window);
+                kit::WindowOut {
+                    body: all,
+                    rect: all,
+                    closed: false,
+                    minimize: false,
+                    pop_out: false,
+                    pop_out_at: None,
+                }
+            }
+            Some((glyph, theme, size)) => {
+                let look = pyreal_rynthai_panel::flat::Frame {
+                    title: &title,
+                    glyph,
+                    opacity: 1.0,
+                    size,
+                };
+                pyreal_rynthai_panel::flat::window(
+                    p,
+                    ctx,
+                    &mut frame,
+                    theme,
+                    look,
+                    (all.w / k, all.h / k),
+                    (0.0, 0.0),
+                )
+            }
+            None => kit::window(
+                p,
+                ctx,
+                &mut frame,
+                &title,
+                (all.w / k, all.h / k),
+                (0.0, 0.0),
+            ),
+        };
         ctx.input.nav.rename(id.title());
-        let (content, foot) = split_foot(win.body, k);
-        self.window_body(p, ctx, state, id, content, out);
-        let button = foot_button(foot, k);
-        self.popout_buttons.insert(id, button);
-        if kit::button(p, ctx, button, "Dock", true) {
+        self.window_body(p, ctx, state, id, win.body, out);
+        if let Some(pip) = win.pop_out_at {
+            self.popout_buttons.insert(id, pip);
+            if ctx.input.hover(&pip) {
+                self.tip = Some(("Dock".to_owned(), Vec::new()));
+            }
+        }
+        if win.pop_out {
             self.dock(id);
         }
         ctx.input.occluders.clear();
@@ -375,7 +433,15 @@ impl Windows {
         if win.closed {
             self.close(id);
         }
-        if frame.grab.is_some() {
+        if dash {
+            // What its open menu or list reaches to, for the window's size.
+            self.rynthai.popped_reach = self
+                .rynthai
+                .state
+                .popup_rect
+                .map(|r| (r.right() / k, r.bottom() / k));
+        }
+        if frame.grab.is_some() || std::mem::take(&mut self.rynthai.popped_hold) {
             *held = Some(ctx.input.mouse);
         }
         if !ctx.input.down[0] {
@@ -456,12 +522,18 @@ pub struct Pane {
     pub focused: bool,
     /// Whether one of its text boxes had the keyboard when it was last drawn.
     pub typing: bool,
+    /// Whether its Navigation step list had the keyboard when it was last drawn.
+    pub step_list: bool,
     /// Its text box is to let the keyboard go, the window having stopped being the active one.
     blur: bool,
     /// What is in hand in this window.
     pub drag: Option<Drag>,
     /// The player took hold of its title bar and pulled, in the frame last drawn.
     pub moving: bool,
+    /// How far its window is to move, in its pixels: [`PopoutRequest::shift`].
+    ///
+    /// [`PopoutRequest::shift`]: pyreal_client_contract::window::PopoutRequest::shift
+    pub shift: (i32, i32),
     /// Where the pointer took hold of its title bar, while it has not yet pulled.
     held: Option<(f32, f32)>,
     /// Where it shows the paper doll, and how many quads of its list are under it.
@@ -484,9 +556,11 @@ impl Default for Pane {
             host: None,
             focused: false,
             typing: false,
+            step_list: false,
             blur: false,
             drag: None,
             moving: false,
+            shift: (0, 0),
             held: None,
             doll: None,
             drops: Vec::new(),
@@ -599,14 +673,15 @@ pub struct Panes {
 }
 
 impl Panes {
-    /// The popped-out window the key going down, a virtual key, is for: the active one while one
-    /// of its text boxes has the keyboard, and the active one for Escape. Any other key is the
-    /// game's, wherever it is typed.
-    pub fn takes_key(&mut self, virtual_key: usize) -> Option<&mut Pane> {
+    /// The popped-out window the key going down, a virtual key with Ctrl held or not, is for:
+    /// the active one while one of its text boxes has the keyboard, for its step list's own keys
+    /// while the list has it, and for Escape. Any other key is the game's, wherever it is typed.
+    pub fn takes_key(&mut self, virtual_key: usize, ctrl: bool) -> Option<&mut Pane> {
+        let step_key = super::navigation::step_list_key(virtual_key, ctrl);
         self.by_id
             .values_mut()
             .find(|p| p.focused)
-            .filter(|p| p.typing || virtual_key == vk::ESCAPE)
+            .filter(|p| p.typing || (p.step_list && step_key) || virtual_key == vk::ESCAPE)
     }
 
     /// The active popped-out window, while one of its text boxes has the keyboard.
@@ -782,6 +857,7 @@ pub fn draw(
         pane.list.clear();
         pane.doll = None;
         pane.moving = false;
+        pane.shift = (0, 0);
         let Some(host) = pane.host.filter(|h| h.size.0 > 0 && h.size.1 > 0) else {
             continue;
         };
@@ -839,6 +915,10 @@ pub fn draw(
             &mut pane.held,
             out,
         );
+        if id == WindowId::RynthAi {
+            let shift = std::mem::take(&mut windows.rynthai.popped_shift);
+            pane.shift = (pyreal_primitives::num::to_i32(shift.round()), 0);
+        }
         if let Some(ghost) = frame.ghost.filter(|g| g.over == At::Pane(id)) {
             ghost.draw(&mut paint);
         }
@@ -855,6 +935,7 @@ pub fn draw(
         std::mem::swap(&mut windows.doll, &mut doll);
         pane.doll = doll;
         pane.typing = pane.input.text_focus;
+        pane.step_list = id == WindowId::Navigation && windows.navigation.has_keys();
         pane.input.next_frame();
     }
 }

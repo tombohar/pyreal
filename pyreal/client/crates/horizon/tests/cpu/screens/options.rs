@@ -412,27 +412,59 @@ fn the_performance_panel_box_is_on_the_interface_tab() {
     assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
 }
 
-/// Automations is a box under Experimental Features on the Interface tab, unticked by default, and
-/// ticking it asks for the setting on and lists Automation in the Character menu.
+/// Enable RynthSuite is a box under Experimental Features on the Interface tab, ticked by
+/// default. Unticking it asks for the setting off and closes RynthAi's windows; a saved off
+/// starts with them shut and ticking it again offers them.
 #[test]
-fn the_automations_box_is_unticked_by_default_and_ticking_it_saves_it_on() {
-    use pyreal_horizon::ui::panels::options::AUTOMATION_MENU_CAPTION;
-    assert_eq!(AUTOMATION_MENU_CAPTION, "Automations");
+fn the_rynthsuite_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
+    use pyreal_horizon::ui::panels::options::RYNTHSUITE_CAPTION;
+    use pyreal_horizon::ui::panels::WindowId;
+    assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     let state = in_world();
     let mut h = options_on("Interface", &state);
-    assert!(!h.ui.windows.options_page.automation_menu);
-    assert!(h.ui.hud.hide_automation_menu);
-    scroll_to(&mut h, &state, AUTOMATION_MENU_CAPTION);
-    let r = control(&h, AUTOMATION_MENU_CAPTION);
+    assert!(h.ui.windows.options_page.rynthsuite, "on to begin with");
+    assert!(h.ui.windows.offers(WindowId::RynthAi));
+    scroll_to(&mut h, &state, RYNTHSUITE_CAPTION);
+    let r = control(&h, RYNTHSUITE_CAPTION);
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert_eq!(
         out.settings,
-        [("automation-menu".to_owned(), "true".to_owned())]
+        [("rynthsuite".to_owned(), "false".to_owned())]
     );
-    h.ui.options.automation_menu = true;
+    // Off, its windows close and stay shut.
+    h.ui.windows.open(WindowId::Monsters, 0.0);
     h.frame(&state);
-    assert!(h.ui.windows.options_page.automation_menu);
-    assert!(!h.ui.hud.hide_automation_menu);
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!h.ui.windows.options_page.rynthsuite);
+    assert!(!h.ui.windows.offers(WindowId::RynthAi));
+    assert!(!h.ui.windows.is_open(WindowId::Monsters));
+    h.ui.windows.open(WindowId::Monsters, 0.0);
+    assert!(
+        !h.ui.windows.is_open(WindowId::Monsters),
+        "kept shut while off"
+    );
+    // On again, they are offered.
+    h.ui.options.rynthsuite = true;
+    h.frame(&state);
+    assert!(h.ui.windows.offers(WindowId::RynthAi));
+    h.ui.windows.open(WindowId::Monsters, 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+}
+
+/// A saved off starts RynthSuite off, its windows not offered.
+#[test]
+fn a_saved_rynthsuite_off_starts_with_its_windows_not_offered() {
+    use pyreal_horizon::ui::panels::WindowId;
+    let state = in_world();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::parse(
+        "rynthsuite=false\n",
+    ));
+    h.frame(&state);
+    assert!(!h.ui.windows.offers(WindowId::RynthAi));
 }
 
 /// In the world with the window at `size` on a screen whose usable area holds `usable`.
@@ -645,6 +677,20 @@ fn a_layout_s_defaults_are_used_only_after_the_page_asks() {
 }
 
 #[test]
+fn the_key_page_turns_inverted_camera_keys_on_beside_the_layout() {
+    let state = keys_state();
+    let mut h = options_on("Key Bindings", &state);
+    let r = control(&h, "Inverted Camera Keys");
+    let layout = control(&h, "Key Layout");
+    assert!((r.y - layout.y).abs() < 4.0, "on the layout's line");
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("inverted-camera-keys".to_owned(), "true".to_owned())]
+    );
+}
+
+#[test]
 fn while_a_key_is_awaited_enter_and_escape_reach_the_game_and_its_question_is_answered() {
     let mut state = keys_state();
     let mut h = options_on("Key Bindings", &state);
@@ -712,61 +758,93 @@ fn options_at(
     h
 }
 
+/// The list of the dropdown on the row captioned `caption`, opened.
+fn open_list(
+    h: &mut Harness,
+    state: &GameState,
+    caption: &str,
+) -> pyreal_horizon::ui::panels::options::OpenMenu {
+    scroll_to(h, state, caption);
+    let r = control(h, caption);
+    click_at(h, state, r.x + 10.0, r.y + r.h / 2.0);
+    h.ui.windows
+        .options_page
+        .menu
+        .clone()
+        .expect("the list opens")
+}
+
+/// Cursor Size lists every size, 100% shown until another is chosen, and a choice is sent.
 #[test]
-fn the_interface_scale_offers_auto_and_the_steps_the_window_holds_and_says_what_a_larger_needs() {
+fn the_cursor_size_lists_every_size() {
     store::init();
     let state = in_world();
-    // A 4K window: Auto, 100%, 150% and 200%, four marks across the row, each at the left of its
-    // quarter; 300% is left out and the note under the row says what it needs.
+    let fhd = (1920.0, 1080.0);
+    let mut h = options_at("Interface", &state, fhd, HorizonOptions::default());
+    let menu = open_list(&mut h, &state, "Cursor Size");
+    assert_eq!(menu.names, ["75%", "100%", "125%", "150%", "200%", "300%"]);
+    assert_eq!(menu.at, 1);
+    assert!(
+        menu.tips.iter().all(Option::is_none),
+        "every size is offered"
+    );
+    h.ui.windows.options_page.choose_in_open_list(4);
+    let out = h.frame(&state);
+    assert_eq!(
+        out.settings,
+        [("cursor-size".to_owned(), "2.00".to_owned())]
+    );
+    let chose = HorizonOptions {
+        cursor_size: 0.75,
+        ..HorizonOptions::default()
+    };
+    let mut h = options_at("Interface", &state, fhd, chose);
+    assert_eq!(open_list(&mut h, &state, "Cursor Size").at, 0);
+}
+
+/// Interface Scale lists Auto and every step; a step the window does not offer is dim, with what
+/// it needs as its tooltip, and can still be chosen.
+#[test]
+fn the_interface_scale_lists_every_step_and_says_what_a_larger_one_needs() {
+    store::init();
+    let state = in_world();
     let uhd = (3840.0, 2160.0);
     let mut h = options_at("Interface", &state, uhd, HorizonOptions::default());
-    scroll_to(&mut h, &state, "Interface Scale");
-    let r = control(&h, "Interface Scale");
-    let note = "300% needs a window of 4320 \u{d7} 2592 or larger.";
-    assert!(
-        h.ui.windows.options_page.control(note).is_some(),
-        "the note"
+    let menu = open_list(&mut h, &state, "Interface Scale");
+    assert_eq!(menu.names, ["Auto", "100%", "150%", "200%", "300%"]);
+    assert_eq!(menu.at, 0);
+    assert_eq!(
+        menu.tips,
+        [
+            None,
+            None,
+            None,
+            None,
+            Some(
+                "300% needs a window of 4320 \u{d7} 2592 or larger. Until then, the interface \
+                 uses the largest size that fits."
+                    .to_owned()
+            )
+        ]
     );
-    let mark = |n: f32| (r.x + r.w * n / 4.0 + 9.0, r.y + r.h / 2.0);
-    for (n, chosen) in [(1.0, "1.00"), (2.0, "1.50"), (3.0, "2.00")] {
-        let (x, y) = mark(n);
-        let out = click_at(&mut h, &state, x, y);
-        assert_eq!(out.settings, [("scale".to_owned(), chosen.to_owned())]);
-    }
-    // A choice is kept until the player picks Auto, which lets the window choose again.
+    h.ui.windows.options_page.choose_in_open_list(4);
+    let out = h.frame(&state);
+    assert_eq!(out.settings, [("scale".to_owned(), "3.00".to_owned())]);
+
+    // A 1080p window: every step past 100% is dim, and a choice shows until Auto is picked.
+    let fhd = (1920.0, 1080.0);
     let chose = HorizonOptions {
         scale: Some(1.5),
         ..HorizonOptions::default()
     };
-    let mut h = options_at("Interface", &state, uhd, chose);
-    scroll_to(&mut h, &state, "Interface Scale");
-    let r = control(&h, "Interface Scale");
-    let out = click_at(&mut h, &state, r.x + 9.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("scale".to_owned(), "auto".to_owned())]);
-
-    // A 1080p window: Auto and 100% alone, half the row each, and the note says what 150% needs.
-    let fhd = (1920.0, 1080.0);
-    let mut h = options_at("Interface", &state, fhd, HorizonOptions::default());
-    scroll_to(&mut h, &state, "Interface Scale");
-    let r = control(&h, "Interface Scale");
-    let note = "150% and larger need a window of 2160 \u{d7} 1296 or larger.";
-    assert!(
-        h.ui.windows.options_page.control(note).is_some(),
-        "the note"
-    );
-    let out = click_at(&mut h, &state, r.x + r.w / 2.0 + 9.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("scale".to_owned(), "1.00".to_owned())]);
-    // A 200% chosen on a larger window is drawn at 100% here, and the note says so.
-    let chose = HorizonOptions {
-        scale: Some(2.0),
-        ..HorizonOptions::default()
-    };
     let mut h = options_at("Interface", &state, fhd, chose);
-    scroll_to(
-        &mut h,
-        &state,
-        "200% needs a window of 2880 \u{d7} 1728 or larger: 100% until then.",
-    );
+    let menu = open_list(&mut h, &state, "Interface Scale");
+    assert_eq!(menu.at, 2);
+    let dim: Vec<bool> = menu.tips.iter().map(Option::is_some).collect();
+    assert_eq!(dim, [false, false, true, true, true]);
+    h.ui.windows.options_page.choose_in_open_list(0);
+    let out = h.frame(&state);
+    assert_eq!(out.settings, [("scale".to_owned(), "auto".to_owned())]);
 }
 
 #[test]
@@ -838,10 +916,9 @@ fn the_controls_page_sets_the_movement_scheme_and_the_turning_directions() {
     assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
 }
 
-/// Zoom In to First Person is on to begin with, its box turns it off, and the rows under it still
-/// fit in the window.
+/// Zoom In to First Person is on to begin with, and its box turns it off.
 #[test]
-fn the_controls_page_turns_zooming_in_to_first_person_off_and_its_rows_still_fit() {
+fn the_controls_page_turns_zooming_in_to_first_person_off() {
     let state = in_world();
     let mut h = options_on("Controls", &state);
     assert!(h.ui.options.orbit.first_person, "on to begin with");
@@ -851,17 +928,45 @@ fn the_controls_page_turns_zooming_in_to_first_person_off_and_its_rows_still_fit
         out.settings,
         [("first-person".to_owned(), "false".to_owned())]
     );
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(id, _)| *id == WindowId::Options)
-            .map(|(_, r)| r)
-            .expect("the window is open");
+}
+
+/// Turn the wheel over the page until it is at its foot.
+fn scroll_to_foot(h: &mut Harness, state: &GameState) {
+    let list = control(h, "list");
+    h.move_to(list.x + list.w / 2.0, list.y + list.h / 2.0);
+    for _ in 0..20 {
+        h.input.wheel = -1.0;
+        h.frame(state);
+    }
+}
+
+/// On a screen too short for the whole page, the wheel brings its last row into sight, where it
+/// takes a press.
+#[test]
+fn the_controls_page_scrolls_to_its_last_row_on_a_short_screen() {
+    let state = in_world();
+    let mut h = options_on("Controls", &state);
+    h.screen = (1280.0, 500.0);
+    h.frame(&state);
+    let list = control(&h, "list");
+    let hidden = control(&h, "Camera Speed");
+    assert!(
+        hidden.bottom() > list.bottom(),
+        "the last row {hidden:?} starts below the page {list:?}"
+    );
+    scroll_to_foot(&mut h, &state);
     let last = control(&h, "Camera Speed");
     assert!(
-        last.bottom() <= window.bottom(),
-        "the last row {last:?} is inside the window {window:?}"
+        last.y >= list.y && last.bottom() <= list.bottom(),
+        "the last row {last:?} is on the page {list:?}"
+    );
+    let out = click_at(&mut h, &state, last.x + 4.0, last.y + last.h / 2.0);
+    assert!(
+        out.settings
+            .iter()
+            .any(|(name, _)| name == "gamepad-camera-speed"),
+        "{:?}",
+        out.settings
     );
 }
 
@@ -928,6 +1033,7 @@ fn the_controls_page_switches_gamepad_mode_on_and_sets_its_dead_zone_and_camera_
     let r = control(&h, "Gamepad Mode");
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert_eq!(out.settings, [("gamepad".to_owned(), "true".to_owned())]);
+    scroll_to_foot(&mut h, &state);
     for name in ["Stick Dead Zone", "Camera Speed"] {
         let r = control(&h, name);
         let out = click_at(&mut h, &state, r.x + 4.0, r.y + r.h / 2.0);
@@ -970,19 +1076,6 @@ fn the_controls_page_sets_how_quickly_the_camera_comes_round_slowly_at_the_left_
     assert!(
         middle > 0.2 && middle < 0.3,
         "three quarters along, a quarter of the slowest: {middle}"
-    );
-    // The page, with the slider among the camera's, is still all inside the window.
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(id, _)| *id == WindowId::Options)
-            .map(|(_, w)| w)
-            .expect("Settings open");
-    let last = control(&h, "Camera Speed");
-    assert!(
-        last.bottom() <= window.bottom(),
-        "the pad's last slider {last:?} in the window {window:?}"
     );
 }
 
@@ -1818,6 +1911,12 @@ fn the_chat_page_s_general_sets_how_the_log_reads_and_a_world_can_grey_it() {
         out.settings,
         [("chat-hide-bad-language".to_owned(), "true".to_owned())]
     );
+    scroll_to(&mut h, &state, "Draw a Line After My Target's Death");
+    let out = click(&mut h, &state, "Draw a Line After My Target's Death");
+    assert_eq!(
+        out.settings,
+        [("chat-target-death-line".to_owned(), "true".to_owned())]
+    );
     let out = choose(&mut h, &state, "Timestamps", 2);
     assert!(out
         .settings
@@ -1958,7 +2057,7 @@ fn import_adds_a_picked_chat_file_with_its_tab_and_a_denying_world_offers_no_imp
     assert!(h.ui.windows.options_page.control("Import Rules").is_none());
 }
 
-/// The Interface tab's Colour Scheme row offers Horizon and the four schemes after the original
+/// The Interface tab's Color Scheme row offers Horizon and the four schemes after the original
 /// game, and a choice is sent as the settings file's word; the interface opened with a scheme
 /// draws its art and its text in it.
 #[test]
@@ -1968,8 +2067,8 @@ fn the_colour_scheme_row_offers_each_scheme_and_a_choice_is_kept_by_its_word() {
     let state = in_world();
     for (n, scheme) in ColourScheme::ALL.into_iter().enumerate().skip(1) {
         let mut h = options_on("Interface", &state);
-        scroll_to(&mut h, &state, "Colour Scheme");
-        let out = choose(&mut h, &state, "Colour Scheme", n);
+        scroll_to(&mut h, &state, "Color Scheme");
+        let out = choose(&mut h, &state, "Color Scheme", n);
         assert_eq!(
             out.settings,
             [("colour-scheme".to_owned(), scheme.word().to_owned())],
@@ -2060,4 +2159,47 @@ fn the_interface_tab_s_confirmations_set_the_character_s_options() {
             );
         }
     }
+}
+
+/// Allow Window Pop-Outs stands right under Color Scheme where the host offers windows of their
+/// own, starts on only on Windows and is sent by its key; a host with none to give does not show it.
+#[test]
+fn allow_window_pop_outs_stands_under_the_colour_scheme_where_windows_can_pop_out() {
+    store::init();
+    let state = in_world();
+    let mut h = Harness::new(Default::default());
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, -1.0);
+    h.frame(&state);
+    click(&mut h, &state, "Interface");
+    scroll_to(&mut h, &state, "Allow Window Pop-Outs");
+    let scheme = control(&h, "Color Scheme");
+    let row = control(&h, "Allow Window Pop-Outs");
+    assert!(row.y > scheme.y, "under the colour scheme");
+    assert!(
+        row.y - scheme.y < scheme.h * 2.5,
+        "right under it: {scheme:?} {row:?}"
+    );
+    assert_eq!(
+        h.ui.windows.options_page.allow_popouts,
+        cfg!(windows),
+        "on by default on Windows only"
+    );
+    // The box stands at the control's left.
+    let out = click_at(&mut h, &state, row.x + 10.0, row.y + row.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("window-pop-outs".to_owned(), (!cfg!(windows)).to_string())]
+    );
+
+    let mut h = options_on("Interface", &state);
+    scroll_to(&mut h, &state, "Color Scheme");
+    assert!(
+        h.ui.windows
+            .options_page
+            .control("Allow Window Pop-Outs")
+            .is_none(),
+        "a host with no windows to give"
+    );
 }

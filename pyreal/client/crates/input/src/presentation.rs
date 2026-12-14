@@ -52,8 +52,6 @@ pub mod why {
 /// without (holding a sidestep, switching the chat line, making a shortcut, ending the session).
 /// The alternate camera's own map and the character options are left out whole.
 pub const HIDDEN: &[&str] = &[
-    // Held back with Travel (`TRAVEL_ENABLED` in Horizon's `ui/travel.rs`).
-    "ToggleTravel",
     "MovementHoldSidestep",
     "CameraActivateAlternateMode",
     "ToggleFellowshipPanel",
@@ -265,9 +263,8 @@ pub const ROWS: &[Row] = &[
     row(M::CAMERA, "CameraMoveAway", G::Camera, "Camera Farther"),
     row(M::CAMERA, "CameraRotateLeft", G::Camera, "Camera Left Rotate"),
     row(M::CAMERA, "CameraRotateRight", G::Camera, "Camera Right Rotate"),
-    // Named for what the player sees: `CameraRotateUp` raises the eye, so the view tips down.
-    row(M::CAMERA, "CameraRotateDown", G::Camera, "Camera Look Up"),
-    row(M::CAMERA, "CameraRotateUp", G::Camera, "Camera Look Down"),
+    row(M::CAMERA, "CameraRotateUp", G::Camera, "Camera Raise"),
+    row(M::CAMERA, "CameraRotateDown", G::Camera, "Camera Lower"),
     row(M::CAMERA, "CameraViewDefault", G::Camera, "Reset View"),
     row(M::CAMERA, "CameraViewFirstPerson", G::Camera, "First Person View"),
     row(M::CAMERA, "CameraViewLookDown", G::Camera, "Floor View"),
@@ -278,8 +275,8 @@ pub const ROWS: &[Row] = &[
     row(M::CAMERA_ALTERNATE, "CameraMoveAway", G::Camera, "Zoom Camera Out (alternate)"),
     row(M::CAMERA_ALTERNATE, "CameraRotateLeft", G::Camera, "Rotate Camera Left (alternate)"),
     row(M::CAMERA_ALTERNATE, "CameraRotateRight", G::Camera, "Rotate Camera Right (alternate)"),
-    row(M::CAMERA_ALTERNATE, "CameraRotateDown", G::Camera, "Camera Look Up (alternate)"),
-    row(M::CAMERA_ALTERNATE, "CameraRotateUp", G::Camera, "Camera Look Down (alternate)"),
+    row(M::CAMERA_ALTERNATE, "CameraRotateUp", G::Camera, "Rotate Camera Up (alternate)"),
+    row(M::CAMERA_ALTERNATE, "CameraRotateDown", G::Camera, "Rotate Camera Down (alternate)"),
     row(M::CAMERA_ALTERNATE, "CameraViewDefault", G::Camera, "Move Camera to Default (alternate)"),
     row(M::CAMERA_ALTERNATE, "CameraViewFirstPerson", G::Camera, "First Person Camera (alternate)"),
     row(M::CAMERA_ALTERNATE, "CameraViewLookDown", G::Camera, "Overhead View (alternate)"),
@@ -606,10 +603,10 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "ToggleDeathRecap", G::Panels, "Death Journal"),
     row(M::OWN, "ToggleSense", G::Panels, "Sense"),
     row(M::OWN, "ToggleCommandButtons", G::Panels, "Command Buttons"),
-    row(M::OWN, "ToggleAutomation", G::Panels, "Automation"),
     row(M::OWN, "StopAllAutomation", G::Other, "Stop All Automation"),
     row(M::OWN, "AutomationPanic", G::Other, "Panic: Stop All and Go to Peace"),
-    row(M::OWN, "ToggleTravel", G::Panels, "Travel"),
+    row(M::OWN, "ToggleTravel", G::Panels, "Navigate"),
+    row(M::OWN, "ToggleRynthSuite", G::Panels, "RynthSuite"),
     row(M::UI, "ToggleHelp", G::Other, "Help"),
     row(M::UI, "TogglePluginManager", G::Other, "Display Plugin Manager"),
     row(M::UI, "LOGOUT", G::Other, "End Character Session"),

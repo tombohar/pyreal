@@ -143,7 +143,7 @@ fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_firs
     on(&mut g);
     g.run(5);
     assert_eq!(g.struck().first(), Some(&5), "a tie goes to the lower id");
-    // A selection of lower priority waits for the higher one.
+    // A selection of lower priority still comes first, as RynthAi's Fight the monster I select.
     let mut h = Fight::new(
         rules(vec![rule("Drudge Skulker", 3)]),
         vec![
@@ -154,7 +154,11 @@ fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_firs
     h.field.selected = Some(7);
     on(&mut h);
     h.run(5);
-    assert_eq!(h.struck().first(), Some(&8));
+    assert_eq!(h.struck().first(), Some(&7));
+    // Deselected, the higher priority is fought.
+    h.field.selected = None;
+    h.run(10);
+    assert_eq!(h.handle.target(), Some(8));
     // With the selection setting off, the selection counts for nothing.
     let mut i = Fight::new(
         CombatSettings {
@@ -372,7 +376,7 @@ fn debuffs_go_on_first_in_the_rules_order_from_a_caster_and_the_weapon_comes_bac
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
     on(&mut f);
-    f.run(20);
+    f.run(60);
     let cmds = f.commands();
     assert_eq!(
         cmds[..7],
@@ -1173,7 +1177,7 @@ fn a_bolt_refused_for_its_components_drops_a_level() {
     f.tough(1, 100_000);
     f.refuse_casts.push_back("failed (0x0400)".into());
     on(&mut f);
-    f.run(30);
+    f.run(60);
     assert_eq!(casts_of(&f, 0x1001), 1, "{:?}", f.commands());
     assert!(casts_of(&f, 0x1002) > 1, "{:?}", f.commands());
     assert!(!left_alone(&f));
@@ -1343,4 +1347,99 @@ fn the_most_health_of_a_name_is_learned_from_its_kills() {
     assert!(f.hp(1) <= 0);
     let learned = f.handle.learned_health("Mattekar").expect("a kill");
     assert!(learned > 0.0, "{learned}");
+}
+
+#[test]
+fn attack_casts_at_one_monster_are_the_spell_delay_apart() {
+    let casts = |delay_ms| {
+        let mut f = Fight::new(
+            CombatSettings {
+                spell_delay: Duration::from_millis(delay_ms),
+                ..wand()
+            },
+            vec![monster(1, "Drudge Skulker", 12.0)],
+        );
+        f.tough(1, 100_000);
+        on(&mut f);
+        f.run(60);
+        casts_of(&f, 0x1001)
+    };
+    let (none, long) = (casts(0), casts(5000));
+    assert!((1..=2).contains(&long), "{long}");
+    assert!(none > long + 3, "{none} {long}");
+}
+
+/// A looter with a corpse to open that waits on the server's walk to it.
+struct Looting;
+
+impl crate::Activity<Command> for Looting {
+    fn id(&self) -> &str {
+        "looting"
+    }
+
+    fn name(&self) -> &str {
+        "Looting"
+    }
+
+    fn priority(&self) -> crate::Priority {
+        crate::Priority::Loot
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Loot)
+    }
+
+    fn want(&mut self, _: &crate::View<'_>) -> Option<crate::Want> {
+        Some(crate::Want {
+            looting: true,
+            ..crate::Want::because("a corpse is near")
+        })
+    }
+
+    fn next(&mut self, _: &crate::View<'_>, _: &mut crate::Budget<'_>) -> crate::Step<Command> {
+        crate::Step::Working
+    }
+
+    fn answered(&mut self, _: &crate::Answer, _: &crate::View<'_>) -> crate::After {
+        crate::After::More
+    }
+}
+
+#[test]
+fn peace_mode_when_idle_waits_while_a_corpse_is_being_looted() {
+    let mut f = Fight::new(CombatSettings::default(), Vec::new());
+    f.character.stance = crate::Stance::Melee;
+    f.set();
+    f.engine.add(Box::new(Looting));
+    on(&mut f);
+    f.switch(BotFeature::Loot, true).expect("allowed");
+    f.run(190);
+    assert!(f.commands().is_empty(), "{:?}", f.commands());
+}
+
+#[test]
+fn with_nothing_to_fight_the_character_goes_to_peace_unless_set_not_to() {
+    for peace_when_idle in [true, false] {
+        let mut f = Fight::new(
+            CombatSettings {
+                peace_when_idle,
+                ..CombatSettings::default()
+            },
+            Vec::new(),
+        );
+        f.character.stance = crate::Stance::Melee;
+        f.set();
+        on(&mut f);
+        // Not while the player has the controls.
+        f.engine.note_input(InputKind::Movement);
+        f.run(25);
+        assert!(f.commands().is_empty(), "{:?}", f.commands());
+        f.run(165);
+        let want: &[Command] = if peace_when_idle {
+            &[Command::Fight(false)]
+        } else {
+            &[]
+        };
+        assert_eq!(f.commands(), want);
+    }
 }

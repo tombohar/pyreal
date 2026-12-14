@@ -130,13 +130,13 @@ pub const ALL: &[Scenario] = &[
         run: corpse_that_never_opens,
     },
     Scenario {
-        name: "two-slots-kept-free",
-        about: "With three slots free, a corpse of three motes fills only one: two are kept for weapon swaps.",
+        name: "looting-stops-short-of-the-swap-slots",
+        about: "With three slots free, a corpse of three motes fills two: as RynthAi's, the looter stops once fewer than two are free, for weapon swaps.",
         features: &[F::Loot, F::Combat],
         activities: &[A::AutoLoot],
         rows: &["loot:119", "session:95"],
         gap: None,
-        run: two_slots_kept_free,
+        run: looting_stops_short_of_the_swap_slots,
     },
     Scenario {
         name: "known-scroll-left",
@@ -234,11 +234,21 @@ fn life_mage_drinks_no_potions(pace: &Pace) -> Report {
         .iter()
         .filter(|(_, l)| l == &format!("use {:#x}", super::kit::POTIONS))
         .count();
+    // Under the emergency line a potion may go while a heal spell lands, as RynthAi's does.
+    let emergency = sim
+        .metrics
+        .log
+        .iter()
+        .filter(|l| l.text.contains("while a heal spell lands"))
+        .count();
     sim.check("Heal Self is cast", heals > 0, sim.log_tail(6));
     sim.check(
         "no potion is drunk while the spell does the job",
-        drunk == 0,
-        format!("{drunk} potions, {heals} heals: {}", sim.log_tail(8)),
+        drunk <= emergency,
+        format!(
+            "{drunk} potions, {emergency} in an emergency, {heals} heals: {}",
+            sim.log_tail(8)
+        ),
     );
     sim.check("the mage lives", sim.metrics.deaths == 0, sim.log_tail(6));
     sim.finish()
@@ -321,14 +331,17 @@ fn caster_swap_to_heal(pace: &Pace) -> Report {
     sim.run_for(40.0);
     let cast = first(&sim, &format!("cast {HEAL_SELF}"), "");
     sim.check("Heal Self is cast", cast.is_some(), sim.log_tail(6));
+    // As RynthAi's, the wand stays in hand: the fight's weapons come back only after a swing,
+    // with Weapons Back After Heals on.
+    let sword = format!("wield {SWORD:#x}");
     let back = sim
         .sent_at
         .iter()
-        .find(|(t, l)| cast.is_some_and(|c| *t > c) && l.starts_with(&format!("wield {SWORD:#x}")))
+        .find(|(t, l)| cast.is_some_and(|c| *t > c) && l.starts_with(&sword))
         .map(|(t, _)| *t);
     sim.check(
-        "the sword is back within 10 s of the heal",
-        matches!((cast, back), (Some(c), Some(b)) if b - c <= 10.0),
+        "the wand stays in hand after the heal",
+        cast.is_some() && back.is_none(),
         format!("cast {cast:?}, sword {back:?}"),
     );
     sim.finish()
@@ -518,6 +531,11 @@ fn a_pack_of_four_gets_a_ring(pace: &Pace) -> Report {
 
 fn a_drain_opens_on_a_hardy_monster(pace: &Pace) -> Report {
     let mut spec = mage("a-drain-opens-on-a-hardy-monster", 300.0);
+    // Only a rule fought with Life Magic beside War drains.
+    spec.files = vec![(
+        "auto-combat.toml".into(),
+        "[[monster]]\nstyle = \"drain\"\n".into(),
+    )];
     // Drain Health Other VI, of Life Magic, filed with the drains and cast at its target.
     spec.prepare = Some(|r| {
         r.with_spells(&[(DRAIN_HEALTH, "Drain Health Other VI", 2)], true)
@@ -591,8 +609,8 @@ fn corpse_that_never_opens(pace: &Pace) -> Report {
     sim.finish()
 }
 
-fn two_slots_kept_free(pace: &Pace) -> Report {
-    let mut spec = fighter("two-slots-kept-free");
+fn looting_stops_short_of_the_swap_slots(pace: &Pace) -> Report {
+    let mut spec = fighter("looting-stops-short-of-the-swap-slots");
     spec.files = loot_files("");
     for i in 0..98 {
         spec.objects
@@ -619,8 +637,8 @@ fn two_slots_kept_free(pace: &Pace) -> Report {
     sim.run_until(60.0, |s| !s.world.mobs.contains_key(&id));
     sim.run_for(40.0);
     let kept = sim.metrics.kept;
-    sim.check("one mote is taken", kept >= 1, format!("{kept}"));
-    sim.check("two slots stay free", kept <= 1, format!("{kept} taken"));
+    sim.check("two motes are taken", kept >= 2, format!("{kept}"));
+    sim.check("a slot stays free", kept <= 2, format!("{kept} taken"));
     sim.finish()
 }
 

@@ -1,10 +1,13 @@
 //! Small one-colour glyphs the HUD draws itself, as polygons in a unit box filled a pixel row at a
 //! time: the stance button's dove for peace, axe across a shield for melee, bow and arrow for
-//! missile, and wand and star for magic; one sword and two crossed for the dual wield hands; the AI fellow modes' sword, shield, target and cross
+//! missile, and wand and star for magic; one sword and two crossed for the dual wield hands; the
+//! attack heights' banded figure and side arrows; the AI fellow modes' sword, shield, target and cross
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
-//! filter's funnel; the Journal's information ring and treasure chest; and a Mac's modifier
-//! signs, drawn as strokes.
+//! filter's funnel; the Journal's information ring and treasure chest; the Journal tabs' quill,
+//! page, hourglass, gravestone and eye; a contract's person and map pin; the dungeon map's turning
+//! arrow; and the map's zoom magnifier and teleport portal and a Mac's modifier signs, drawn as
+//! strokes.
 
 use crate::draw::{Argb, Rect};
 use crate::ui::paint::Painter;
@@ -569,6 +572,71 @@ pub const UP_ARROW: Glyph = &[(&[(0.50, 0.16), (0.92, 0.84), (0.08, 0.84)], Tone
 /// Move down: a triangle pointing down.
 pub const DOWN_ARROW: Glyph = &[(&[(0.50, 0.84), (0.92, 0.16), (0.08, 0.16)], Tone::Light)];
 
+/// The chosen attack height's mark at its left: a triangle pointing right.
+pub const RIGHT_ARROW: Glyph = &[(&[(0.84, 0.50), (0.16, 0.92), (0.16, 0.08)], Tone::Light)];
+
+/// The chosen attack height's mark at its right: a triangle pointing left.
+pub const LEFT_ARROW: Glyph = &[(&[(0.16, 0.50), (0.84, 0.08), (0.84, 0.92)], Tone::Light)];
+
+/// The attack heights' target: a person standing, arms at the sides, in [`FIGURE_BANDS`].
+pub const FIGURE: Glyph = &[
+    // The head.
+    (
+        &[
+            (0.605, 0.125),
+            (0.591, 0.178),
+            (0.553, 0.216),
+            (0.500, 0.230),
+            (0.447, 0.216),
+            (0.409, 0.178),
+            (0.395, 0.125),
+            (0.409, 0.073),
+            (0.447, 0.034),
+            (0.500, 0.020),
+            (0.553, 0.034),
+            (0.591, 0.073),
+        ],
+        Tone::Light,
+    ),
+    // The body, arms and legs.
+    (
+        &[
+            (0.400, 0.250),
+            (0.600, 0.250),
+            (0.665, 0.268),
+            (0.700, 0.325),
+            (0.750, 0.550),
+            (0.740, 0.585),
+            (0.720, 0.595),
+            (0.685, 0.593),
+            (0.645, 0.418),
+            (0.645, 0.593),
+            (0.665, 0.918),
+            (0.655, 0.945),
+            (0.630, 0.955),
+            (0.590, 0.955),
+            (0.500, 0.680),
+            (0.410, 0.955),
+            (0.370, 0.955),
+            (0.345, 0.945),
+            (0.335, 0.918),
+            (0.355, 0.593),
+            (0.355, 0.418),
+            (0.315, 0.593),
+            (0.280, 0.595),
+            (0.260, 0.585),
+            (0.250, 0.550),
+            (0.300, 0.325),
+            (0.335, 0.268),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// Where [`FIGURE`]'s bands part, down its box: high (head, chest, upper arms) above the first,
+/// medium (belly, arms, hands, upper legs) to the second, low (lower legs, feet) below.
+pub const FIGURE_BANDS: [f32; 2] = [0.4125, 0.75];
+
 /// Loot Sorting: a backpack, its handle and flap on top and a pocket at each side, an arrow
 /// down into it.
 pub const SORT_INTO_PACKS: Glyph = &[
@@ -729,6 +797,318 @@ pub const TREASURE_CHEST: Glyph = &[
     ),
 ];
 
+/// Contracts: a quill, its feather leaning up to the right over a pen nib, its shaft drawn when
+/// there is room.
+pub const QUILL: Glyph = &[
+    (
+        &[
+            (0.28, 0.76),
+            (0.25, 0.58),
+            (0.34, 0.40),
+            (0.52, 0.22),
+            (0.74, 0.09),
+            (0.96, 0.03),
+            (0.90, 0.24),
+            (0.76, 0.44),
+            (0.58, 0.62),
+            (0.42, 0.74),
+        ],
+        Tone::Light,
+    ),
+    // The notches between the barbs.
+    (&[(0.30, 0.52), (0.40, 0.50), (0.33, 0.47)], Tone::Dark),
+    (&[(0.66, 0.53), (0.60, 0.44), (0.70, 0.47)], Tone::Dark),
+    (
+        &[(0.29, 0.71), (0.86, 0.11), (0.88, 0.14), (0.32, 0.74)],
+        Tone::Fine(false),
+    ),
+    // The nib.
+    (
+        &[
+            (0.28, 0.70),
+            (0.34, 0.76),
+            (0.10, 0.94),
+            (0.03, 0.98),
+            (0.06, 0.91),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// Notes: a page with its corner turned down and lines of writing.
+pub const PAGE: Glyph = &[
+    (
+        &[
+            (0.16, 0.03),
+            (0.62, 0.03),
+            (0.86, 0.27),
+            (0.86, 0.97),
+            (0.16, 0.97),
+        ],
+        Tone::Light,
+    ),
+    (&[(0.62, 0.03), (0.62, 0.27), (0.86, 0.27)], Tone::Dark),
+    (
+        &[(0.28, 0.38), (0.74, 0.38), (0.74, 0.46), (0.28, 0.46)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.28, 0.56), (0.74, 0.56), (0.74, 0.64), (0.28, 0.64)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.28, 0.74), (0.60, 0.74), (0.60, 0.82), (0.28, 0.82)],
+        Tone::Dark,
+    ),
+];
+
+/// Timers: an hourglass between its two bars, sand left in the top and a heap in the bottom.
+pub const HOURGLASS: Glyph = &[
+    (
+        &[(0.14, 0.02), (0.86, 0.02), (0.86, 0.12), (0.14, 0.12)],
+        Tone::Light,
+    ),
+    (
+        &[(0.14, 0.88), (0.86, 0.88), (0.86, 0.98), (0.14, 0.98)],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.22, 0.12),
+            (0.78, 0.12),
+            (0.78, 0.22),
+            (0.57, 0.50),
+            (0.78, 0.78),
+            (0.78, 0.88),
+            (0.22, 0.88),
+            (0.22, 0.78),
+            (0.43, 0.50),
+            (0.22, 0.22),
+        ],
+        Tone::Light,
+    ),
+    // The glass's hollow.
+    (
+        &[
+            (0.31, 0.19),
+            (0.69, 0.19),
+            (0.52, 0.45),
+            (0.52, 0.55),
+            (0.69, 0.81),
+            (0.31, 0.81),
+            (0.48, 0.55),
+            (0.48, 0.45),
+        ],
+        Tone::Dark,
+    ),
+    // The sand.
+    (&[(0.39, 0.31), (0.61, 0.31), (0.50, 0.45)], Tone::Light),
+    (&[(0.33, 0.81), (0.67, 0.81), (0.50, 0.63)], Tone::Light),
+];
+
+/// Deaths: a gravestone, its top rounded, a cross cut in it, on the ground.
+pub const TOMBSTONE: Glyph = &[
+    (
+        &[
+            (0.20, 0.90),
+            (0.20, 0.38),
+            (0.24, 0.23),
+            (0.34, 0.11),
+            (0.50, 0.06),
+            (0.66, 0.11),
+            (0.76, 0.23),
+            (0.80, 0.38),
+            (0.80, 0.90),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.04, 0.88), (0.96, 0.88), (0.96, 0.98), (0.04, 0.98)],
+        Tone::Light,
+    ),
+    (
+        &[(0.45, 0.22), (0.55, 0.22), (0.55, 0.68), (0.45, 0.68)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.32, 0.34), (0.68, 0.34), (0.68, 0.44), (0.32, 0.44)],
+        Tone::Dark,
+    ),
+];
+
+/// Sense: an open eye, its iris dark round a light pupil.
+pub const EYE: Glyph = &[
+    (
+        &[
+            (0.02, 0.50),
+            (0.14, 0.35),
+            (0.30, 0.24),
+            (0.50, 0.20),
+            (0.70, 0.24),
+            (0.86, 0.35),
+            (0.98, 0.50),
+            (0.86, 0.65),
+            (0.70, 0.76),
+            (0.50, 0.80),
+            (0.30, 0.76),
+            (0.14, 0.65),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.71, 0.50),
+            (0.68, 0.60),
+            (0.60, 0.68),
+            (0.50, 0.71),
+            (0.40, 0.68),
+            (0.32, 0.60),
+            (0.29, 0.50),
+            (0.32, 0.40),
+            (0.39, 0.32),
+            (0.50, 0.29),
+            (0.60, 0.32),
+            (0.68, 0.39),
+        ],
+        Tone::Dark,
+    ),
+    (
+        &[
+            (0.58, 0.50),
+            (0.56, 0.56),
+            (0.50, 0.58),
+            (0.44, 0.56),
+            (0.42, 0.50),
+            (0.44, 0.44),
+            (0.50, 0.42),
+            (0.56, 0.44),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// A contact: a person's head over their shoulders.
+pub const PERSON: Glyph = &[
+    (
+        &[
+            (0.72, 0.27),
+            (0.69, 0.38),
+            (0.61, 0.46),
+            (0.50, 0.49),
+            (0.39, 0.46),
+            (0.31, 0.38),
+            (0.28, 0.27),
+            (0.31, 0.16),
+            (0.39, 0.08),
+            (0.50, 0.05),
+            (0.61, 0.08),
+            (0.69, 0.16),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.08, 0.98),
+            (0.10, 0.80),
+            (0.18, 0.66),
+            (0.32, 0.58),
+            (0.50, 0.56),
+            (0.68, 0.58),
+            (0.82, 0.66),
+            (0.90, 0.80),
+            (0.92, 0.98),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// A place: a map pin, round over its point, with a hole through it.
+pub const PIN: Glyph = &[
+    (
+        &[
+            (0.21, 0.53),
+            (0.18, 0.43),
+            (0.18, 0.31),
+            (0.21, 0.20),
+            (0.29, 0.12),
+            (0.39, 0.06),
+            (0.50, 0.04),
+            (0.61, 0.06),
+            (0.71, 0.12),
+            (0.79, 0.20),
+            (0.82, 0.31),
+            (0.82, 0.43),
+            (0.79, 0.54),
+            (0.50, 0.98),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.62, 0.37),
+            (0.58, 0.45),
+            (0.50, 0.49),
+            (0.42, 0.45),
+            (0.38, 0.37),
+            (0.42, 0.29),
+            (0.50, 0.25),
+            (0.58, 0.29),
+        ],
+        Tone::Dark,
+    ),
+];
+
+/// Rotate: one arrow turning clockwise round most of a ring, its head at the top pointing on round.
+pub const TURN: Glyph = &[
+    (
+        &[
+            (0.846, 0.340),
+            (0.886, 0.436),
+            (0.900, 0.540),
+            (0.886, 0.644),
+            (0.846, 0.740),
+            (0.783, 0.823),
+            (0.700, 0.886),
+            (0.604, 0.926),
+            (0.500, 0.940),
+            (0.396, 0.926),
+            (0.300, 0.886),
+            (0.217, 0.823),
+            (0.154, 0.740),
+            (0.114, 0.644),
+            (0.100, 0.540),
+            (0.114, 0.436),
+            (0.154, 0.340),
+            (0.217, 0.257),
+            (0.271, 0.212),
+            (0.351, 0.327),
+            (0.316, 0.356),
+            (0.275, 0.410),
+            (0.249, 0.473),
+            (0.240, 0.540),
+            (0.249, 0.607),
+            (0.275, 0.670),
+            (0.316, 0.724),
+            (0.370, 0.765),
+            (0.433, 0.791),
+            (0.500, 0.800),
+            (0.567, 0.791),
+            (0.630, 0.765),
+            (0.684, 0.724),
+            (0.725, 0.670),
+            (0.751, 0.607),
+            (0.760, 0.540),
+            (0.751, 0.473),
+            (0.725, 0.410),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.162, 0.057), (0.573, 0.086), (0.460, 0.483)],
+        Tone::Light,
+    ),
+];
+
 /// Lines drawn a stroke wide, each a run of points in a unit box.
 pub type Strokes = &'static [&'static [(f32, f32)]];
 
@@ -789,6 +1169,86 @@ pub const COMMAND_KEY: Strokes = &[
         (0.92, 0.92),
         (0.92, 0.66),
         (0.66, 0.66),
+    ],
+];
+
+/// Zoom: a magnifying glass, its lens at the top left and its handle running down to the right.
+pub const MAGNIFIER: Strokes = &[
+    &[
+        (0.67, 0.4),
+        (0.649, 0.503),
+        (0.591, 0.591),
+        (0.503, 0.649),
+        (0.4, 0.67),
+        (0.297, 0.649),
+        (0.209, 0.591),
+        (0.151, 0.503),
+        (0.13, 0.4),
+        (0.151, 0.297),
+        (0.209, 0.209),
+        (0.297, 0.151),
+        (0.4, 0.13),
+        (0.503, 0.151),
+        (0.591, 0.209),
+        (0.649, 0.297),
+        (0.67, 0.4),
+    ],
+    &[(0.60, 0.60), (0.90, 0.90)],
+    &[(0.64, 0.58), (0.92, 0.86)],
+    &[(0.58, 0.64), (0.86, 0.92)],
+];
+
+/// Teleport: a swirling portal, two arms winding into its middle.
+pub const PORTAL: Strokes = &[
+    &[
+        (0.93, 0.5),
+        (0.892, 0.634),
+        (0.815, 0.743),
+        (0.711, 0.819),
+        (0.593, 0.854),
+        (0.475, 0.85),
+        (0.37, 0.808),
+        (0.288, 0.738),
+        (0.236, 0.649),
+        (0.218, 0.553),
+        (0.232, 0.461),
+        (0.273, 0.384),
+        (0.333, 0.329),
+        (0.404, 0.298),
+        (0.476, 0.294),
+        (0.541, 0.313),
+        (0.591, 0.35),
+        (0.622, 0.397),
+        (0.634, 0.448),
+        (0.628, 0.495),
+        (0.607, 0.532),
+        (0.578, 0.555),
+        (0.547, 0.565),
+    ],
+    &[
+        (0.07, 0.5),
+        (0.108, 0.366),
+        (0.185, 0.257),
+        (0.289, 0.181),
+        (0.407, 0.146),
+        (0.525, 0.15),
+        (0.63, 0.192),
+        (0.712, 0.262),
+        (0.764, 0.351),
+        (0.782, 0.447),
+        (0.768, 0.539),
+        (0.727, 0.616),
+        (0.667, 0.671),
+        (0.596, 0.702),
+        (0.524, 0.706),
+        (0.459, 0.687),
+        (0.409, 0.65),
+        (0.378, 0.603),
+        (0.366, 0.552),
+        (0.372, 0.505),
+        (0.393, 0.468),
+        (0.422, 0.445),
+        (0.453, 0.435),
     ],
 ];
 
@@ -860,8 +1320,51 @@ pub fn draw_edged(
     }
 }
 
+/// Draw [`FIGURE`] over `r` with its band `lit` (0 high, 1 medium, 2 low) in `lit_colour`, the
+/// others in `colour`, a `dark` row where the bands part and a one-pixel `dark` edge round it.
+pub fn draw_figure(
+    p: &mut Painter<'_>,
+    r: Rect,
+    lit: Option<usize>,
+    (colour, lit_colour, dark): (Argb, Argb, Argb),
+) {
+    let side = r.w.min(r.h);
+    let x0 = r.x + (r.w - side) / 2.0;
+    let y0 = r.y + (r.h - side) / 2.0;
+    let at = |pts: &[(f32, f32)], dx: f32, dy: f32| -> Vec<(f32, f32)> {
+        pts.iter()
+            .map(|(x, y)| (x0 + x * side + dx, y0 + y * side + dy))
+            .collect()
+    };
+    for (pts, _) in FIGURE {
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            fill(p, &at(pts, dx, dy), dark);
+        }
+    }
+    let parts = FIGURE_BANDS.map(|b| (y0 + b * side).round());
+    let colour_at = |y: f32| {
+        if parts.contains(&y) {
+            return dark;
+        }
+        let band = parts.iter().filter(|&&part| y > part).count();
+        if lit == Some(band) {
+            lit_colour
+        } else {
+            colour
+        }
+    };
+    for (pts, _) in FIGURE {
+        fill_rows(p, &at(pts, 0.0, 0.0), &colour_at);
+    }
+}
+
 /// Fill the polygon `pts` (screen pixels), a pixel row at a time, sampled at each row's middle.
 fn fill(p: &mut Painter<'_>, pts: &[(f32, f32)], colour: Argb) {
+    fill_rows(p, pts, &|_| colour);
+}
+
+/// [`fill`] with each row's colour from `colour_at` its top.
+fn fill_rows(p: &mut Painter<'_>, pts: &[(f32, f32)], colour_at: &dyn Fn(f32) -> Argb) {
     let top = pts.iter().map(|q| q.1).fold(f32::MAX, f32::min).floor();
     let bottom = pts.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil();
     let mut y = top;
@@ -878,7 +1381,7 @@ fn fill(p: &mut Painter<'_>, pts: &[(f32, f32)], colour: Argb) {
         for [l, r] in xs.as_chunks::<2>().0 {
             let (l, r) = (l.round(), r.round());
             if r > l {
-                p.fill(Rect::new(l, y, r - l, 1.0), colour);
+                p.fill(Rect::new(l, y, r - l, 1.0), colour_at(y));
             }
         }
         y += 1.0;

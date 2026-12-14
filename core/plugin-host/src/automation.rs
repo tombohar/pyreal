@@ -16,35 +16,43 @@
 //! clients on the machine: each client says where its character is, its vitals and its buffs on
 //! the host's local peers once a second, under the name [`NATIVE`], which no plugin hears.
 //!
-//! Buff Others hears the tells in each frame's chat and sees the players in sight
-//! ([`buff_others`](mod@buff_others)); its replies go out as tell lines within the chat limits, and its post and
-//! switch are kept per character between logins.
-//!
 //! Every other switch, the rows' toggles and the pause are kept per character too ([`kept`]):
 //! asked again through the gate at the next login, all off after Stop All or Panic, and paused
 //! after the watchdog's stop.
 //!
-//! The Shop ([`shop`](mod@shop)) hears the same tells, reads the pack and the trade window, keeps its
-//! prices and ledger per character, and hides the compact lines of a shop window between two
-//! Pyreal clients; the buyer's side of that window runs here too.
+//! The buyer's side of a shop window between two Pyreal clients runs here too
+//! ([`shop`](mod@shop)), hiding its compact lines from chat.
 
+pub mod ammo_words;
+mod areas;
+pub mod auto_vendor;
+pub mod autotrade;
 pub mod away;
-pub mod buff_others;
-pub mod claude;
 pub mod combat;
 mod deaths;
+pub mod dun_explore;
+mod dun_nav_to;
+pub mod dun_patrol;
+pub mod dun_routes;
+pub mod dun_sidecar;
+pub mod fellow;
 pub mod files;
+pub mod hazard_words;
 pub mod hunt;
 pub mod inventory;
 pub mod items;
 pub mod kept;
+pub mod knobs;
 pub mod loot_edit;
 pub mod metas;
 pub mod metawords;
+pub mod navwords;
+pub mod pets;
+mod pickup;
 pub mod recall;
 pub mod route_edit;
+pub mod scribe;
 pub mod shop;
-pub mod spend;
 mod walks;
 pub mod weakness;
 
@@ -55,11 +63,11 @@ use std::time::Duration;
 
 use pyreal_assets::tables::{SpellBase, SpellTable};
 use pyreal_automation::{
-    follow_and_assist, Action, ActionId, Aim, AutoBuff, AutoHeal, AutoLoot, AutoSell, Automation,
-    Body, BuffSettings, Catalogue, Character, Clock, Command, Effect, FamilyKey, FollowSettings,
+    follow_and_assist, Action, ActionId, Aim, AutoBuff, AutoHeal, AutoSell, Automation, Body,
+    BuffSettings, Catalogue, Character, Clock, Command, Effect, FamilyKey, FollowSettings,
     HealSettings, InputKind, Item, KitRules, Log, ManaSource, Mark, Mate, MateBuff, Method,
-    Observation, Party, Place, Restorative, RestorativeKind, School, Settings, Signal, Skill,
-    Spell, Spellbook, Stance, Status, Vital, VitalEffect, VitalSpell, Vitals, World,
+    Observation, Party, Place, Restorative, RestorativeKind, RynthLoot, School, Settings, Signal,
+    Skill, Spell, Spellbook, Stance, Status, Vital, VitalEffect, VitalSpell, Vitals, World,
 };
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::{BotFeature, PolicyOrigin, Value, WorldPolicy};
@@ -161,11 +169,14 @@ pub const NATIVE: &str = "native automation";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     Pause,
+    /// A typed stop command, or the meta's (`by_meta`): a pause whose line says who asked
+    /// (RynthAi's MacroStopWho).
+    PauseByCommand {
+        by_meta: bool,
+    },
     /// Pause for this many seconds; it resumes by itself.
     PauseFor(u32),
     Resume,
-    /// End the player's hold now (the Automation tab's Go).
-    HandBack,
     StopAll,
     Panic,
     Switch(BotFeature, bool),
@@ -186,13 +197,11 @@ pub struct ClientWorld {
     pub(crate) halted: bool,
     /// The halt stops the engine's action in flight for another: its attack is aborted too.
     pub(crate) cancelled: bool,
+    /// The engine's actions that had no answer in its time, for the host's queue to let go of.
+    pub(crate) timed_out: Vec<ActionId>,
     pub(crate) peace: bool,
     pub(crate) told: Vec<String>,
     pub(crate) log_out: bool,
-    /// Requests for Claude this tick, for the courier.
-    pub(crate) claude_out: Vec<pyreal_automation::ai::Outgoing>,
-    /// A courier is installed, so requests can go.
-    reaches_claude: bool,
     /// The watchdog asked to get unstuck, or to go back to a place.
     pub(crate) unstick: bool,
     pub(crate) go_to: Option<Place>,
@@ -224,31 +233,8 @@ pub enum LootChange {
     /// The loot profile, a file in `loot/`; `None` loots by the Keep marks only.
     Profile(Option<String>),
     Fellows(bool),
-    Chests(bool),
-    Salvage(bool),
     CombineBags(bool),
     Tidy(bool),
-    /// Keep scrolls of unknown spells the character can't learn yet.
-    KeepUnlearned(bool),
-    /// Loot the level VIII components unknown spells need.
-    ViiiComponents(bool),
-    /// Corpses and chests within this many metres.
-    Range(u32),
-}
-
-/// A change to Auto-Sell's settings from its row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SellChange {
-    Junk(bool),
-    /// Sell what the loot profile says to sell.
-    Profile(bool),
-    /// Go when this many slots or fewer are free.
-    FreeSlots(u32),
-    /// Carry `count` of the ware `name`; 0 takes it off the restock list.
-    Restock {
-        name: String,
-        count: u32,
-    },
 }
 
 /// Auto-Heal's settings as they are in force, for the window.
@@ -258,7 +244,7 @@ pub struct HealInForce {
     pub lines: Vec<(&'static str, u32)>,
     /// With the failsafe, Lifestone Recall is cast too.
     pub failsafe_recall: bool,
-    /// No recharge for now: health, stamina and mana.
+    /// Held recharges (Replenish Vitals): health, stamina and mana.
     pub held: [bool; 3],
 }
 
@@ -266,27 +252,21 @@ pub struct HealInForce {
 #[derive(Debug, Default)]
 struct InForce {
     heal: HealSettings,
-    /// No recharge for now: health, stamina and mana. Never kept.
+    /// Held recharges (Replenish Vitals): health, stamina and mana. Never kept.
     held: [bool; 3],
     buff: BuffSettings,
 }
 
-/// Buff Others' share of the host: what is kept per character, the settings asked from the
-/// window, and its tell lines.
+/// Settings asked of the engine for the next tick, and the chat limit its lines keep to, as a
+/// plugin's do.
 #[derive(Debug, Default)]
-struct BuffHost {
-    kept: buff_others::Kept,
-    /// What the file holds now.
-    written: buff_others::Kept,
-    /// It is kept in the character's file, there being a settings folder.
-    keeps: bool,
-    /// A vendor is set, so the pack is read for restocking.
-    restocks: bool,
-    /// Settings asked from the window, for the next tick.
+struct Asked {
     options: Vec<(BotFeature, String, String)>,
-    /// The chat limit the engine's lines keep to, as a plugin's do.
     pace: Option<pyreal_plugin_api::pace::Pace>,
 }
+
+/// Why a chat line of the engine's did not go.
+const CHAT_LIMIT: &str = "the chat limit is reached";
 
 impl ClientWorld {
     fn new() -> Self {
@@ -298,17 +278,34 @@ impl ClientWorld {
             outbox: Vec::new(),
             halted: false,
             cancelled: false,
+            timed_out: Vec::new(),
             peace: false,
             told: Vec::new(),
             log_out: false,
-            claude_out: Vec::new(),
-            reaches_claude: false,
             unstick: false,
             go_to: None,
             recall_way: recall::Way::Off,
             recall_asked: false,
         }
     }
+}
+
+/// Whether another player could have written the line, so the looter must not act on it.
+fn players_words(ty: u8, body: &str) -> bool {
+    use pyreal_client_model::chat::text_type as t;
+    matches!(
+        u32::from(ty),
+        t::SPEECH
+            | t::SPEECH_DIRECT
+            | t::SPEECH_DIRECT_SEND
+            | t::CHANNEL
+            | t::CHANNEL_SEND
+            | t::SOCIAL
+            | t::SOCIAL_SEND
+            | t::EMOTE
+            | t::ALLEGIANCE
+            | t::FELLOWSHIP
+    ) || body.contains(", \"")
 }
 
 impl World for ClientWorld {
@@ -328,19 +325,20 @@ impl World for ClientWorld {
         self.obs.signals.clear();
         self.obs.combat.clear();
         self.obs.fight_lines.clear();
-        self.obs.tells.clear();
+        self.obs.loot_lines.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
-        self.obs.claude.clear();
+        self.obs.pet_lines.clear();
+        self.obs.craft_lines.clear();
         self.obs.journeys.clear();
         o
     }
 
     fn send(&mut self, action: &Action<Command>) -> Result<ActionId, String> {
         if let Body::Line(l) = &action.body {
-            // Buff Others and the Shop speak by tell; only the Shop's advert says a line aloud.
-            if !buff_others::tell_line_ok(l) && !shop::say_line_ok(l) {
-                return Err("only a tell to a player or the shop's advert goes out".into());
+            // A route's lines go out as a tell or as one line said aloud.
+            if !tell_line_ok(l) && !say_line_ok(l) {
+                return Err("only a tell to a player or a line said aloud goes out".into());
             }
         }
         self.next_id += 1;
@@ -356,6 +354,10 @@ impl World for ClientWorld {
     fn cancel(&mut self, _id: ActionId) {
         self.halted = true;
         self.cancelled = true;
+    }
+
+    fn timed_out(&mut self, id: ActionId) {
+        self.timed_out.push(id);
     }
 
     fn peace(&mut self) {
@@ -394,14 +396,30 @@ impl World for ClientWorld {
     fn tell(&mut self, line: &str) {
         self.told.push(line.to_owned());
     }
+}
 
-    fn ask_claude(&mut self, request: &pyreal_automation::ai::Outgoing) -> Result<(), String> {
-        if !self.reaches_claude {
-            return Err("This client can't reach Claude.".into());
-        }
-        self.claude_out.push(request.clone());
-        Ok(())
-    }
+/// A tell line from the engine, checked before it goes: `/t Name, words` to a plain name, one
+/// line within the chat limit.
+fn tell_line_ok(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("/t ") else {
+        return false;
+    };
+    let Some((name, text)) = rest.split_once(", ") else {
+        return false;
+    };
+    shop::tellable(name) && !text.trim().is_empty() && pyreal_plugin_api::pace::chat_line_fits(line)
+}
+
+/// A line said aloud, checked before it goes: `/s` and one line of at most 200 characters, with
+/// nothing that starts another command.
+fn say_line_ok(line: &str) -> bool {
+    let Some(text) = line.strip_prefix("/s ") else {
+        return false;
+    };
+    !text.trim().is_empty()
+        && text.chars().count() <= 200
+        && !text.chars().any(char::is_control)
+        && !text.trim_start().starts_with(['/', '@'])
 }
 
 /// The spell table's spells that last, as the engine's catalogue: each spell's family (its
@@ -431,6 +449,15 @@ pub fn catalogue_with_burn(
             comps.extend(b.comps.iter().copied());
             spells.push(s);
         }
+    }
+    let shared: Vec<Spell> = table
+        .spells
+        .iter()
+        .filter(|(_, b)| is_fellowship(b))
+        .filter_map(|(id, b)| lasting_spell(*id, b))
+        .collect();
+    for b in shared.iter().filter_map(|s| table.spells.get(&s.id)) {
+        comps.extend(b.comps.iter().copied());
     }
     let shape = |text: &str| -> String {
         text.chars()
@@ -489,10 +516,17 @@ pub fn catalogue_with_burn(
         .iter()
         .filter_map(|(id, b)| other_vital_spell_of(*id, b))
         .collect();
+    let dispels: Vec<pyreal_automation::heal::DispelSpell> = table
+        .spells
+        .iter()
+        .filter_map(|(id, b)| dispel_spell_of(*id, b))
+        .collect();
     for b in vitals
         .iter()
         .chain(&others)
-        .filter_map(|v| table.spells.get(&v.id))
+        .map(|v| v.id)
+        .chain(dispels.iter().map(|d| d.id))
+        .filter_map(|id| table.spells.get(&id))
     {
         comps.extend(b.comps.iter().copied());
     }
@@ -510,6 +544,13 @@ pub fn catalogue_with_burn(
         .with_burn(burn)
         .with_vital_spells(vitals)
         .with_other_vital_spells(others)
+        .with_dispels(dispels)
+        .with_fellowship_spells(shared)
+}
+
+/// A spell that reaches a whole fellowship.
+fn is_fellowship(b: &SpellBase) -> bool {
+    b.bitfield & pyreal_client_model::magic::spell_index::FELLOWSHIP_SPELL != 0
 }
 
 /// One spell table row as a spell Follow and Assist casts on its leader: a Life Magic boost cast
@@ -558,12 +599,35 @@ pub fn vital_spell_of(id: u32, b: &SpellBase) -> Option<VitalSpell> {
     })
 }
 
+/// One spell table row as Cast Dispel Self's spell: [`pyreal_automation::heal::DISPEL_SPELL`].
+#[must_use]
+pub fn dispel_spell_of(id: u32, b: &SpellBase) -> Option<pyreal_automation::heal::DispelSpell> {
+    b.name
+        .trim()
+        .eq_ignore_ascii_case(pyreal_automation::heal::DISPEL_SPELL)
+        .then(|| pyreal_automation::heal::DispelSpell {
+            id,
+            name: b.name.trim().to_owned(),
+            difficulty: u32::try_from(b.power.max(0)).unwrap_or(0),
+            mana: u32::try_from(b.base_mana.max(0)).unwrap_or(0),
+        })
+}
+
 /// A spell's level, I to VIII, from its power component as the spell bar shows it.
 pub(crate) fn level_of(b: &SpellBase) -> u32 {
     let power = pyreal_rules::magic::scarab_power_level(
         pyreal_client_contract::spellbook::power_component(b.raw_comps[0], b.comp_key),
     );
     pyreal_rules::magic::spell_level_by_rough_heuristic(power)
+}
+
+/// A settings file's `level_skills`: the skill each spell level asks for, level I first. None
+/// unless it holds eight whole numbers.
+pub(crate) fn spell_levels(doc: &toml::Table) -> Option<pyreal_automation::SpellLevels> {
+    let list = doc.get("level_skills")?.as_array()?;
+    let numbers: Option<Vec<i64>> = list.iter().map(toml::Value::as_integer).collect();
+    let words: Vec<String> = numbers?.iter().map(|n| n.max(&0).to_string()).collect();
+    pyreal_automation::SpellLevels::parse(&words.join(" ")).ok()
 }
 
 /// What the client's last appraisal of item `id` says is on it: the enchantments on it and, while
@@ -613,9 +677,17 @@ fn unenchantable(world: &pyreal_client_model::World, id: ObjectId) -> bool {
 /// One spell table row as the engine's spell, when it is an enchantment of a school.
 #[must_use]
 pub fn spell_of(id: u32, b: &SpellBase) -> Option<Spell> {
+    // A fellowship's are kept apart, in no family.
+    if is_fellowship(b) {
+        return None;
+    }
+    lasting_spell(id, b)
+}
+
+fn lasting_spell(id: u32, b: &SpellBase) -> Option<Spell> {
     use pyreal_client_model::magic::spell_index;
-    // Enchantments only: a buff that lasts (not a fellowship's, not a boost or a bolt).
-    if b.meta_spell_type != 1 || b.bitfield & spell_index::FELLOWSHIP_SPELL != 0 {
+    // Enchantments only: a buff that lasts (not a boost or a bolt).
+    if b.meta_spell_type != 1 {
         return None;
     }
     let school = School::from_table(b.school)?;
@@ -655,7 +727,8 @@ pub fn spell_of(id: u32, b: &SpellBase) -> Option<Spell> {
 
 /// Auto-Buff's settings for the character, from its `[auto_buff]` table: `profile`,
 /// `rebuff_minutes`, `idle_minutes`, `refresh_minutes`, `items`, `cast_over_item_buffs`,
-/// `swap_to_caster`, `[[profiles]]` with `name` and `families`, `[recharge]` with `on`,
+/// `swap_to_caster`, `recast_dispelled`, `skip_unusable`, `cast_interval_ms`,
+/// `use_buff_items`, `fellowship_buffs`, `[[profiles]]` with `name` and `families`, `[recharge]` with `on`,
 /// `below_percent` and `sources`, `extra` and `skip` families, and `[[item]]` rows of `name` or
 /// `id`, `families` and `never`.
 #[must_use]
@@ -694,6 +767,9 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     if let Some(m) = int(&doc, "max_level") {
         s.max_level = u32::try_from(m.clamp(1, 8)).ok();
     }
+    if let Some(levels) = spell_levels(&doc) {
+        s.levels = Some(levels);
+    }
     if let Some(b) = doc.get("items").and_then(toml::Value::as_bool) {
         s.items = b;
     }
@@ -705,6 +781,17 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     }
     if let Some(b) = doc.get("swap_to_caster").and_then(toml::Value::as_bool) {
         s.swap_to_caster = b;
+    }
+    let flag = |k: &str, d: bool| doc.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
+    s.recast_dispelled = flag("recast_dispelled", s.recast_dispelled);
+    s.skip_unusable = flag("skip_unusable", s.skip_unusable);
+    s.use_items = flag("use_buff_items", s.use_items);
+    if let Some(n) = int(&doc, "make_rations_below") {
+        s.make_rations_below = u32::try_from(n.clamp(0, 100)).unwrap_or(5);
+    }
+    s.fellowship = flag("fellowship_buffs", s.fellowship);
+    if let Some(ms) = int(&doc, "cast_interval_ms") {
+        s.cast_interval = Duration::from_millis(u64::try_from(ms.clamp(100, 1500)).unwrap_or(400));
     }
     if let Some(list) = doc.get("profiles").and_then(toml::Value::as_array) {
         for p in list.iter().filter_map(toml::Value::as_table) {
@@ -805,8 +892,10 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
 /// Auto-Heal's settings for the character, from its `[auto_heal]` table: `health_below`,
 /// `stamina_below` and `mana_below` in percent (the fight lines), the `_idle_below` and
 /// `_emergency_below` lines of each, `stamina_to_health_below`, `stamina_to_health_stamina` and
-/// `restam_to` in percent, `swap_to_caster`, `failsafe`, `failsafe_recall`, `methods` (an order of "kits", "spells", "potions"
-/// and "food"), `min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
+/// `restam_to` in percent, `swap_to_caster`, `kits_in_magic`, `weapons_back`, `cast_dispel_self`,
+/// `use_dispel_items`, `failsafe`, `failsafe_recall`,
+/// `methods` (an order of "kits", "spells", "potions" and "food"), `min_chance` and
+/// `stamina_kit_min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
 /// potions and food to use first, `health_others_below`, `stamina_others_below` and
 /// `mana_others_below` in percent (Heal, Re-stam and Infuse Others; 0 off) and
 /// `recovery_retry_ms` (1000 to 5000). A file without the newer keys keeps their defaults.
@@ -861,6 +950,12 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
     }
     for (key, on) in [
         ("swap_to_caster", &mut s.swap_to_caster),
+        ("use_potions", &mut s.use_potions),
+        ("kits_in_magic", &mut s.kits_in_magic),
+        ("peace_for_kits", &mut s.peace_for_kits),
+        ("weapons_back", &mut s.weapons_back),
+        ("cast_dispel_self", &mut s.cast_dispel_self),
+        ("use_dispel_items", &mut s.use_dispel_items),
         ("failsafe", &mut s.failsafe),
         ("failsafe_recall", &mut s.failsafe_recall),
     ] {
@@ -870,6 +965,9 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
     }
     if let Some(p) = percent("min_chance") {
         s.min_chance = p;
+    }
+    if let Some(p) = percent("stamina_kit_min_chance") {
+        s.stamina_kit_min_chance = p;
     }
     if let Some(m) = doc.get("skill_margin").and_then(toml::Value::as_integer) {
         s.skill_margin = u32::try_from(m.clamp(0, 200)).unwrap_or(20);
@@ -941,12 +1039,15 @@ pub struct Native {
     clock: Arc<dyn Clock>,
     /// The host's action ids of the engine's actions still queued or out, and the engine's.
     in_flight: BTreeMap<i64, ActionId>,
+    /// The route leg last handed to the navigation: the host's id and the engine's.
+    leg_walk: Option<(i64, ActionId)>,
     /// Where floors hurt the character since the travel was last told.
-    hazards_hurt: Vec<Position>,
     /// The rooms found of each dungeon, by landblock, and the search under way: its dungeon and
     /// when it was asked. A search holds no action and nothing stops it.
     rooms_found: BTreeMap<u16, Arc<pyreal_automation::hunt::Rooms>>,
     rooms_asking: Option<(u16, f64)>,
+    /// A route's chat lines that are no bot's command, to go where a typed line goes.
+    route_lines: Vec<String>,
     /// The walks the area hunt weighs monsters by, being found.
     walks: walks::WalkAsking,
     /// Answers the host settled since the last tick.
@@ -963,12 +1064,28 @@ pub struct Native {
     /// The character's deaths since it logged in.
     deaths: deaths::DeathCount,
     hurt_at: Option<f64>,
+    /// When a cast none of automation's was last seen under way: the player's.
+    player_cast_at: Option<f64>,
+    /// Items automation sent out of the main pack since the shell last asked.
+    moved_out: Vec<u32>,
     /// Requests asked since the last tick, each carried out once.
     asks: Vec<Ask>,
     /// The frame clock the engine reads, set each frame; none when it was given another.
     frames: Option<Arc<FrameClock>>,
     /// Auto-Loot's and Auto-Sell's share of the frames.
     pub looting: inventory::Looting,
+    /// Level VIII scroll crafting.
+    scribe: scribe::Desk,
+    /// What the Rynth looter's chest looter is at.
+    chest_shown: pyreal_automation::ChestShown,
+    salvage_shown: pyreal_automation::SalvageShown,
+    /// VTank's LootFellowCorpses and LootAllCorpses as a meta last set them, which together
+    /// make the looter's Loot From.
+    vtank_loot_from: (Option<bool>, Option<bool>),
+    /// RynthAi's watch on a character busy long after its fight ended (`AnimStuckWatch`).
+    anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch,
+    /// AutoVendor: its settings, its run at the open vendor and its command words.
+    vendoring: auto_vendor::Vendoring,
     /// The loot editor's profiles and its test.
     loot_edit: loot_edit::Desk,
     /// Changes when Auto-Loot's or Auto-Sell's settings do; no two engines share one.
@@ -1002,23 +1119,39 @@ pub struct Native {
     pub tested: Vec<String>,
     /// The Auto-Combat tab is shown: the field is built while Auto-Combat is off too.
     pub page_shown: bool,
-    buff: BuffHost,
+    /// What the client was sent of each pet essence, read with the field.
+    pet_reads: Vec<pyreal_automation::combat::stats::PetReads>,
+    /// The pet out and its time left.
+    pet_life: Option<pets::PetLife>,
+    /// What `/ra pets` asked of the Pets tab's window.
+    pets_window: Option<String>,
+    /// `/ra ammo show` asked for the Settings window at its Combat tab.
+    ammo_window: bool,
+    asked_options: Asked,
     /// Whether Auto-Buff has a buff due now, for a meta's NeedToBuff.
     buff_need: pyreal_automation::BuffNeed,
     /// A meta asked NeedToBuff: the character is read for it though nothing is switched on.
     need_asked: std::sync::atomic::AtomicBool,
-    shop: ShopHost,
-    /// When the players in sight were last read (frame time).
-    people_at: Option<f64>,
-    /// Buff Others' AI answers: the key's state, the limits and the spend.
-    pub ai: pyreal_automation::buff_others::AiHandle,
-    /// The courier's key version last told to the bridge.
-    key_version: u64,
-    /// The owner's spend, shared with every Pyreal on this computer through the settings folder.
-    spend: Option<spend::SharedSpend>,
-    /// The Shop's AI answers, on the same key, settings and spend.
-    pub shop_ai: pyreal_automation::shop::ai::ShopAiHandle,
-    shop_spend: Option<spend::SharedSpend>,
+    /// The buffs left out were asked for: said once the character is read.
+    left_out_asked: bool,
+    pickup: pickup::Pickup,
+    fellow: fellow::Fellow,
+    /// The shop window opened on another player's shop.
+    browsing: Option<shop::Browsing>,
+    autotrade: autotrade::AutoTrade,
+    /// Dead, or stopped by Staying Safe, at the last frame.
+    downed: bool,
+    /// Hunting a route was on at the last frame.
+    routing: bool,
+    /// RynthAi's Dungeon Patrol: the patrol laid by the travel and walked as Hunting a route.
+    pub dun_patrol: dun_patrol::DunPatrol,
+    /// RynthAi's Dungeon Explore: every room walked once, laid by the travel.
+    pub dun_explore: dun_explore::DunExplore,
+    /// Hunt On Login (RynthAi's Patrol On Login with it) waits for the character's place, which
+    /// says whether it patrols a dungeon or hunts outdoors.
+    login_start: bool,
+    /// When the objects were last looked through for lava and acid pools (frame time).
+    hazards_seen_at: Option<f64>,
     /// Keep Hunting While I Am Away: the engine's hold on it and the client's share.
     pub away: pyreal_automation::AwayHandle,
     pub away_host: away::AwayHost,
@@ -1029,24 +1162,21 @@ pub struct Native {
     /// The lifestone recall low components asked for, tried until it lands.
     lifestone: Option<recall::Tries>,
     /// Hunting a route, an area or a dungeon's rooms: the engine's hold on it, Where to Hunt's
-    /// settings, why the route could not be read, and the route being recorded.
+    /// settings, and why the route could not be read.
     pub hunt: pyreal_automation::HuntHandle,
     pub where_to_hunt: hunt::WhereToHunt,
     pub route_trouble: Option<String>,
-    pub recorder: Option<hunt::Recorder>,
-    /// What the last recording came to, for the window.
-    pub recorded: Option<String>,
     /// The route open in the Navigation window, the object selected in the game as it saw it,
-    /// and the dungeon whose rooms it waits for to make a route of them.
+    /// and the dungeon of the patrol's lap it was last given.
     pub route_edit: route_edit::RouteEdit,
     nav_picked: Option<route_edit::Picked>,
-    nav_dungeon_route: Option<u16>,
+    nav_lap_landblock: Option<u16>,
+    /// RynthAi's dungeon route maker (`/ra dunroute`, `/ra dunpatrol-save`).
+    pub dun_routes: dun_routes::DunRoutes,
+    /// RynthAi's `/ra dunnav-to` and its walk-only trip.
+    dun_nav_to: dun_nav_to::DunNavTo,
     /// RynthAi's recall spells with their names in the world's spell table, once it is read.
     pub nav_recalls: Vec<(u32, String)>,
-    /// The way of hunting Test Mode turned on, to turn off with it.
-    test_switched: Option<BotFeature>,
-    /// Test Mode's switches, carried out as the player's are but never kept.
-    quiet: Vec<Ask>,
     /// The switches, toggles and pause kept in `[kept.automation]`, and what the file holds.
     kept: kept::Kept,
     kept_written: kept::Kept,
@@ -1071,27 +1201,11 @@ impl std::fmt::Debug for Native {
     }
 }
 
-/// The Shop's share of the host: what is kept per character, its files, the trades the server
-/// finished, and the buyer's side of a shop window.
-#[derive(Debug, Default)]
-struct ShopHost {
-    kept: shop::Kept,
-    written: shop::Kept,
-    /// There is a character's file to keep it in.
-    keeps: bool,
-    ledger_file: Option<PathBuf>,
-    /// The stock as last written to the `[shop]` table.
-    prices_written: Option<toml::Value>,
-    /// Sales since it was turned on that are in the ledger file.
-    sold_written: u32,
-    /// Trades the server finished since login.
-    completed: u32,
-    /// The shop window opened on another player's shop.
-    browsing: Option<shop::Browsing>,
-}
-
 /// How often the character's facts are read again, in seconds of the frame clock.
 const REBUILD: f64 = 0.25;
+
+/// How long after the player's own cast the character counts as casting, in seconds.
+const PLAYER_CAST_SECS: f64 = 4.0;
 
 /// Seconds a search for a dungeon's rooms may take before it counts as failed.
 const ROOMS_TOO_LONG: f64 = 120.0;
@@ -1182,9 +1296,28 @@ impl Native {
         let mut buff: BuffSettings = settings_file(dir, "auto-buff.toml", buff_settings);
         let mut heal: HealSettings = settings_file(dir, "auto-heal.toml", heal_settings);
         heal.items.extend(files::import::assist_names(&doc));
+        // The vital spells go by Auto-Buff's spell levels.
+        heal.levels = buff.levels.unwrap_or_default();
         // The Items window's mana stones and charges are what Recharge Items refills from.
         let listed = items::assist_rows(&doc.section("items"));
         buff.recharge.sources = items::recharge_sources(&listed, &buff.recharge.sources);
+        let mut looting = inventory::Looting::new();
+        let text = dir.map(|d| d.feature_text("auto-loot.toml"));
+        let (profile, why) = text
+            .as_deref()
+            .map_or((None, None), inventory::loot_profile);
+        if let Some(why) = why {
+            tracing::warn!("{why}");
+        }
+        let (rynth, problems) = text.as_deref().map_or_else(
+            || (pyreal_automation::RynthSettings::default(), Vec::new()),
+            inventory::rynth_settings,
+        );
+        for why in problems {
+            tracing::warn!("{why}");
+        }
+        // The Rynth looter's Mana tap with macro off is Recharge Items' too.
+        buff.recharge.macro_off = rynth.mana_tap_macro_off;
         let fight = settings_file(dir, "auto-combat.toml", combat::combat_settings);
         let (fights, combat_handle) = pyreal_automation::auto_combat::<Command>(fight);
         let in_force = InForce {
@@ -1197,15 +1330,6 @@ impl Native {
         engine.add(Box::new(
             AutoHeal::new(heal).with_drain(Box::new(combat_handle.clone())),
         ));
-        let mut looting = inventory::Looting::new();
-        let text = dir.map(|d| d.feature_text("auto-loot.toml"));
-        let (loot, profile, why) = text.as_deref().map_or(
-            (pyreal_automation::LootSettings::default(), None, None),
-            inventory::loot_settings,
-        );
-        if let Some(why) = why {
-            tracing::warn!("{why}");
-        }
         if let Some(name) = profile {
             let text = files.as_ref().and_then(|f| {
                 let kept = f.loot_dir().join(files::import::kept_name(&name, "utl"));
@@ -1215,16 +1339,35 @@ impl Native {
             });
             looting.set_profile(&name, text.as_deref());
         }
-        let sell = settings_file(dir, "auto-sell.toml", inventory::sell_settings);
-        engine.add(Box::new(AutoLoot::new(loot)));
-        engine.add(Box::new(AutoSell::new(sell)));
+        let vendoring = auto_vendor::Vendoring::new(settings_file(
+            dir,
+            "auto-vendor.toml",
+            auto_vendor::settings,
+        ));
+        let rynth = RynthLoot::new(rynth);
+        let chest_shown = rynth.chest_shown();
+        let salvage_shown = rynth.salvage_shown();
+        engine.add(Box::new(rynth));
+        // Auto-Sell keeps its settings at their defaults; an older file's are passed over.
+        engine.add(Box::new(AutoSell::default()));
         let tables = weakness::Tables::new(files.as_ref().map(|f| f.root.as_path()));
         combat_handle.set_weaknesses(tables.handle());
         combat_handle.set_patterns(combat::match_patterns());
+        if let Some(text) = files
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f.damage_book_path()).ok())
+        {
+            combat_handle.set_damage_book(pyreal_automation::combat::kill_shot::DamageBook::read(
+                &text,
+            ));
+        }
         for a in fights {
             engine.add(a);
         }
-        let where_to_hunt: hunt::WhereToHunt = settings_file(dir, hunt::FILE, hunt::where_to_hunt);
+        let mut where_to_hunt: hunt::WhereToHunt =
+            settings_file(dir, hunt::FILE, hunt::where_to_hunt);
+        // A patrol does not outlast the session: Patrol On Login starts one afresh.
+        where_to_hunt.patrol = false;
         let (hunts, hunt_handle) = pyreal_automation::hunting::<Command>(
             where_to_hunt.settings(),
             Some(combat_handle.clone()),
@@ -1244,94 +1387,28 @@ impl Native {
         for a in follow_and_assist::<Command>(follow.clone()) {
             engine.add(a);
         }
-        let bot: pyreal_automation::BuffOthersSettings =
-            settings_file(dir, "buff-others.toml", buff_others::settings);
-        let ai_file = dir.map_or_else(pyreal_automation::ai::AiSettings::default, |d| {
-            buff_others::ai_settings(&d.feature_text("buff-others.toml"))
-        });
-        let mut buff = BuffHost {
-            restocks: bot.vendor.is_some(),
+        let asked_options = Asked {
             pace: Some(pyreal_plugin_api::pace::Pace::chat()),
-            ..BuffHost::default()
+            ..Asked::default()
         };
-        let (bots, ai) = pyreal_automation::buff_others::buff_others_with::<Command>(
-            bot,
-            ai_file.clone(),
-            Arc::clone(&clock),
-        );
-        for a in bots {
-            engine.add(a);
-        }
-        let sells: pyreal_automation::ShopSettings =
-            settings_file(dir, "shop.toml", shop::settings);
-        // The Shop's AI answers share the owner's AI settings and daily spend with Buff Others'.
-        let (sales, shop_ai) =
-            pyreal_automation::shop_with::<Command>(sells, ai_file, Arc::clone(&clock));
-        for a in sales {
-            engine.add(a);
-        }
-        let spend = files
-            .as_ref()
-            .map(|f| spend::SharedSpend::open(&f.root, &ai));
-        let shop_spend = files
-            .as_ref()
-            .map(|f| spend::SharedSpend::open(&f.root, &shop_ai));
         // Last, so Auto-Buff and Auto-Heal go before death recovery at its priority.
         let away_host = away::AwayHost::new(settings_file(dir, away::FILE, away::stay_safe));
         let recall_settings = settings_file(dir, away::FILE, recall::settings);
         engine.set_limits(away_host.stay_safe.limits());
+        hunt_handle.set_escape_hazards(away_host.stay_safe.escape_hazards);
         let (hunting, away) =
             pyreal_automation::keep_hunting::<Command>(away_host.stay_safe.away());
         for a in hunting {
             engine.add(a);
         }
         away.set_resume(hunt_handle.resume());
+        let autotrade = autotrade::AutoTrade::new(&doc);
+        let fellow = fellow::Fellow::new(&doc.section("fellowship"));
+        engine.add(autotrade.holder());
         let mut asks = Vec::new();
-        let mut shop_host = ShopHost::default();
         let mut kept_automation = kept::Kept::default();
         let mut pause_why = None;
         if let Some(d) = dir {
-            let kept = buff_others::Kept::from_table(&d.kept("buff_others"));
-            if let Some(p) = &kept.post {
-                buff.options
-                    .push((BotFeature::BuffBot, "post".into(), p.clone()));
-            }
-            for (k, v) in &kept.options {
-                let f = if k.starts_with("ai_") {
-                    BotFeature::BuffBotAi
-                } else {
-                    BotFeature::BuffBot
-                };
-                buff.options.push((f, k.clone(), v.clone()));
-            }
-            // It was on when the character last left: it goes on again, through the gate.
-            if kept.on {
-                asks.push(Ask::Switch(BotFeature::BuffBot, true));
-                if kept.options.get("ai_on").is_some_and(|v| v == "yes") {
-                    asks.push(Ask::Switch(BotFeature::BuffBotAi, true));
-                }
-            }
-            buff.written = kept.clone();
-            buff.kept = kept;
-            buff.keeps = true;
-            // The Shop's switch, post and settings, and the last days of its ledger.
-            let kept = shop::Kept::from_table(&d.kept("shop"));
-            if let Some(p) = &kept.post {
-                buff.options
-                    .push((BotFeature::Shop, "post".into(), p.clone()));
-            }
-            for (k, v) in kept.options.iter().filter(|(k, _)| *k != "ai_on") {
-                buff.options.push((BotFeature::Shop, k.clone(), v.clone()));
-            }
-            if kept.on {
-                asks.push(Ask::Switch(BotFeature::Shop, true));
-                if kept.options.get("ai_on").is_some_and(|v| v == "yes") {
-                    asks.push(Ask::Switch(BotFeature::ShopAi, true));
-                }
-            }
-            shop_host.written = kept.clone();
-            shop_host.kept = kept;
-            shop_host.keeps = true;
             // Every other switch, the rows' toggles and the pause, asked again through the gate.
             let k = kept::Kept::from_table(&d.kept("automation"));
             asks.extend(k.on.iter().map(|f| Ask::Switch(*f, true)));
@@ -1343,36 +1420,14 @@ impl Native {
             }
             pause_why = k.why.clone();
             kept_automation = k;
-            shop_host.prices_written = d.section("shop").get("stock").cloned();
-            if let Some(f) = &files {
-                let ledger_file = shop::ledger_file(f);
-                if let Ok(t) = pyreal_client_runtime::platform::files::read_to_string(&ledger_file)
-                {
-                    let now_ms = clock.wall().unix_ms;
-                    buff.options.push((
-                        BotFeature::Shop,
-                        "ledger".into(),
-                        shop::recent_ledger(&t, now_ms),
-                    ));
-                }
-                shop_host.ledger_file = Some(ledger_file);
-            }
         }
-        // Hunt On Login (RynthAi's): Auto-Combat and Hunting an area go on at login, whatever
-        // was on when the character left, through the gate as the rest.
-        if where_to_hunt.on_login {
-            for f in [BotFeature::Combat, BotFeature::CombatRoam] {
-                if !asks
-                    .iter()
-                    .any(|a| matches!(a, Ask::Switch(g, true) if *g == f))
-                {
-                    asks.push(Ask::Switch(f, true));
-                }
-            }
-        }
+        // Hunt On Login and Patrol On Login start once the character's place is known
+        // ([`Native::login_start`]).
+        let login_start = where_to_hunt.on_login || where_to_hunt.patrol_on_login;
         let _ = character;
         let mut metas_host = metas::Metas::default();
         metas_host.dir = files.as_ref().map(files::layout::Files::metas_dir);
+        metas_host.routes = files.as_ref().map(files::layout::Files::routes_dir);
         metas_host.relist();
         // The runner forgets the meta it had, for this character's own.
         metas_host
@@ -1399,9 +1454,10 @@ impl Native {
             character: character.to_owned(),
             clock,
             in_flight: BTreeMap::new(),
-            hazards_hurt: Vec::new(),
+            leg_walk: None,
             rooms_found: BTreeMap::new(),
             rooms_asking: None,
+            route_lines: Vec::new(),
             walks: walks::WalkAsking::default(),
             server_status: pyreal_automation::StatusOutbox::new(),
             settled: Vec::new(),
@@ -1413,9 +1469,17 @@ impl Native {
             last_health: None,
             deaths: deaths::DeathCount::default(),
             hurt_at: None,
+            player_cast_at: None,
+            moved_out: Vec::new(),
             asks,
             frames: None,
             looting,
+            scribe: scribe::Desk::default(),
+            chest_shown,
+            salvage_shown,
+            vtank_loot_from: (None, None),
+            anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch::default(),
+            vendoring,
             loot_edit: loot_edit::Desk::default(),
             settings_serial: next_serial(),
             in_force,
@@ -1434,16 +1498,24 @@ impl Native {
             doc,
             tested: Vec::new(),
             page_shown: false,
-            buff,
+            pet_reads: Vec::new(),
+            pet_life: None,
+            pets_window: None,
+            ammo_window: false,
+            asked_options,
             buff_need,
             need_asked: std::sync::atomic::AtomicBool::new(false),
-            shop: shop_host,
-            people_at: None,
-            ai,
-            key_version: 0,
-            spend,
-            shop_ai,
-            shop_spend,
+            left_out_asked: false,
+            pickup: pickup::Pickup::default(),
+            fellow,
+            browsing: None,
+            autotrade,
+            downed: false,
+            routing: false,
+            dun_patrol: dun_patrol::DunPatrol::default(),
+            dun_explore: dun_explore::DunExplore::default(),
+            login_start,
+            hazards_seen_at: None,
             away,
             away_host,
             recall_settings,
@@ -1453,14 +1525,12 @@ impl Native {
             hunt: hunt_handle,
             where_to_hunt,
             route_trouble,
-            recorder: None,
-            recorded: None,
             route_edit: route_edit::RouteEdit::default(),
             nav_picked: None,
-            nav_dungeon_route: None,
+            nav_lap_landblock: None,
+            dun_routes: dun_routes::DunRoutes::default(),
+            dun_nav_to: dun_nav_to::DunNavTo::default(),
             nav_recalls: Vec::new(),
-            test_switched: None,
-            quiet: Vec::new(),
             kept_written: kept_automation.clone(),
             kept: kept_automation,
             ended: false,
@@ -1469,36 +1539,14 @@ impl Native {
             metas_kept: (chosen, meta_on),
         };
         // The Navigation window opens on the route Hunting a route follows.
+        native.nav_settings_read();
+        // VirindiTank routes left where the route list can't see them, said once.
+        let strays = native.nav_strays_notice();
+        if !strays.is_empty() {
+            native.world.told.push(strays);
+        }
         native.nav_route_chosen();
         native
-    }
-
-    /// Test Mode on or off: Auto-Combat says what it would fight and fights nothing, and with
-    /// neither way of hunting on, the route (when one is chosen) or the area goes on with it.
-    pub fn set_test_mode(&mut self, on: bool) {
-        self.hunt.set_test(on);
-        if on {
-            let hunting = self.engine.is_on(BotFeature::CombatRoute)
-                || self.engine.is_on(BotFeature::CombatRoam);
-            if !hunting {
-                let f = if self.hunt.route().is_some() {
-                    BotFeature::CombatRoute
-                } else {
-                    BotFeature::CombatRoam
-                };
-                self.quiet.push(Ask::Switch(f, true));
-                self.test_switched = Some(f);
-            }
-        } else if let Some(f) = self.test_switched.take() {
-            self.quiet.push(Ask::Switch(f, false));
-        }
-    }
-
-    /// The area's middle where the character stood at the last frame.
-    pub fn centre_where_standing(&mut self) {
-        let mut w = self.where_to_hunt.clone();
-        w.centre = self.world.obs.position;
-        self.set_where_to_hunt(w);
     }
 
     /// The route files in the server's `Nav/` folder, by name.
@@ -1513,6 +1561,30 @@ impl Native {
     /// Where to Hunt changed in the window: the route read, the area and the revisit time set,
     /// and all of it kept.
     pub fn set_where_to_hunt(&mut self, w: hunt::WhereToHunt) {
+        // The Patrol key lays the patrol afresh from where the character stands, or with Explore
+        // chosen starts the explore.
+        if w.patrol && !self.where_to_hunt.patrol {
+            if w.coverage == pyreal_automation::Coverage::Explore {
+                self.dun_explore.want_key();
+            } else {
+                self.dun_patrol.want_start();
+            }
+        }
+        self.apply_where_to_hunt(w);
+    }
+
+    /// Show the Patrol key on or off, kept as the rest of Where to Hunt is, with no start.
+    fn set_patrol_flag(&mut self, on: bool) {
+        if self.where_to_hunt.patrol == on {
+            return;
+        }
+        let mut w = self.where_to_hunt.clone();
+        w.patrol = on;
+        self.apply_where_to_hunt(w);
+    }
+
+    /// Where to Hunt set, read and kept.
+    fn apply_where_to_hunt(&mut self, w: hunt::WhereToHunt) {
         if w == self.where_to_hunt {
             return;
         }
@@ -1590,35 +1662,6 @@ impl Native {
         }
     }
 
-    /// Start recording a route where the character stands, or stop and keep it as a file in
-    /// `routes/`: its name, or why it was not kept.
-    ///
-    /// # Errors
-    /// Fewer than two points were recorded, there is no settings folder, or the file could not be
-    /// written.
-    pub fn record(&mut self, on: bool) -> Result<Option<String>, String> {
-        if on {
-            self.recorder = Some(hunt::Recorder::default());
-            self.recorded = None;
-            return Ok(None);
-        }
-        let Some(r) = self.recorder.take() else {
-            return Ok(None);
-        };
-        if r.points.len() < 2 {
-            return Err("Walk farther before stopping: a route needs two points.".into());
-        }
-        let f = self
-            .files
-            .as_ref()
-            .ok_or("There is no RynthSuite folder to keep the route in.")?;
-        let dir = f.routes_dir();
-        let name = hunt::recorded_name(&dir);
-        let text = files::nav::write(&r.route())?;
-        files::layout::write_file(&dir.join(&name), text.as_bytes())?;
-        Ok(Some(name))
-    }
-
     /// The Staying Safe settings changed in the window: kept, and the run's limits follow.
     pub fn set_stay_safe(&mut self, s: away::StaySafe) {
         if s == self.away_host.stay_safe {
@@ -1627,6 +1670,7 @@ impl Native {
         self.away_host.stay_safe = s;
         self.engine.set_limits(s.limits());
         self.away.set_settings(s.away());
+        self.hunt.set_escape_hazards(s.escape_hazards);
         if let Err(e) = self.keep_stay_safe() {
             tracing::warn!("{e}");
             return;
@@ -1798,11 +1842,6 @@ impl Native {
         self.files.as_ref().map(files::layout::Files::server_dir)
     }
 
-    /// The settings folder, where the logs are, when there is one.
-    fn settings_root(&self) -> Option<&Path> {
-        self.files.as_ref().and_then(|f| f.settings_dir())
-    }
-
     /// The patrol's search for a dungeon's rooms, in the background: asked of the travel once,
     /// kept by dungeon when found, and the rooms of the dungeon the character is in put in the
     /// observation.
@@ -1832,7 +1871,6 @@ impl Native {
                 }
                 // Said only of the dungeon the character still stands in; elsewhere it is asked again.
                 Err(why) if here == Some(asked) => {
-                    self.nav_rooms_not_found(asked, &why);
                     self.hunt.rooms_not_found(asked, &why);
                 }
                 Err(_) => {}
@@ -1849,12 +1887,7 @@ impl Native {
                 self.world.obs.rooms = Some(Arc::clone(r));
             }
         }
-        let Some(wanted) = self
-            .hunt
-            .rooms_wanted()
-            .or(self.nav_dungeon_route)
-            .filter(|d| Some(*d) == here)
-        else {
+        let Some(wanted) = self.hunt.rooms_wanted().filter(|d| Some(*d) == here) else {
             return;
         };
         if self.rooms_found.contains_key(&wanted) {
@@ -1863,7 +1896,6 @@ impl Native {
         match self.rooms_asking {
             Some((d, at)) if d == wanted && now - at >= ROOMS_TOO_LONG => {
                 self.rooms_asking = None;
-                self.nav_rooms_not_found(wanted, "it took too long");
                 self.hunt.rooms_not_found(wanted, "it took too long");
             }
             Some((d, _)) if d == wanted => {}
@@ -1884,46 +1916,11 @@ impl Native {
         self.away_host.take_report()
     }
 
-    /// The last run's report, read now.
-    #[must_use]
-    pub fn away_report(&self) -> Option<pyreal_automation::AwayReport> {
-        away::report(self.settings_root(), &self.character, self.engine.log())
-    }
-
-    /// A setting of `feature` changed in the window, for the next tick: for Buff Others the
-    /// post (`here` for where the character stands), `cooldown_minutes`, `line_max` and
-    /// `friends_first`.
+    /// A setting of `feature` asked of the engine, for the next tick.
     pub fn set_option(&mut self, feature: BotFeature, key: &str, value: &str) {
-        self.buff
+        self.asked_options
             .options
             .push((feature, key.to_owned(), value.to_owned()));
-    }
-
-    /// What is kept of Buff Others for this character, written out when it changed.
-    fn keep_buff_others(&mut self) {
-        let desk = self
-            .engine
-            .status()
-            .feature(BotFeature::BuffBot)
-            .and_then(|f| f.report.page.clone())
-            .and_then(|p| match p {
-                pyreal_automation::Page::BuffOthers(d) => Some(d.post_place),
-                pyreal_automation::Page::Shop(_) => None,
-            });
-        if let Some(post) = desk {
-            self.buff.kept.post = post;
-        }
-        if self.buff.kept == self.buff.written {
-            return;
-        }
-        self.buff.written = self.buff.kept.clone();
-        if !self.buff.keeps {
-            return;
-        }
-        self.doc.set_kept("buff_others", self.buff.kept.to_table());
-        if let Err(e) = self.save() {
-            tracing::warn!("Buff Others' post and settings were not kept: {e}");
-        }
     }
 
     /// The fights' events this frame: for Auto-Combat at the next tick, each monster's health,
@@ -1939,6 +1936,12 @@ impl Native {
         use pyreal_plugin_api::combat::{CombatEvent as E, Side};
         self.fighting.note(events, frame.local_time);
         self.weakness.note(events, frame, frame.local_time);
+        if events
+            .iter()
+            .any(|e| matches!(e, E::Kill { own: true, .. }))
+        {
+            self.keep_damage_book();
+        }
         self.looting.note_kills(events, frame);
         if events.iter().any(|e| {
             matches!(
@@ -1955,20 +1958,37 @@ impl Native {
         self.fielded = None;
     }
 
+    /// What was learned from the fights, the weakness rows and the damage book, written at logout
+    /// and shutdown.
+    pub fn flush_learned(&mut self) {
+        self.weakness.flush();
+        self.keep_damage_book();
+    }
+
+    /// The damage book written to the character's folder when it learned anything.
+    fn keep_damage_book(&mut self) {
+        let Some(path) = self
+            .files
+            .as_ref()
+            .map(files::layout::Files::damage_book_path)
+        else {
+            return;
+        };
+        let Some(text) = self.combat.damage_book_to_keep() else {
+            return;
+        };
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Err(e) = pyreal_client_runtime::platform::files::write(&path, text.as_bytes()) {
+            tracing::warn!("the damage book was not kept: {e}");
+        }
+    }
+
     /// The player changed Auto-Combat's rules: in force at once, and kept in the character's
     /// monster rules list.
     pub fn set_combat_rules(&mut self, rules: pyreal_automation::MonsterRules) {
         self.combat.set_rules(rules);
-        self.keep_combat_settings();
-    }
-
-    /// The player changed the health line Drain Health counts its healing under, in percent.
-    pub fn set_drain_under(&mut self, percent: u32) {
-        let mut s = self.combat.settings();
-        #[allow(clippy::cast_precision_loss)]
-        let f = percent.min(100) as f32 / 100.0;
-        s.drain_under = f;
-        self.combat.set_settings(s);
         self.keep_combat_settings();
     }
 
@@ -2050,17 +2070,72 @@ impl Native {
         names
     }
 
-    /// Auto-Loot's settings and profile as the character's file holds them.
+    /// The loot profile Auto-Loot uses, as the character's file holds it.
     #[must_use]
-    pub fn loot_choice(&self) -> (pyreal_automation::LootSettings, Option<String>) {
-        let (s, profile, _) = inventory::loot_settings(&self.doc.feature_text("auto-loot.toml"));
-        (s, profile)
+    pub fn loot_profile(&self) -> Option<String> {
+        inventory::loot_profile(&self.doc.feature_text("auto-loot.toml")).0
     }
 
-    /// Auto-Sell's settings as the character's file holds them.
+    /// The looter's settings as the character's file holds them.
     #[must_use]
-    pub fn sell_choice(&self) -> pyreal_automation::SellSettings {
-        inventory::sell_settings(&self.doc.feature_text("auto-sell.toml")).0
+    pub fn rynth_loot_choice(&self) -> pyreal_automation::RynthSettings {
+        inventory::rynth_settings(&self.doc.feature_text("auto-loot.toml")).0
+    }
+
+    /// What the chest looter has picked and how its run stands.
+    #[must_use]
+    pub fn chest_seen(&self) -> pyreal_automation::ChestSeen {
+        self.chest_shown
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    /// How salvaging stands under the Rynth looter.
+    #[must_use]
+    pub fn salvage_seen(&self) -> pyreal_automation::SalvageSeen {
+        self.salvage_shown
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    /// Change one of the Rynth looter's settings, by its `rynth_` key: in force at once and
+    /// kept in the character's file.
+    ///
+    /// # Errors
+    /// The world does not allow Auto-Loot, the key or the value is not taken, or the file was
+    /// not kept.
+    pub fn set_rynth_loot(&mut self, key: &str, value: toml::Value) -> Result<(), String> {
+        if !key.starts_with("rynth_") {
+            return Err(format!("Auto-Loot has no setting {key}."));
+        }
+        self.keep_loot_option(key, value)
+    }
+
+    /// Give the engine's Auto-Loot a setting and keep it in the character's file.
+    fn keep_loot_option(&mut self, key: &str, value: toml::Value) -> Result<(), String> {
+        if let Some(why) = self.refusal(BotFeature::Loot) {
+            return Err(why);
+        }
+        let engine_value = value
+            .as_str()
+            .map_or_else(|| value.to_string(), ToOwned::to_owned);
+        self.engine
+            .set_option(BotFeature::Loot, key, &engine_value)?;
+        // Mana tap with macro off is Recharge Items' too.
+        if key == "rynth_mana_tap_macro_off" {
+            let on = matches!(engine_value.as_str(), "true" | "yes" | "on");
+            self.engine.set_option(
+                BotFeature::SelfBuff,
+                "recharge_macro_off",
+                if on { "yes" } else { "no" },
+            )?;
+        }
+        let mut t = self.doc.section("auto_loot");
+        t.insert(key.into(), value);
+        self.doc.set_section("auto_loot", t);
+        self.keep_settings("Auto-Loot")
     }
 
     /// The loot profile's rules in plain words, and why it could not be read.
@@ -2078,28 +2153,16 @@ impl Native {
         if let Some(why) = self.refusal(BotFeature::Loot) {
             return Err(why);
         }
-        let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
         let (key, value): (&str, toml::Value) = match &change {
             LootChange::Profile(name) => return self.point_loot_at(name.as_deref()),
-            LootChange::Fellows(on) => ("fellows", (*on).into()),
-            LootChange::Chests(on) => ("chests", (*on).into()),
-            LootChange::Salvage(on) => ("salvage", (*on).into()),
-            LootChange::CombineBags(on) => ("combine_bags", (*on).into()),
-            LootChange::Tidy(on) => ("tidy", (*on).into()),
-            LootChange::KeepUnlearned(on) => ("keep_unlearned", (*on).into()),
-            LootChange::ViiiComponents(on) => ("viii_components", (*on).into()),
-            LootChange::Range(m) => ("range", f64::from((*m).clamp(1, 60)).into()),
+            LootChange::CombineBags(on) => ("rynth_combine_salvage", (*on).into()),
+            LootChange::Tidy(on) => ("rynth_auto_stack", (*on).into()),
+            LootChange::Fellows(on) => {
+                let from = if *on { "fellowship" } else { "my kills" };
+                ("rynth_loot_from", from.into())
+            }
         };
-        let engine_value = match &value {
-            toml::Value::Boolean(b) => yes(*b),
-            v => v.to_string(),
-        };
-        self.engine
-            .set_option(BotFeature::Loot, key, &engine_value)?;
-        let mut t = self.doc.section("auto_loot");
-        t.insert(key.into(), value);
-        self.doc.set_section("auto_loot", t);
-        self.keep_settings("Auto-Loot")
+        self.set_rynth_loot(key, value)
     }
 
     /// Auto-Loot's profile is the file `name` in `loot/` (`None`: the Keep marks only), in force at
@@ -2130,77 +2193,6 @@ impl Native {
         }
         self.doc.set_section("auto_loot", t);
         self.keep_settings("Auto-Loot")
-    }
-
-    /// The player changed an Auto-Sell setting on its row: in force at once and kept in the
-    /// character's file as Import keeps it.
-    ///
-    /// # Errors
-    /// The world does not allow Auto-Sell (its words), or the setting was not taken.
-    pub fn set_sell(&mut self, change: SellChange) -> Result<(), String> {
-        if let Some(why) = self.refusal(BotFeature::VendorTrip) {
-            return Err(why);
-        }
-        let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
-        let mut t = self.doc.section("auto_sell");
-        match &change {
-            SellChange::Junk(on) | SellChange::Profile(on) => {
-                let key = if matches!(change, SellChange::Junk(_)) {
-                    "junk"
-                } else {
-                    "profile"
-                };
-                self.engine
-                    .set_option(BotFeature::VendorTrip, key, &yes(*on))?;
-                t.insert(key.into(), (*on).into());
-            }
-            SellChange::FreeSlots(n) => {
-                self.engine
-                    .set_option(BotFeature::VendorTrip, "free_slots", &n.to_string())?;
-                t.insert("free_slots".into(), i64::from(*n).into());
-            }
-            SellChange::Restock { name, count } => {
-                let name = name.trim();
-                self.engine.set_option(
-                    BotFeature::VendorTrip,
-                    "restock",
-                    &format!("{count}\t{name}"),
-                )?;
-                let mut rows: Vec<toml::Value> = t
-                    .get("restock")
-                    .and_then(toml::Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let at = rows.iter().position(|r| {
-                    r.get("name")
-                        .and_then(toml::Value::as_str)
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                });
-                let mut row = toml::Table::new();
-                row.insert("name".into(), name.into());
-                row.insert("count".into(), i64::from(*count).into());
-                match (at, count) {
-                    (Some(i), 0) => {
-                        rows.remove(i);
-                    }
-                    // The ware keeps the name it was added under.
-                    (Some(i), _) => {
-                        if let Some(t) = rows[i].as_table_mut() {
-                            t.insert("count".into(), i64::from(*count).into());
-                        }
-                    }
-                    (None, 0) => {}
-                    (None, _) => rows.push(row.into()),
-                }
-                if rows.is_empty() {
-                    t.remove("restock");
-                } else {
-                    t.insert("restock".into(), rows.into());
-                }
-            }
-        }
-        self.doc.set_section("auto_sell", t);
-        self.keep_settings("Auto-Sell")
     }
 
     /// Auto-Heal's settings as they are in force.
@@ -2236,8 +2228,9 @@ impl Native {
 
     /// The player changed an Auto-Heal setting in the window: in force at once and kept in the
     /// character's file. `key` is its name there and `value` a percent, or `yes` or `no`.
-    /// `hold_recharge` and `resume_recharge` (`health`, `stamina`, `mana` or `all`) are No
-    /// recharge for now, which is never kept.
+    /// `hold_recharge` and `resume_recharge` (`health`, `stamina`, `mana` or `all`) are
+    /// Replenish Vitals, which is never kept. Nor are `recharge_now` (RynthAi's /ra recharge)
+    /// and `one_touch` (`health`, `stamina` or `mana`), which ask for one pass.
     ///
     /// # Errors
     /// The world does not allow Auto-Heal (its words), or the setting was not taken.
@@ -2246,6 +2239,10 @@ impl Native {
             return Err(why);
         }
         self.engine.set_option(BotFeature::Vitals, key, value)?;
+        // A recharge or a one-touch heal the player asked for is one pass, never kept.
+        if key == "recharge_now" || key == "one_touch" {
+            return Ok(());
+        }
         if key == "hold_recharge" || key == "resume_recharge" {
             for (held, name) in self
                 .in_force
@@ -2306,6 +2303,36 @@ impl Native {
         self.world.told.push(line);
     }
 
+    /// Carry out a bot's command line, as though the player typed it: what came of it.
+    /// The landblocks Hunting a route's area check asks about, read from the game's data.
+    pub fn read_landblocks(&mut self, data: &dyn crate::gamedata::PluginGameData) {
+        for block in self.hunt.blocks_wanted() {
+            self.hunt.learn_block(block, areas::landblock(data, block));
+        }
+    }
+
+    /// A route's chat lines that go where a typed line goes, since the last ask.
+    pub fn take_route_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.route_lines)
+    }
+
+    fn run_bot_line(&mut self, line: &str) -> String {
+        let mut words = line.split_whitespace().map(str::to_owned);
+        let verb = words
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('/')
+            .to_lowercase();
+        let words: Vec<String> = words.collect();
+        crate::botwords::read(&verb, &words)
+            .and_then(|word| match word {
+                // A route is not the player typing, which AutoTrade's accepting asks for.
+                crate::botwords::Word::AutoTrade(args) => self.trade_command(&args, false),
+                word => self.answer_word(&verb, word, false),
+            })
+            .unwrap_or_else(|why| why)
+    }
+
     /// Changes whenever Auto-Loot's or Auto-Sell's settings change, and differs between engines.
     #[must_use]
     pub const fn settings_serial(&self) -> u64 {
@@ -2323,7 +2350,7 @@ impl Native {
     }
 
     /// Write the character's settings, when it has a settings folder.
-    fn save(&self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         match &self.files {
             Some(f) => self.doc.save(f).map(|_| ()),
             None => Ok(()),
@@ -2362,6 +2389,7 @@ impl Native {
 
     /// The player's Keep and Junk marks, by item id, as the interface keeps them.
     pub fn set_marks(&mut self, marks: BTreeMap<u32, Mark>) {
+        self.vendoring.set_marks(&marks);
         self.looting.set_marks(marks);
         self.stocked = None;
     }
@@ -2369,6 +2397,11 @@ impl Native {
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
     pub fn take_tidy(&mut self) -> bool {
         std::mem::take(&mut self.tidy_asked)
+    }
+
+    /// The items automation sent out of the main pack since the last call.
+    pub fn take_moved_out(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.moved_out)
     }
 
     /// Who Follow and Assist saw about at its last look.
@@ -2653,8 +2686,6 @@ impl Native {
         // A run that ends here keeps nothing to start again; a login with the switch off keeps
         // what was kept.
         if !allowed && ran {
-            self.buff.kept.on = false;
-            self.shop.kept.on = false;
             self.kept.ended();
         }
     }
@@ -2677,12 +2708,10 @@ impl Native {
         printed: &mut Vec<pyreal_client_contract::chat::interface::ChatMessage>,
         chat_out: &mut Vec<String>,
         hidden: &mut Vec<usize>,
-        mut courier: Option<&mut claude::Courier>,
     ) {
         if let Some(f) = &self.frames {
             f.set_frame(frame.local_time);
         }
-        self.from_courier(courier.as_deref_mut());
         if self.world.policy != *policy {
             self.world.policy = policy.clone();
         }
@@ -2698,64 +2727,68 @@ impl Native {
             };
             self.inputs.push(kind.from_source(c.describe()));
         }
+        if !self.inputs.is_empty() {
+            self.autotrade.note_input(frame.local_time);
+        }
         for input in std::mem::take(&mut self.inputs) {
             self.engine.note_input(input);
         }
         // A switch turned reads the character afresh, so its first look is of now.
-        if !self.asks.is_empty() || !self.quiet.is_empty() {
+        if !self.asks.is_empty() {
             self.built = None;
         }
+        if frame.world.magic.casting && !actions.casting(NATIVE) {
+            self.player_cast_at = Some(frame.local_time);
+        }
         self.observe(frame);
+        self.say_left_out();
         self.serve_loot_test(frame);
         self.rooms_answered(frame, nav);
         self.walks_answered(frame, nav);
-        if let (Some(r), Some(p)) = (self.recorder.as_mut(), frame.places.player()) {
-            r.take(p);
-        }
         self.nav_frame(frame);
         self.say(frame, policy);
-        for ask in std::mem::take(&mut self.quiet) {
-            self.carry_ask(ask, false);
-        }
+        self.login_start_step();
         for ask in std::mem::take(&mut self.asks) {
-            self.carry_ask(ask, true);
+            self.carry_ask(ask);
         }
-        for (f, key, value) in std::mem::take(&mut self.buff.options) {
-            if f == BotFeature::BuffBotAi {
-                self.ai_option(&key, &value);
-                continue;
-            }
-            let value = if key == "post" && value == "here" {
-                match buff_others::post_here(frame) {
-                    Some(v) => v,
-                    None => continue,
-                }
-            } else {
-                value
-            };
-            match self.engine.set_option(f, &key, &value) {
-                Ok(())
-                    if f == BotFeature::BuffBot
-                        && buff_others::KEPT_OPTIONS.contains(&key.as_str()) =>
-                {
-                    self.buff.kept.options.insert(key, value);
-                }
-                Ok(()) if f == BotFeature::Shop && shop::KEPT_OPTIONS.contains(&key.as_str()) => {
-                    self.shop.kept.options.insert(key, value);
-                }
-                Ok(()) => {}
-                // The Shop tab's own refusals (an attuned item priced) are the player's to read.
-                Err(why) if f == BotFeature::Shop => self.world.told.push(why),
-                Err(why) => tracing::warn!("{why}"),
+        for (f, key, value) in std::mem::take(&mut self.asked_options.options) {
+            if let Err(why) = self.engine.set_option(f, &key, &value) {
+                tracing::warn!("{why}");
             }
         }
         self.world.obs.recalling = self.death_recall.pending();
+        // A route leg has no timeout while the navigation still walks it.
+        self.leg_walk = self
+            .leg_walk
+            .filter(|(h, _)| self.in_flight.contains_key(h) && nav.works_on(NATIVE, *h));
+        self.world.obs.working = self.leg_walk.map(|(_, id)| id);
         self.engine.tick(&mut self.world);
-        for out in std::mem::take(&mut self.world.claude_out) {
-            if let Some(c) = courier.as_deref_mut() {
-                c.send(out);
-            }
+        // A death or a safety stop ends a visit to a vendor and a trade under way. Both are
+        // looked at again once the player starts them.
+        let dead = frame
+            .world
+            .player
+            .and_then(|p| frame.view.vital(p, pyreal_client_contract::Vital::Health))
+            .is_some_and(|(now, _)| now == 0);
+        let downed = dead || self.engine.hard_stop().is_some();
+        if downed && !self.downed {
+            self.vendoring.cancel();
+            self.stop_trading();
         }
+        self.downed = downed;
+        // The Patrol key goes off when Hunting a route does, whatever turned it off, unless the
+        // patrol is being started. The patrol keeps its route and goes on when it is on again.
+        let routing = self.engine.is_on(BotFeature::CombatRoute);
+        if self.routing
+            && !routing
+            && self.where_to_hunt.patrol
+            && !self.dun_patrol.is_starting()
+            && !self.dun_explore.is_active()
+        {
+            self.set_patrol_flag(false);
+        }
+        self.routing = routing;
+        self.dun_patrol_step(frame, nav, actions);
         let root = self
             .files
             .as_ref()
@@ -2767,41 +2800,62 @@ impl Native {
             self.engine.log(),
         );
         self.carry_out(frame, actions, nav, printed, chat_out);
+        self.auto_vendor_step(frame, actions, nav, printed, chat_out);
+        // After `carry_out`, as AutoTrade is, so the engine's halt drops nothing of theirs.
+        self.pickup_step(frame, actions);
+        let asked = actions.take_meta_fellowship();
+        self.fellow_step(asked, frame, actions);
+        // After `carry_out`, whose halt would drop what AutoTrade had just queued.
+        self.trade_step(frame, actions, chat_out);
         self.recalls(frame, actions, chat_out);
+        // After the engine's halt from the pause is carried out, so it drops nothing of the job's.
+        self.scribe_step(frame, actions);
+        self.scribe_look(frame);
         self.tell_server(frame);
         self.keep_automation();
         self.keep_metas();
-        self.keep_buff_others();
-        self.keep_spend(frame.local_time);
-        self.keep_shop();
         self.browse(frame, chat_out);
-        let shop_on = self.engine.is_on(BotFeature::Shop);
-        let browsing = self.shop.browsing.as_ref().map(|b| b.browse.shop.clone());
-        hidden.extend(shop::hidden(frame, shop_on, browsing.as_deref()));
+        let browsing = self.browsing.as_ref().map(|b| b.browse.shop.clone());
+        hidden.extend(shop::hidden(frame, browsing.as_deref()));
     }
 
-    /// One request of the window's or a key's; `keep` writes what it changed to the character's
-    /// file (Test Mode's switches are not kept).
-    fn carry_ask(&mut self, ask: Ask, keep: bool) {
+    /// One request of a window's or a key's, with what it changed kept in the character's file.
+    fn carry_ask(&mut self, ask: Ask) {
         match ask {
             Ask::Pause => {
+                // The player's pause is not the crafting job's to end.
+                self.scribe.paused = false;
                 // Paused at login after the watchdog's stop: the log says which.
                 match self.pause_why.take() {
                     Some(why) => self.engine.pause_because(&mut self.world, &why),
                     None => {
                         self.engine.pause(&mut self.world);
-                        if keep
-                            && matches!(
-                                self.engine.phase(),
-                                pyreal_automation::Phase::Paused { until: None }
-                            )
-                        {
+                        if matches!(
+                            self.engine.phase(),
+                            pyreal_automation::Phase::Paused { until: None }
+                        ) {
                             self.kept.set_paused(true);
                         }
                     }
                 }
             }
+            Ask::PauseByCommand { by_meta } => {
+                self.scribe.paused = false;
+                let who = if by_meta {
+                    "the meta"
+                } else {
+                    "a typed stop command"
+                };
+                self.engine.pause_by(&mut self.world, who, !by_meta);
+                if matches!(
+                    self.engine.phase(),
+                    pyreal_automation::Phase::Paused { until: None }
+                ) {
+                    self.kept.set_paused(true);
+                }
+            }
             Ask::PauseFor(secs) => {
+                self.scribe.paused = false;
                 let d = std::time::Duration::from_secs(u64::from(secs));
                 self.engine.pause_for(&mut self.world, d);
             }
@@ -2809,36 +2863,27 @@ impl Native {
                 self.engine.resume();
                 self.kept.set_paused(false);
             }
-            Ask::HandBack => self.engine.hand_back(),
-            Ask::StopAll => self.engine.stop_all(&mut self.world),
-            Ask::Panic => self.engine.panic(&mut self.world),
+            Ask::StopAll => {
+                self.scribe_abort("everything was stopped");
+                self.engine.stop_all(&mut self.world);
+            }
+            Ask::Panic => {
+                self.scribe_abort("everything was stopped");
+                self.engine.panic(&mut self.world);
+            }
             Ask::Switch(f, on) => {
+                // A route walked to its end starts over at step 1 when turned on again.
+                if f == BotFeature::CombatRoute && on && self.hunt.route_finished() {
+                    self.hunt.set_next(Some(0));
+                }
                 let before = self.kept_on();
                 let was_stopped =
                     matches!(self.engine.phase(), pyreal_automation::Phase::Stopped(_));
                 let r = self.engine.set_feature(&mut self.world, f, on);
-                // A refused switch on leaves what is kept, so a refusal at login is asked again.
-                let taken = r.is_ok() || !on;
-                if keep && taken {
-                    let flag = if on { "yes" } else { "no" };
-                    match f {
-                        BotFeature::BuffBot => self.buff.kept.on = on,
-                        BotFeature::Shop => self.shop.kept.on = on,
-                        BotFeature::ShopAi => {
-                            self.shop.kept.options.insert("ai_on".into(), flag.into());
-                        }
-                        BotFeature::BuffBotAi => {
-                            self.buff.kept.options.insert("ai_on".into(), flag.into());
-                        }
-                        _ => {}
-                    }
-                }
-                if keep && was_stopped && on && r.is_ok() {
+                if was_stopped && on && r.is_ok() {
                     // A new run after a stop: what was kept of the stopped one goes.
                     self.kept.begun(self.kept_on());
-                    self.buff.kept.on = self.engine.is_on(BotFeature::BuffBot);
-                    self.shop.kept.on = self.engine.is_on(BotFeature::Shop);
-                } else if keep {
+                } else {
                     let after = self.kept_on();
                     self.kept.switched(f, on, r.is_ok(), &before, &after);
                 }
@@ -2851,26 +2896,24 @@ impl Native {
             }
             Ask::Toggle(f, i, on) => {
                 self.engine.set_toggle(f, usize::from(i), on);
-                if keep {
-                    self.kept.toggled(f, i, on);
-                }
+                self.kept.toggled(f, i, on);
             }
         }
         if matches!(ask, Ask::StopAll | Ask::Panic) {
-            self.buff.kept.on = false;
-            self.shop.kept.on = false;
+            self.vendoring.cancel();
+            self.pickup.cancel();
+            self.fellow.cancel();
+            self.stop_trading();
             self.kept.ended();
         }
     }
 
-    /// The features on that `[kept.automation]` keeps: the player's own switches, not what a
-    /// keeper turned on with it, which comes back with the keeper.
+    /// The features on that `[kept.automation]` keeps: the player's own switches, not what the
+    /// meta turned on, which it turns on again.
     fn kept_on(&self) -> BTreeSet<BotFeature> {
         BotFeature::ALL
             .into_iter()
-            .filter(|f| {
-                kept::keeps(*f) && self.engine.is_on(*f) && self.engine.kept_by(*f).is_none()
-            })
+            .filter(|f| self.engine.is_on(*f) && !self.engine.turned_on_by_meta(*f))
             .collect()
     }
 
@@ -2909,95 +2952,14 @@ impl Native {
         }
     }
 
-    /// The Shop's tab as the engine last drew it.
-    fn shop_desk(&self) -> Option<pyreal_automation::ShopDesk> {
-        match self
-            .engine
-            .status()
-            .feature(BotFeature::Shop)
-            .and_then(|f| f.report.page.clone())
-        {
-            Some(pyreal_automation::Page::Shop(d)) => Some(*d),
-            _ => None,
-        }
-    }
-
-    /// What is kept of the Shop for this character (`[kept.shop]`), its stock and prices (the
-    /// `[shop]` table's `stock`) and its new sales (the ledger file), written when they changed.
-    fn keep_shop(&mut self) {
-        let Some(desk) = self.shop_desk() else {
-            return;
-        };
-        if let Some(p) = desk.post_place.clone() {
-            self.shop.kept.post = Some(p);
-        }
-        let mut changed = false;
-        if self.shop.kept != self.shop.written {
-            self.shop.written = self.shop.kept.clone();
-            self.doc.set_kept("shop", self.shop.kept.to_table());
-            changed = true;
-        }
-        let names = desk
-            .stock
-            .iter()
-            .map(|r| (r.item, r.name.clone()))
-            .collect();
-        let stock = shop::stock_rows(&desk.prices_text, &names);
-        if Some(&stock) != self.shop.prices_written.as_ref() {
-            let mut t = self.doc.section("shop");
-            match &stock {
-                toml::Value::Array(rows) if rows.is_empty() => {
-                    t.remove("stock");
-                }
-                v => {
-                    t.insert("stock".into(), v.clone());
-                }
-            }
-            self.doc.set_section("shop", t);
-            self.shop.prices_written = Some(stock);
-            changed = true;
-        }
-        if changed && self.shop.keeps {
-            if let Err(e) = self.save() {
-                tracing::warn!("The Shop's post, settings and prices were not kept: {e}");
-            }
-        }
-        // Sales since the last write go on the end of the ledger file.
-        if desk.sold > self.shop.sold_written {
-            let new = usize::try_from(desk.sold - self.shop.sold_written).unwrap_or(usize::MAX);
-            let from = desk.session_sales.len().saturating_sub(new);
-            let text: String = desk.session_sales[from..]
-                .iter()
-                .map(pyreal_automation::shop::ledger::Sale::write)
-                .collect();
-            self.shop.sold_written = desk.sold;
-            if let Some(file) = &self.shop.ledger_file {
-                use std::io::Write as _;
-                let done = file
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| {
-                        std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(file)
-                    })
-                    .and_then(|mut f| f.write_all(text.as_bytes()));
-                if let Err(e) = done {
-                    tracing::warn!("The Shop's ledger was not kept: {e}");
-                }
-            }
-        }
-    }
-
     /// The buyer's shop window: this frame's tells read and the line it sends, within the chat
     /// limit.
     fn browse(&mut self, frame: &HookFrame<'_>, chat_out: &mut Vec<String>) {
-        let Some(b) = self.shop.browsing.as_mut() else {
+        let Some(b) = self.browsing.as_mut() else {
             return;
         };
         let pace = self
-            .buff
+            .asked_options
             .pace
             .get_or_insert_with(pyreal_plugin_api::pace::Pace::chat);
         if !pace.ready(frame.local_time) {
@@ -3011,14 +2973,14 @@ impl Native {
 
     /// Open the shop window on `shop`'s stock: the first tell goes at the next frame.
     pub fn open_shop_window(&mut self, shop: &str, now: f64) {
-        if pyreal_automation::buff_others::request::tellable(shop) {
-            self.shop.browsing = Some(shop::Browsing::open(shop, now));
+        if shop::tellable(shop) {
+            self.browsing = Some(shop::Browsing::open(shop, now));
         }
     }
 
     /// Ask the open window's shop again, the same kind of shop as before.
     pub fn refresh_shop_window(&mut self, now: f64) {
-        if let Some(b) = self.shop.browsing.as_mut() {
+        if let Some(b) = self.browsing.as_mut() {
             *b = shop::Browsing {
                 browse: b.browse.again(Duration::ZERO),
                 opened_at: now,
@@ -3027,81 +2989,21 @@ impl Native {
     }
 
     pub fn close_shop_window(&mut self) {
-        self.shop.browsing = None;
+        self.browsing = None;
     }
 
     /// What the buyer's shop window shows, while one is open.
     #[must_use]
     pub fn shop_window(&self) -> Option<shop::ShopWindowView> {
-        self.shop.browsing.as_ref().map(shop::Browsing::view)
+        self.browsing.as_ref().map(shop::Browsing::view)
     }
 
     /// The window's Buy button for `count` of item `number`: the one `buy` tell it sends.
     #[must_use]
     pub fn shop_window_buy(&self, number: u32, count: u32) -> Option<String> {
-        let b = &self.shop.browsing.as_ref()?.browse;
+        let b = &self.browsing.as_ref()?.browse;
         let row = b.rows().into_iter().find(|r| r.number == number)?;
-        Some(pyreal_automation::buff_others::tell_line(
-            &b.shop,
-            &b.buy_line(&row, count),
-        ))
-    }
-
-    /// The courier's answers for this tick, and its key's state when it changed.
-    pub fn from_courier(&mut self, courier: Option<&mut claude::Courier>) {
-        self.world.reaches_claude = courier.is_some();
-        let Some(c) = courier else {
-            if self.key_version != 0 {
-                self.key_version = 0;
-                self.ai.set_key(pyreal_automation::ai::KeyState::Missing);
-                self.shop_ai
-                    .set_key(pyreal_automation::ai::KeyState::Missing);
-            }
-            return;
-        };
-        self.world.obs.claude.extend(c.poll());
-        if c.version() != self.key_version {
-            self.key_version = c.version();
-            self.ai.set_key(c.key_state());
-            self.shop_ai.set_key(c.key_state());
-        }
-    }
-
-    /// One of the window's AI choices, laid over the file's and kept per character.
-    fn ai_option(&mut self, key: &str, value: &str) {
-        if key == "ai_on" {
-            return;
-        }
-        let mut a = self.ai.settings();
-        match buff_others::ai_option(&mut a, key, value) {
-            Ok(()) => {
-                self.shop_ai.set_settings(a.clone());
-                self.ai.set_settings(a);
-                self.buff.kept.options.insert(key.into(), value.into());
-            }
-            Err(why) => tracing::warn!("{why}"),
-        }
-    }
-
-    /// The AI's settings as the window shows them.
-    #[must_use]
-    pub fn ai_settings(&self) -> pyreal_automation::ai::AiSettings {
-        self.ai.settings()
-    }
-
-    /// What the AI answers spent, added to the spend every Pyreal here shares, and their total
-    /// taken back, so the daily limit holds across characters.
-    fn keep_spend(&mut self, now: f64) {
-        if let Some(sp) = self.spend.as_mut() {
-            if let Err(e) = sp.sync(&self.ai, now) {
-                tracing::warn!("the AI answers' spend was not kept: {e}");
-            }
-        }
-        if let Some(sp) = self.shop_spend.as_mut() {
-            if let Err(e) = sp.sync(&self.shop_ai, now) {
-                tracing::warn!("the Shop's AI answers' spend was not kept: {e}");
-            }
-        }
+        Some(format!("/t {}, {}", b.shop, b.buy_line(&row, count)))
     }
 
     /// What the engine asked for, into the host's queue and the frame.
@@ -3136,20 +3038,44 @@ impl Native {
             }
             self.in_flight.clear();
         }
+        // An action the engine stopped waiting for leaves the host's queue, so the next is not
+        // held behind it. The rest of the queue and the navigation are left alone.
+        for id in std::mem::take(&mut self.world.timed_out) {
+            let host = self
+                .in_flight
+                .iter()
+                .find_map(|(h, e)| (*e == id).then_some(*h));
+            if let Some(h) = host {
+                self.in_flight.remove(&h);
+                actions.drop_action(NATIVE, h);
+            }
+        }
         if std::mem::take(&mut self.world.peace) {
             let args = Value::map().with("mode", "peace");
             if let Ok(plan) = crate::actions::plan("combat.set_mode", &args, frame) {
                 let _ = actions.push(NATIVE, plan, now);
             }
         }
+        // What a salvage command came to.
+        if let Ok(mut shown) = self.salvage_shown.lock() {
+            self.world.told.append(&mut shown.said);
+        }
+        self.world.told.extend(nav.take_said());
+        // Busy long after the fight with nothing to fight: said in the log (`TickAnimStuck`). The
+        // client's busy count stands in for RynthAi's animation queue.
+        let step = self.anim_stuck.sample(
+            now,
+            frame.world.magic.busy_count > 0,
+            self.combat.target().is_some(),
+        );
+        if let Some(line) = pyreal_automation::anim_stuck::AnimStuckWatch::line(step) {
+            tracing::info!(target: "automation", "{line}");
+        }
         for line in std::mem::take(&mut self.world.told) {
             printed.push(line_of(&line));
         }
         if std::mem::take(&mut self.world.log_out) {
             frame.session_request(pyreal_client_runtime::frame_hook::SessionRequest::LogOff);
-        }
-        for at in std::mem::take(&mut self.hazards_hurt) {
-            nav.tell_hazard(at);
         }
         // The watchdog's own moves: a jump backwards, or a run back to a place.
         let watchdog = if std::mem::take(&mut self.world.unstick) {
@@ -3158,6 +3084,7 @@ impl Native {
                 hold: 0.3,
                 walk: false,
                 direction: Some(pyreal_client_runtime::frame_hook::NavKey::Backward),
+                settle: false,
             })
         } else {
             self.world.go_to.take().map(|p| crate::nav::Goal::MoveTo {
@@ -3175,9 +3102,9 @@ impl Native {
             let cmd = match action.body {
                 Body::Command(c) => c,
                 Body::Line(line) => {
-                    // A tell from Buff Others, sent as typed, within the chat limit plugins keep.
+                    // A chat line from a route, sent as typed, within the chat limit plugins keep.
                     let pace = self
-                        .buff
+                        .asked_options
                         .pace
                         .get_or_insert_with(pyreal_plugin_api::pace::Pace::chat);
                     let r = if pace.ready(now) {
@@ -3185,12 +3112,37 @@ impl Native {
                         chat_out.push(line);
                         Ok(())
                     } else {
-                        Err(pyreal_automation::buff_others::CHAT_LIMIT.to_owned())
+                        Err(CHAT_LIMIT.to_owned())
                     };
                     self.world.obs.answers.push((id, r));
                     continue;
                 }
             };
+            // A route's chat line, as if typed: a bot's command is carried out here and said what
+            // came of it; anything else goes where a typed line goes, with the next frame.
+            if let Command::BotLine(line) = &cmd {
+                if bot_line(line) {
+                    let said = self.run_bot_line(line);
+                    // Empty: what comes of it is said as it happens.
+                    if !said.is_empty() {
+                        self.world.told.push(said);
+                    }
+                } else {
+                    self.route_lines.push(line.clone());
+                }
+                self.world.obs.answers.push((id, Ok(())));
+                continue;
+            }
+            // The stop after a teleport: the walk under way and the run lock let go.
+            if matches!(cmd, Command::Stop) {
+                if nav.owner() == Some(NATIVE) {
+                    if let Some(s) = nav.stop(NATIVE) {
+                        actions.settle_later(s);
+                    }
+                }
+                self.world.obs.answers.push((id, Ok(())));
+                continue;
+            }
             // A journey is the travel's, over walking, portals and recalls, as a plugin's is.
             if let Command::Journey(p) = &cmd {
                 if nav.trip_under_way() {
@@ -3208,10 +3160,12 @@ impl Native {
                 continue;
             }
             // A turn to face a monster: at once, as the host steers; a trip of the player's keeps
-            // its own heading.
+            // its own heading, and the server's walk to something used its own.
             if let Command::Face(heading) = cmd {
                 let answer = if nav.trip_under_way() {
                     Err("travelling".to_owned())
+                } else if frame.server_control {
+                    Err(pyreal_automation::GAVE_WAY.to_owned())
                 } else {
                     frame.nav(pyreal_client_runtime::frame_hook::NavRequest::Heading(
                         heading,
@@ -3223,20 +3177,56 @@ impl Native {
             }
             // A hunt's walk: straight where the body walks the line, else a journey on foot, which
             // walks the route round walls and portals and opens the doors on the way.
-            if let Command::Walk { to, within } = &cmd {
+            let walked = match &cmd {
+                Command::Walk { to, within } => Some((*to, *within, None)),
+                Command::Leg(leg) => Some((leg.to, leg.within, Some(**leg))),
+                _ => None,
+            };
+            if let Some((to, within, leg)) = walked {
                 if nav.trip_under_way() {
                     self.world.obs.answers.push((id, Err("travelling".into())));
                     continue;
                 }
                 let here = frame.places.player();
-                let target = hunt::walk_target(here.as_ref(), to);
+                let sealed = here.and_then(|h| frame.places.sealed(h.cell)) == Some(true);
+                let target = hunt::walk_target(here.as_ref(), &to, sealed);
                 let host_id = actions.allocate();
                 self.in_flight.insert(host_id, id);
-                if here.is_some_and(|h| nav.goes_straight(frame, &h, &target, now)) {
+                let straight = here.is_some_and(|h| nav.goes_straight(frame, &h, &target, now));
+                // A route's leg is RynthAi's walk to its waypoint: where it can't go straight it
+                // goes round by a journey that ends when stuck, and the walk's ladder takes over
+                // from there (`NavigationEngine`'s watchdog and detours).
+                if leg.is_some() {
+                    self.leg_walk = Some((host_id, id));
+                }
+                if straight || leg.is_some() {
                     let portals = crate::nav::portals(frame);
-                    let range = f64::from(*within);
-                    if let Some(s) = nav.start_walk(NATIVE, host_id, target, range, portals, now) {
+                    let range = f64::from(within);
+                    let settled = nav.start_walk(NATIVE, host_id, target, range, portals, now);
+                    if let Some(leg) = leg {
+                        let next = leg
+                            .next
+                            .map(|n| hunt::walk_target(Some(&target), &n, sealed));
+                        nav.steer_as_route(
+                            leg.steering,
+                            next,
+                            leg.round,
+                            leg.tight,
+                            leg.turn_first,
+                        );
+                    } else {
+                        nav.steer_as_walk(self.where_to_hunt.steering);
+                    }
+                    if let Some(doors) = self.where_to_hunt.opens_doors() {
+                        nav.open_doors_on_walk(doors);
+                    }
+                    if let Some(s) = settled {
                         actions.settle_later(s);
+                    }
+                    if !straight {
+                        for s in nav.go_round() {
+                            actions.settle_later(s);
+                        }
                     }
                 } else {
                     let target = pyreal_client_runtime::travel::TravelTarget::Place(target);
@@ -3266,6 +3256,7 @@ impl Native {
                     hold: f64::from(hold.clamp(0.0, 1.0)),
                     walk: *walk,
                     direction: heading.map(|_| pyreal_client_runtime::frame_hook::NavKey::Forward),
+                    settle: true,
                 };
                 if let Some(s) = nav.start(NATIVE, host_id, goal, now) {
                     actions.settle_later(s);
@@ -3278,7 +3269,11 @@ impl Native {
                     match crate::nav::nearest_named(frame, &name, f64::from(within)) {
                         Some(object) => Command::Use(object.0),
                         None => {
-                            let why = format!("no {name} within {within:.0} metres");
+                            let why = if within.is_finite() {
+                                format!("no {name} within {within:.0} metres")
+                            } else {
+                                format!("no {name} in sight")
+                            };
                             self.world.obs.answers.push((id, Err(why)));
                             continue;
                         }
@@ -3358,6 +3353,17 @@ impl Native {
                 self.world.obs.answers.push((id, Ok(())));
                 continue;
             }
+            // An item sent out of the main pack stays new loot for the Sort Into rules.
+            if let Command::Take { item, container } = &cmd {
+                let main = frame.world.player;
+                let w = frame.world.weenie(ObjectId(*item));
+                if main.is_some()
+                    && w.is_some_and(|w| w.pwd.container_id == main)
+                    && main != Some(ObjectId(*container))
+                {
+                    self.moved_out.push(*item);
+                }
+            }
             let planned = plan_of(cmd, frame).map(|mut p| {
                 // The engine has gated it in its domain already.
                 p.domain = action.domain;
@@ -3374,6 +3380,12 @@ impl Native {
 
     /// An answer the host settled for one of the engine's actions.
     pub(crate) fn settle(&mut self, host_id: i64, result: Result<(), String>) {
+        if self.scribe_answered(host_id, &result)
+            || self.vendoring.settle(host_id, &result)
+            || self.pickup.settle(host_id, &result)
+        {
+            return;
+        }
         if let Some(id) = self.in_flight.remove(&host_id) {
             self.world.obs.answers.push((id, result));
         }
@@ -3421,6 +3433,11 @@ impl Native {
             u32::try_from(percent).unwrap_or(0)
         });
         obs.portal_space = frame.session.portal_space;
+        obs.travelling = frame
+            .travel
+            .trip
+            .as_ref()
+            .is_some_and(|t| t.id & pyreal_client_runtime::travel::NATIVE_TRIP != 0);
         obs.lagging_for = frame
             .session
             .link_quiet_ms
@@ -3439,30 +3456,30 @@ impl Native {
         }
         self.last_health = health;
         for (host_id, r) in std::mem::take(&mut self.settled) {
+            self.trade_settled(host_id, &r);
             self.settle(host_id, r);
         }
         // The character is read only while automation is in use: the era's catalogue costs a
         // few milliseconds to build, once, and a player who never turns anything on never pays.
         let in_use = self.engine.any_on() || !self.asks.is_empty();
+        // The healing and cosmetic pets watch the chat and the pets with nothing on too.
+        let pets_wanted = self.combat.pets_wanted();
+        // Make ammo now works with nothing on, as RynthAi's does with the macro off.
+        let ammo_asked = self.combat.ammo_asked();
         let due = self
             .built
             .as_ref()
             .is_none_or(|(t, _)| frame.local_time - t >= REBUILD || frame.local_time < *t)
             || !self.world.obs.answers.is_empty();
         if in_use {
-            // What lava or acid did to the character: Escape Hazards walks back out of it, and
-            // the travel learns the floor.
-            let hits = frame
-                .chat
-                .iter()
-                .filter_map(|l| pyreal_automation::hazard::HazardHit::read(&l.body))
-                .collect::<Vec<_>>();
-            if !hits.is_empty() {
-                if let Some(at) = frame.places.player() {
-                    self.hazards_hurt.push(at);
-                }
-            }
-            self.world.obs.hazard_hits.extend(hits);
+            // What lava or acid did to the character: Escape Hazards walks back out of it. As in
+            // RynthAi, a hit marks no floor for the routes.
+            self.world.obs.hazard_hits.extend(
+                frame
+                    .chat
+                    .iter()
+                    .filter_map(|l| pyreal_automation::hazard::HazardHit::read(&l.body)),
+            );
             // The game's line for a kit used on the character: Auto-Heal settles the kit by it.
             self.world.obs.kit_results.extend(
                 frame
@@ -3472,13 +3489,36 @@ impl Native {
                     .filter_map(|l| pyreal_automation::heal::KitResult::read(&l.body)),
             );
         }
+        if in_use || pets_wanted {
+            // The server's lines about pet summons and essence refills. The summoner reads what
+            // came of a use from them, as the server answers a refused one as one that worked.
+            self.world.obs.pet_lines.extend(
+                frame
+                    .chat
+                    .iter()
+                    .filter(|l| !l.spell_words)
+                    .filter_map(|l| pyreal_automation::PetLine::read(&l.body)),
+            );
+        }
+        if in_use || ammo_asked {
+            // Every chat line goes to the ammunition crafter, which reads the server's line for
+            // each combine as RynthAi's reads its chat.
+            self.world
+                .obs
+                .craft_lines
+                .extend(frame.chat.iter().map(|l| l.body.clone()));
+        }
         // A meta's NeedToBuff reads the character too.
-        let read = in_use || self.need_asked.load(std::sync::atomic::Ordering::Relaxed);
+        // Recharge Items with the macro off reads it too.
+        let read = in_use
+            || ammo_asked
+            || self.need_asked.load(std::sync::atomic::Ordering::Relaxed)
+            || self.engine.off_duty_wanted();
         if read && due {
             if let Some(c) = self.character(frame) {
                 // Follow and Assist's leader, and Auto-Heal's Heal, Re-stam and Infuse Others.
-                let others = self.engine.is_on(BotFeature::Vitals)
-                    && self.in_force.heal.heals_others();
+                let others =
+                    self.engine.is_on(BotFeature::Vitals) && self.in_force.heal.heals_others();
                 if self.engine.is_on(BotFeature::Follow) || others || !self.asks.is_empty() {
                     self.world.obs.party = Some(Arc::new(self.party(frame)));
                 }
@@ -3489,13 +3529,24 @@ impl Native {
                 self.world.obs.character = Some(c);
             }
         }
-        // The field, only while Auto-Combat is in use: again after the fights' events.
-        let fighting = self.engine.is_on(BotFeature::Combat)
+        // The field, only while Auto-Combat or hunting is in use (a route opens its doors and
+        // takes its portals from it): again after the fights' events.
+        let reads_field = |f: BotFeature| {
+            matches!(
+                f,
+                BotFeature::Combat | BotFeature::CombatRoute | BotFeature::CombatRoam
+            )
+        };
+        let fighting = BotFeature::ALL
+            .into_iter()
+            .any(|f| reads_field(f) && self.engine.is_on(f))
             || self.page_shown
+            || pets_wanted
+            || ammo_asked
             || self
                 .asks
                 .iter()
-                .any(|a| matches!(a, Ask::Switch(BotFeature::Combat, true)));
+                .any(|a| matches!(a, Ask::Switch(f, true) if reads_field(*f)));
         let due = self
             .fielded
             .is_none_or(|t| frame.local_time - t >= REBUILD || frame.local_time < t)
@@ -3507,29 +3558,35 @@ impl Native {
                 combat::LOOK_RANGE
             };
             self.fighting.set_reach(look, self.combat.kept_range());
-            self.world.obs.field = Some(Arc::new(self.fighting.build(frame)));
+            self.fighting.set_sight_rules(self.combat.sight_rules());
+            // The essences the Items list and the Pets tab name, whatever they are called.
+            let s = self.combat.settings();
+            let care = &s.pet_care;
+            let names: Vec<String> = s
+                .pets
+                .iter()
+                .chain(care.roles.iter().map(|(n, _)| n))
+                .chain([&care.heal_pet, &care.cosmetic_pet])
+                .cloned()
+                .collect();
+            self.fighting.set_pet_names(&names);
+            let mut field = self.fighting.build(frame);
+            field.hazard_cells = self.dun_patrol.hazards.get_hazard_cells();
+            // The Pets tab's stat lines, and the time the pet out has left.
+            self.pet_reads = combat::pet_reads(frame.world, &field);
+            self.pet_life = field.pets_out.first().map(|p| {
+                pets::PetLife::read(
+                    self.pet_life,
+                    p.id,
+                    frame.local_time,
+                    combat::pet_lifespan(frame.world, p.id),
+                )
+            });
+            self.world.obs.field = Some(Arc::new(field));
             self.fielded = Some(frame.local_time);
         } else if !fighting && self.world.obs.field.is_some() {
             self.world.obs.field = None;
             self.fielded = None;
-        }
-        // Buff Others and the Shop hear every tell, and read the players in sight as the
-        // character is read.
-        let switching = |f: BotFeature| {
-            self.asks
-                .iter()
-                .any(|a| matches!(a, Ask::Switch(g, true) if *g == f))
-        };
-        let selling = self.engine.is_on(BotFeature::Shop) || switching(BotFeature::Shop);
-        let bot = self.engine.is_on(BotFeature::BuffBot) || switching(BotFeature::BuffBot);
-        self.shop.completed = self
-            .shop
-            .completed
-            .saturating_add(shop::trades_completed(frame));
-        if selling {
-            self.world.obs.trade = Some(Arc::new(shop::trade_seen(frame, self.shop.completed)));
-        } else if self.world.obs.trade.is_some() {
-            self.world.obs.trade = None;
         }
         if self.engine.is_on(BotFeature::Combat) {
             self.world.obs.fight_lines.extend(
@@ -3540,38 +3597,28 @@ impl Native {
                     .map(|l| l.body.clone()),
             );
         }
-        if bot || selling {
-            self.world.obs.tells.extend(buff_others::tells(frame));
-            let due = self
-                .people_at
-                .is_none_or(|t| frame.local_time - t >= REBUILD || frame.local_time < t);
-            if due {
-                let mut people = buff_others::people(frame);
-                // A player whose own Pyreal on this computer says its buffs: those are known.
-                let now = frame.local_time;
-                for p in &mut people.players {
-                    if let Some(h) = self
-                        .heard
-                        .get(&p.name.to_lowercase())
-                        .filter(|h| now - h.at < crate::peers::PEER_QUIET_SECS)
-                    {
-                        p.buffs = Some(h.buffs.clone());
-                    }
-                }
-                self.world.obs.people = Some(Arc::new(people));
-                self.people_at = Some(frame.local_time);
-            }
-        } else if self.world.obs.people.is_some() {
-            self.world.obs.people = None;
-            self.people_at = None;
+        // Mana tap with macro off reads the pack and the drain's lines with Auto-Loot off too.
+        // Recharge Items reads what the server says of the worn items' mana and the stone used.
+        let draining_off = self.engine.off_duty_wanted();
+        if self.engine.is_on(BotFeature::Loot)
+            || self.engine.is_on(BotFeature::SelfBuff)
+            || self.engine.is_on(BotFeature::Vitals)
+            || draining_off
+        {
+            self.world.obs.loot_lines.extend(
+                frame
+                    .chat
+                    .iter()
+                    .filter(|l| !l.spell_words && !players_words(l.ty, &l.body))
+                    .map(|l| l.body.clone()),
+            );
         }
-        // The inventory, only while Auto-Loot or Auto-Sell is in use, or Buff Others restocks:
+        // The inventory, only while Auto-Loot or Auto-Sell is in use:
         // again each frame while items wait to be judged, a few a frame.
         let stocking = self.engine.is_on(BotFeature::Loot)
+            || draining_off
             || self.engine.is_on(BotFeature::VendorTrip)
             || self.engine.is_on(BotFeature::CombatUnattended)
-            || (bot && self.buff.restocks)
-            || selling
             || self.asks.iter().any(|a| {
                 matches!(
                     a,
@@ -3584,6 +3631,10 @@ impl Native {
             || self.looting.backlog > 0
             || !self.world.obs.answers.is_empty();
         if stocking && due {
+            let listed = self.looter_listed();
+            self.looting.set_listed(listed);
+            self.looting
+                .set_like_kept(self.rynth_loot_choice().loot_like_kept);
             let inv = self.looting.build(frame);
             self.world.obs.pack_full = inv.pack_full();
             self.world.obs.inventory = Some(Arc::new(inv));
@@ -3593,6 +3644,11 @@ impl Native {
             self.world.obs.pack_full = false;
             self.stocked = None;
         }
+    }
+
+    /// The names of the items in use, which the Rynth looter neither salvages nor drains.
+    fn looter_listed(&self) -> Vec<String> {
+        self.items_in_use().into_iter().collect()
     }
 
     /// What the client knows of the character now.
@@ -3755,6 +3811,20 @@ impl Native {
         let mut stowed = Vec::new();
         let mut mana_sources = Vec::new();
         let mut restoratives = Vec::new();
+        let mut buff_items = Vec::new();
+        let mut ration_items = Vec::new();
+        let mut dispel_items = Vec::new();
+        let combat_settings = self.combat.settings();
+        let listed = combat_settings.weapons.clone();
+        // Where a caster stands on the weapons list, for the order casters are held in.
+        let listed_at = |name: &str| {
+            listed
+                .iter()
+                .position(|n| n.trim().eq_ignore_ascii_case(name))
+        };
+        let mut caster_listed = false;
+        // A weapon in hand, or one carried that is listed to fight with (any, with no list).
+        let mut carried_weapon = false;
         let in_pack = |w: &pyreal_client_model::weenie::Weenie| {
             let holder = w.pwd.container_id;
             holder == Some(me)
@@ -3776,6 +3846,7 @@ impl Native {
                 let at = w.pwd.location.unwrap_or(0);
                 if t & item_type::CASTER != 0 {
                     caster = Some(id.0);
+                    caster_listed |= listed_at(&w.pwd.name).is_some();
                 } else if at & loc::SHIELD != 0 {
                     off_hand = Some(id.0);
                 } else if t & item_type::WEAPON != 0 && at & loc::MISSILE_AMMO == 0 {
@@ -3784,10 +3855,20 @@ impl Native {
                 }
             } else if in_pack(w) {
                 if t & item_type::CASTER != 0 {
-                    match may_wield(view.appraisal(id).as_ref()) {
-                        Some(true) => pack_casters.push(id.0),
+                    let at = listed_at(&w.pwd.name);
+                    // A caster with no wield requirement is the surest, as RynthAi's BuffWandRank.
+                    let plain =
+                        crate::reads::int(world, id, WIELD_REQUIREMENT).is_none_or(|r| r == 0);
+                    let rank = (at.unwrap_or(usize::MAX), !plain, id.0);
+                    // A listed caster the character can't wield leaves the others to be held.
+                    let wields = may_wield(view.appraisal(id).as_ref());
+                    match wields {
+                        Some(true) => pack_casters.push((rank, at.is_some())),
                         Some(false) => {}
-                        None => unread_casters.push(id.0),
+                        None => unread_casters.push((rank, at.is_some())),
+                    }
+                    if wields != Some(false) {
+                        caster_listed |= at.is_some();
                     }
                 } else if t & item_type::WEAPON != 0 || w.pwd.combat_use == Some(4) {
                     stowed.push(Item {
@@ -3799,19 +3880,62 @@ impl Native {
                         unenchantable: unenchantable(world, id),
                     });
                 }
+                if t & item_type::WEAPON != 0
+                    && (listed.is_empty()
+                        || listed.iter().any(|n| n.eq_ignore_ascii_case(&w.pwd.name)))
+                {
+                    carried_weapon = true;
+                }
+                if pyreal_automation::buff::BUFF_ITEMS
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
+                {
+                    buff_items.push((id.0, w.pwd.name.clone()));
+                }
+                if pyreal_automation::buff::is_ration_item(&w.pwd.name) {
+                    ration_items.push((
+                        id.0,
+                        w.pwd.name.clone(),
+                        w.pwd.stack_size.map_or(1, u32::from),
+                    ));
+                }
+                if pyreal_automation::heal::DISPEL_ITEMS
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
+                {
+                    dispel_items.push((id.0, w.pwd.name.clone()));
+                }
                 if let Some(r) = restorative_of(world, id, w) {
                     restoratives.push(r);
                 }
                 if t & item_type::MANASTONE != 0 {
+                    // An appraised stone with no charge in it is empty: the server leaves the
+                    // charge out of an empty stone (RynthAi's RequestStoneId).
+                    let mana = crate::reads::int(world, id, 107)
+                        .and_then(|m| u32::try_from(m).ok())
+                        .or_else(|| world.appraisal.get(id).map(|_| 0));
                     mana_sources.push(ManaSource {
                         id: id.0,
                         name: w.pwd.name.clone(),
-                        mana: crate::reads::int(world, id, 107).and_then(|m| u32::try_from(m).ok()),
+                        mana,
                     });
                 }
             }
         }
-        pack_casters.extend(unread_casters);
+        let pack_casters = caster_order(
+            pack_casters,
+            unread_casters,
+            caster_listed,
+            combat_settings.unlisted_casters,
+        );
+        let arms = pyreal_automation::Arms {
+            physical: weapon.is_some() || carried_weapon,
+            caster: caster.is_some() || !pack_casters.is_empty(),
+        };
+        // With nothing seen to fight with, nothing is known and no buff is left out.
+        let arms = (arms.physical || arms.caster).then_some(arms);
+        buff_items.sort_unstable();
+        dispel_items.sort_unstable();
         let vital = |v| view.vital(me, v).unwrap_or_default();
         let mana = vital(pyreal_client_contract::Vital::Mana);
         let kit_rules = match view.era().map(|e| e.era) {
@@ -3854,10 +3978,44 @@ impl Native {
             stance,
             fighting,
             busy: world.magic.busy_count > 0,
+            cast_lately: self
+                .player_cast_at
+                .is_some_and(|t| frame.local_time - t < PLAYER_CAST_SECS),
             items_ready: world.ready_for_inventory_request().is_ok(),
+            arms,
+            buff_items,
+            ration_items,
+            dispel_items,
+            in_fellowship: view.fellowship().is_some(),
         })
     }
 }
+
+/// A caster in the pack: where it stands on the weapons list (`usize::MAX` off it), whether it has
+/// a wield requirement, and its id; and whether it is on the list.
+type PackCaster = ((usize, bool, u32), bool);
+
+/// The pack's casters in the order they are held to cast, as RynthAi's FindWand: the listed ones
+/// in the list's order, then the plain before those with a requirement, the read before the
+/// unread. Casters not on the list only when the list names none (`listed`, a caster on it
+/// carried) and `unlisted` lets them.
+fn caster_order(
+    mut read: Vec<PackCaster>,
+    mut unread: Vec<PackCaster>,
+    listed: bool,
+    unlisted: bool,
+) -> Vec<u32> {
+    read.sort_unstable();
+    unread.sort_unstable();
+    read.into_iter()
+        .chain(unread)
+        .filter(|(_, on_list)| *on_list || (!listed && unlisted))
+        .map(|((_, _, id), _)| id)
+        .collect()
+}
+
+/// Int property 158, the first of an item's wield requirements; none or 0 for an item anyone wields.
+const WIELD_REQUIREMENT: u32 = 158;
 
 /// Whether the character meets an item's wield requirements; `None` before its appraisal.
 fn may_wield(p: Option<&pyreal_client_contract::AppraisalView>) -> Option<bool> {
@@ -3979,7 +4137,23 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
             "items.merge",
             Value::map().with("id", item).with("target", target),
         ),
+        Command::JoinSome {
+            item,
+            target,
+            count,
+        } => (
+            "items.merge",
+            Value::map()
+                .with("id", item)
+                .with("target", target)
+                .with("count", count),
+        ),
         Command::Salvage(items) => ("items.salvage", Value::map().with("ids", ids(&items))),
+        Command::OpenSalvagePanel => ("items.open_salvage", Value::map()),
+        Command::SalvageInPanel(items) => (
+            "items.salvage",
+            Value::map().with("ids", ids(&items)).with("panel", true),
+        ),
         Command::Sell(items) => ("vendor.sell", Value::map().with("ids", ids(&items))),
         Command::Buy(rows) => (
             "vendor.buy",
@@ -4007,8 +4181,11 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
         | Command::WalkBack(_)
         | Command::Journey(_)
         | Command::Walk { .. }
+        | Command::Leg(_)
+        | Command::BotLine(_)
         | Command::Jump { .. }
         | Command::Face(_)
+        | Command::Stop
         | Command::UseNamed { .. }
         | Command::WalkThrough(_) => {
             return Err("not an action of the host's queue".into());
@@ -4034,6 +4211,18 @@ fn line_of(text: &str) -> pyreal_client_contract::chat::interface::ChatMessage {
     }
 }
 
+/// Whether a route's chat line is a bot's command (`/ra`, `/vt`, `/mt`, `/ub`), which the client
+/// carries out itself.
+fn bot_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with(['/', '@'])
+        && line
+            .split_whitespace()
+            .next()
+            .map(|w| w.trim_start_matches(['/', '@']).to_lowercase())
+            .is_some_and(|verb| crate::botwords::BOT_VERBS.contains(&verb.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -4052,6 +4241,66 @@ mod tests {
             utc_offset_secs: 0,
         }));
         Native::with(clock, Log::in_memory(), "Alba", None)
+    }
+
+    #[test]
+    fn salvage_by_command_waits_for_auto_loot() {
+        let mut n = native();
+        assert_eq!(
+            n.run_bot_line("/ub autosalvage force"),
+            "Switch Auto-Loot on first. It does the salvaging."
+        );
+        assert!(n
+            .run_bot_line("/ra salvstate")
+            .starts_with("Salvage is idle."));
+        // Both switches start off, and the command sets only the one for the main pack.
+        let s = n.rynth_loot_choice();
+        assert!(!s.salvage_carried && !s.salvage_main_only);
+        n.run_bot_line("/ub opt set AutoSalvage.OnlyFromMainPack true");
+        assert!(n.rynth_loot_choice().salvage_main_only);
+        // A meta's CombineSalvage reaches the Rynth looter's own switch.
+        n.meta_setting("CombineSalvage", "false").expect("taken");
+    }
+
+    /// A meta's VTank loot options reach the looter's own settings.
+    #[test]
+    fn a_metas_vtank_loot_options_set_the_looter() {
+        let mut n = native();
+        assert_eq!(
+            n.meta_setting("LootAllCorpses", "true").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is all corpses.")
+        );
+        // All corpses holds while it is on, whatever the fellowship switch says.
+        assert_eq!(
+            n.meta_setting("LootFellowCorpses", "true").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is all corpses.")
+        );
+        assert_eq!(
+            n.meta_setting("LootAllCorpses", "false").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is fellowship.")
+        );
+        assert_eq!(
+            n.meta_setting("LootFellowCorpses", "false").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is my kills.")
+        );
+        assert!(n.meta_setting("LootPriorityBoost", "true").is_ok());
+        assert!(n.meta_setting("ReadUnknownScrolls", "false").is_ok());
+        assert!(n.meta_setting("CorpseApproachRange-Max", "10").is_ok());
+    }
+
+    /// A meta's ApproachDistance, CastDispelSelf and UseDispelItems are Pyreal's own now.
+    #[test]
+    fn a_metas_approach_distance_and_dispels_set_combat_and_auto_heal() {
+        let mut n = native();
+        assert_eq!(
+            n.meta_setting("ApproachDistance", "7").as_deref(),
+            Ok("Auto-Combat's approach range is 7 metres.")
+        );
+        assert!((n.combat.settings().approach - 7.0).abs() < f32::EPSILON);
+        assert!(n.meta_setting("CastDispelSelf", "true").is_ok());
+        assert!(n.meta_setting("UseDispelItems", "true").is_ok());
+        let heal = &n.in_force.heal;
+        assert!(heal.cast_dispel_self && heal.use_dispel_items);
     }
 
     /// The engine's world takes only a tell to a plain name for a chat line: no other command,
@@ -4351,5 +4600,41 @@ mod tests {
         assert!(w.can_recall());
         assert!(w.recall());
         assert!(w.recall_asked);
+    }
+
+    /// A route's chat line is a bot's command only when its verb is one; anything else goes
+    /// where a typed line goes (RynthAi's `ChatSubmit`).
+    #[test]
+    fn a_route_line_is_a_bots_command_only_by_its_verb() {
+        assert!(super::bot_line("/vt nav load Mine"));
+        assert!(super::bot_line("  @RA start"));
+        assert!(super::bot_line("/ub"));
+        assert!(!super::bot_line("/tell Bob hi"));
+        assert!(!super::bot_line("/vtank"));
+        assert!(!super::bot_line("Hello there"));
+        assert!(!super::bot_line("vt nav load Mine"));
+    }
+
+    #[test]
+    fn listed_casters_are_held_in_the_lists_order_and_unlisted_ones_only_with_none_listed() {
+        let off = usize::MAX;
+        // Two unlisted casters, one with a wield requirement, and one read late.
+        let read = vec![((off, true, 3), false), ((off, false, 4), false)];
+        let unread = vec![((off, false, 2), false)];
+        assert_eq!(
+            super::caster_order(read.clone(), unread.clone(), false, true),
+            [4, 3, 2]
+        );
+        assert!(super::caster_order(read.clone(), unread.clone(), false, false).is_empty());
+        // A caster on the list: it alone, the second listed before the third.
+        let mut with = read.clone();
+        with.push(((2, true, 9), true));
+        with.push(((1, true, 8), true));
+        assert_eq!(
+            super::caster_order(with, unread.clone(), true, true),
+            [8, 9]
+        );
+        // One listed in hand turns the unlisted ones off too.
+        assert!(super::caster_order(read, unread, true, true).is_empty());
     }
 }

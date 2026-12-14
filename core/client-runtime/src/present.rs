@@ -197,6 +197,9 @@ pub trait Presentation: std::fmt::Debug {
     fn window_hidden(&self) -> bool {
         false
     }
+    /// Low-Power has drawn no world for a while: give back what drawing it holds (the world,
+    /// its pools and pictures, the screen's frames). The next world drawn brings them back.
+    fn rest(&mut self) {}
     /// The last release of the shutdown sequence.
     fn wait_idle(&mut self) -> Result<(), PresentError>;
 
@@ -240,6 +243,10 @@ pub trait Presentation: std::fmt::Debug {
     /// The share of the frame's pixels the enhanced graphics draw the world at now, percent,
     /// while they draw: what a Dynamic render scale has moved it to.
     fn render_scale_in_use(&self) -> Option<u32> {
+        None
+    }
+    /// The video memory the game holds, for the performance panel; asked once a second.
+    fn video_memory(&self) -> Option<crate::perf::VideoMemory> {
         None
     }
     /// The device-owned `Render.*` names alone.
@@ -450,6 +457,11 @@ pub trait Presentation: std::fmt::Debug {
     fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
         let _ = marks;
     }
+    /// Colour the land's passability on the drawn ground round the character for the frames
+    /// until the next call; `None` takes it away. A presentation with no world draws nothing.
+    fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+        let _ = shade;
+    }
     /// Aim an administrator's teleport at window pixel `at` and mark the surface drawn there, for
     /// the frames until the next call; `None` takes the mark away. A presentation with no world
     /// aims at nothing.
@@ -595,6 +607,7 @@ pub struct NullPresentation {
     ground_markers: Vec<pyreal_client_contract::overlay::GroundMarker>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
+    land_shade: Option<pyreal_client_contract::overlay::LandShade>,
     /// Told when this presentation is dropped.
     #[cfg(test)]
     pub(crate) drop_log: Option<std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>>,
@@ -622,6 +635,7 @@ impl NullPresentation {
             ground_markers: Vec::new(),
             waypoint_ring: None,
             nav_marks: Vec::new(),
+            land_shade: None,
             #[cfg(test)]
             drop_log: None,
             #[cfg(test)]
@@ -656,6 +670,12 @@ impl NullPresentation {
     #[must_use]
     pub fn nav_marks(&self) -> &[pyreal_client_contract::overlay::NavMark] {
         &self.nav_marks
+    }
+
+    /// The land's passability colouring last asked for.
+    #[must_use]
+    pub const fn land_shade(&self) -> Option<pyreal_client_contract::overlay::LandShade> {
+        self.land_shade
     }
 }
 
@@ -737,6 +757,9 @@ impl Presentation for NullPresentation {
     fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
         self.nav_marks.clear();
         self.nav_marks.extend_from_slice(marks);
+    }
+    fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+        self.land_shade = shade;
     }
 
     fn preview_ensure(

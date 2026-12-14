@@ -516,6 +516,14 @@ impl Form<'_, '_, '_> {
         (text, entered)
     }
 
+    /// A filter's box `w` wide, as [`Self::field`], with the kit's Clear button.
+    fn filter(&mut self, id: u32, hint: &str, w: f32) -> String {
+        let r = self.slot(w);
+        let text = self.a.fields.entry(id).or_default();
+        kit::filter_box(self.p, self.ctx, r, text, self.typing, id, hint);
+        text.trim().to_owned()
+    }
+
     /// [`Self::field`], holding `first` until the player changes it.
     fn field_from(&mut self, id: u32, first: &str, hint: &str, w: f32) -> String {
         self.a.fields.entry(id).or_insert_with(|| first.to_owned());
@@ -632,6 +640,10 @@ impl Form<'_, '_, '_> {
     }
 }
 
+/// What the map's Teleport button's tooltip says, before it is pressed and while it waits.
+const TELEPORT_HOW: &str = "Press it, then click the map where you want to go.";
+const TELEPORT_STOP: &str = "Press it to stop choosing a place.";
+
 impl Windows {
     /// Every frame, open or not: the flag decides whether there is a window at all, and the
     /// replies are heard while it is closed too.
@@ -658,8 +670,8 @@ impl Windows {
         self.admin.hear(&state.new_chat, ctx.time);
     }
 
-    /// The map's Teleport button, for an administrator: once pressed, the next press on the
-    /// picture sends them there. `at` is the map's body and its picture.
+    /// The map's Teleport button, a portal, for an administrator: once pressed, the next press on the
+    /// picture sends them there. `at` is the button's place over the map, and the map's picture.
     pub(super) fn map_teleport(
         &mut self,
         p: &mut Painter<'_>,
@@ -669,28 +681,48 @@ impl Windows {
         out: &mut Outcome,
     ) {
         const CANCEL: &str = "Cancel Teleport";
-        let (body, area) = at;
-        let k = p.scale;
+        let (button, area) = at;
         self.admin.map_button = None;
         if !state.is_admin {
             return;
         }
         let armed = self.admin.map_armed;
-        let w = kit::button_label_width(p, CANCEL) + 18.0 * k;
-        let button = Rect::new(
-            body.right() - w - 8.0 * k,
-            area.bottom() + 4.0 * k,
-            w,
-            26.0 * k,
-        );
         self.admin.map_button = Some(button);
         self.map_view.bar.push(("Teleport", button));
-        let label = if armed { CANCEL } else { "Teleport" };
-        if kit::button_lit(p, ctx, button, label, true, armed) {
+        // A swirling portal on the button, named by its tooltip.
+        let clicked = kit::button_lit(p, ctx, button, "", true, armed);
+        let side = (button.h * 0.62).round();
+        let glyph = Rect::new(
+            (button.x + (button.w - side) / 2.0).round(),
+            (button.y + (button.h - side) / 2.0).round(),
+            side,
+            side,
+        );
+        crate::ui::hud::glyphs::draw_strokes(
+            p,
+            crate::ui::hud::glyphs::PORTAL,
+            glyph,
+            ctx.colours.text(),
+        );
+        // The world's own aim names the place over it.
+        if ctx.over(&button) && state.world_aim.is_none() {
+            self.tip = Some(if armed {
+                (CANCEL.to_owned(), vec![TELEPORT_STOP.to_owned()])
+            } else {
+                ("Teleport".to_owned(), vec![TELEPORT_HOW.to_owned()])
+            });
+        }
+        if clicked {
             self.admin.map_armed = !armed;
             return;
         }
-        if !armed || !ctx.input.hover(&area) {
+        let mouse = ctx.input.mouse;
+        let on_control = self
+            .map_view
+            .overlays
+            .iter()
+            .any(|r| r.contains(mouse.0, mouse.1));
+        if !armed || !ctx.input.hover(&area) || on_control {
             return;
         }
         let (x, y) = self.map_view.on_picture(area, ctx.input.mouse);
@@ -1446,7 +1478,7 @@ fn players(f: &mut Form<'_, '_, '_>, state: &GameState, top: f32, foot: f32) {
     let keep = f.width("Refresh") + 5.0;
     let name = {
         let w = f.rest(keep);
-        f.field(field::NAME, "Search, or type a name", w)
+        f.filter(field::NAME, "Search, or type a name", w)
     };
     if f.act("Refresh", Some("@listplayers".to_owned())) {
         f.a.online_coming = Some(Vec::new());
@@ -2111,7 +2143,7 @@ fn all_commands(f: &mut Form<'_, '_, '_>, top: f32, foot: f32) {
     let label = format!("Group: {}", f.a.group.map_or("All", AdminGroup::name));
     let keep = f.width("Group: Properties") + 5.0;
     let w = f.rest(keep);
-    let search = f.field(field::SEARCH, "Search the commands", w);
+    let search = f.filter(field::SEARCH, "Search the commands", w);
     let wide = f.width("Group: Properties");
     let r = f.slot(wide);
     if kit::button(f.p, f.ctx, r, &label, true) {

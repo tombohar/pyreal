@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use pyreal_automation::Coverage;
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::hunt::WhereToHunt;
 
@@ -142,8 +143,9 @@ fn patrol(name: &str, pace: &Pace, d: &Named) -> Report {
     let mut sim = Sim::new(pace, spec);
     sim.world.era = d.era.weakness();
     sim.run.scripted_rooms(Ok(dungeon.rooms.clone()));
+    // Every room, the small dead ends a patrol leaves out by default included.
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
+        coverage: Coverage::Everything,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
@@ -204,10 +206,10 @@ fn hunt_eor(pace: &Pace) -> Report {
         .map(|r| sim.world.spawn_mob_at(&mut sim.run, &guard, r.centre))
         .collect();
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
+    sim.switch(F::Combat, true);
     sim.switch(F::CombatRoam, true);
     sim.run_until(2700.0, |s| {
         ids.iter()
@@ -250,11 +252,11 @@ fn kills_looted_eor(pace: &Pace) -> Report {
         .map(|r| sim.world.spawn_mob_at(&mut sim.run, &guard, r.centre))
         .collect();
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
     sim.switch(F::Loot, true);
+    sim.switch(F::Combat, true);
     sim.switch(F::CombatRoam, true);
     sim.run_until(2700.0, |s| {
         s.metrics.kills >= 4 && s.metrics.kept_from_containers >= s.metrics.kills
@@ -385,7 +387,6 @@ fn furnished_patrol(name: &str, pace: &Pace, d: &Named) -> (Sim, Furnished, f64)
     let furnished = furnish(&mut sim, &dungeon);
     sim.run.scripted_rooms(Ok(dungeon.rooms.clone()));
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);

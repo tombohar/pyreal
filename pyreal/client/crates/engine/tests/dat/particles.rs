@@ -243,6 +243,76 @@ fn hearths_burn_as_bodies_of_fire_and_other_beds_as_puffs() {
     }
 }
 
+/// The Holtburg casino's two fireplaces, cold coals in retail, burn the Academy hearth's fire:
+/// each stands in its room, burns nothing of its own, the fire stands over its coals and its light
+/// before them, out of the mouth at -x where 2005's glow stood.
+#[test]
+fn the_casinos_cold_fireplaces_burn_on_their_coals() {
+    use pyreal_assets::{Decode, GfxObj};
+    use pyreal_engine::flames::{self, FlameKind, LIT_HEARTHS};
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let fire = flames::examine(&store, DataId(0x0200_034D))
+        .into_iter()
+        .find(|f| f.kind == FlameKind::Hearth)
+        .expect("the Academy hearth's fire");
+    assert_eq!(LIT_HEARTHS.len(), 2);
+    for h in LIT_HEARTHS {
+        let d = pyreal_world_data::env_cells::EnvCellLoader::new()
+            .load_cell(&store, CellId(h.cell))
+            .unwrap_or_else(|| panic!("room {:#010X} loads", h.cell));
+        assert!(
+            d.cell.static_objects.iter().any(|o| o.id.0 == h.model),
+            "{:#010X} places {:#010X}",
+            h.cell,
+            h.model
+        );
+        assert!(flames::examine(&store, DataId(h.model)).is_empty());
+        assert_eq!(flames::lit_hearth(h.cell, h.model), Some(h));
+        // The coals: the model's luminous faces.
+        let bytes = store
+            .read_typed(DbType::GfxObj, DataId(h.model))
+            .expect("the fireplace");
+        let g = GfxObj::decode_payload_in(store.era_of(DataId(h.model)), DataId(h.model), &bytes)
+            .expect("the fireplace decodes");
+        let coal = g
+            .surfaces
+            .iter()
+            .position(|s| s.0 == 0x0800_01CB)
+            .expect("the coals' surface");
+        let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+        for p in g
+            .polygons
+            .iter()
+            .filter(|p| usize::from(p.pos_surface) == coal)
+        {
+            for &i in &p.vertex_ids {
+                let v = g.vertex_array.vertices[usize::from(i)].position;
+                let v = glam::Vec3::new(v.x, v.y, v.z);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        let at = h.frame().transform_point3(fire.offset);
+        assert!(
+            (lo.x..=hi.x).contains(&at.x) && (lo.y..=hi.y).contains(&at.y),
+            "{at} over the coals {lo}..{hi}"
+        );
+        assert!(
+            (hi.z + 0.1..=hi.z + 0.5).contains(&at.z),
+            "{at} just over the coals {lo}..{hi}"
+        );
+        for l in pyreal_engine::lamps::examine(&store, DataId(h.burns_as)) {
+            let lit = h.frame().transform_point3(l.offset);
+            assert!(
+                lit.x < lo.x && lit.y.abs() < 0.5,
+                "{lit} before the coals {lo}..{hi}"
+            );
+        }
+    }
+    assert!(flames::lit_hearth(0xA9B2_0113, 0x0200_034D).is_none());
+    assert!(flames::lit_hearth(0xA9B4_0113, 0x0100_0A2F).is_none());
+}
+
 /// A hearth's fire throws its own warm light from its coals onto its firebox, hearthstones and the
 /// floor before it: a share of its lamp's, reaching a few metres and flickering on its seed.
 #[test]
@@ -654,7 +724,7 @@ fn a_vents_green_gas_is_gas_and_other_laid_over_puffs_are_not() {
 
 /// A green brazier's flame (0x020005B5's 0x3200039E, retail's flame puff recoloured) is drawn as
 /// retail's pictures, not as an acid cloud; an acid elemental's (0x02000BEE's 0x3200066E) and a
-/// placed acid cloud's (0x02000BF7's 0x3200067D) still are.
+/// placed acid cloud's (0x02000BF7's 0x3200067D) still are. A rift's green balls are light.
 #[test]
 fn a_green_braziers_flame_is_no_acid_cloud() {
     use pyreal_assets::{Decode, GfxObj, Surface};
@@ -681,6 +751,7 @@ fn a_green_braziers_flame_is_no_acid_cloud() {
             lamps::tone(&store, gid).green,
             additive,
             body_fire::fire_picture(&store, gid).is_some(),
+            pyreal_engine::glow::glow_of(&store, gid).is_some(),
             e.total_particles <= 0 && e.total_seconds <= 0.0,
             e.is_parent_local != 0,
             (e.start_scale, e.final_scale),
@@ -691,6 +762,20 @@ fn a_green_braziers_flame_is_no_acid_cloud() {
     assert!(!acid(0x3200_039E), "the green brazier's flame");
     assert!(acid(0x3200_066E), "an acid elemental's cloud");
     assert!(acid(0x3200_067D), "a placed acid cloud");
+    assert!(acid(0x3200_06A5), "a Gout of Elemental Acid");
+    // A rift's swarm of green balls (the Unstable Rift's 0x320005FF, the Tenebrous Rift's
+    // 0x32000606) is light like its red swarm (0x32000600), not an acid cloud.
+    for rift in [0x3200_05FF, 0x3200_0606, 0x3200_0600] {
+        let e = assets.emitter_info(DataId(rift)).expect("the emitter");
+        let gid = DataId(pyreal_engine::particles::sprite_of(&e).0);
+        let glow = pyreal_engine::glow::glow_of(&store, gid).expect("a picture of light");
+        assert_eq!(
+            glow.kind,
+            pyreal_engine::glow::GlowKind::Ball,
+            "{rift:#010X}"
+        );
+        assert!(!acid(rift), "{rift:#010X}");
+    }
 }
 
 /// A swamp vent's rising pictures (0x02000584 pink, 0x02000585 green, 0x02000586 brown) are its
@@ -971,6 +1056,86 @@ fn every_ring_spells_wave_is_told_and_brings_its_card() {
             ring == Ring::Acid,
             "{setup:#X}"
         );
+    }
+}
+
+/// Each era's shield scripts (Armor and Imperil, and each element's Protection and Vulnerability),
+/// in a player's script table and in the one 35 creature tables share, are told as their cast in
+/// their colour from every row of their script type, bring the picture their suit is drawn on, and
+/// are the scripts their level is read from. Item Magic's armour spells (Impenetrability,
+/// Brittlemail, a bane, a lure) and Vitae are no cast.
+#[test]
+fn every_armour_spells_cast_is_told_and_brings_its_card() {
+    use pyreal_animation::hooks::HookKind;
+    use pyreal_engine::spell_armor::{sign, Kind, SHIELDS};
+    use pyreal_world_data::effect_numbering::script_in_files;
+    /// A script, its casts (kind, card, the scripts its level is read from) and its pictures.
+    type Told = (DataId, Vec<(Kind, u32, [u32; 2])>, Vec<DataId>);
+    for (era, store) in [
+        ("end of retail", pyreal_dat::testing::open_store_or_fail()),
+        ("2005", pyreal_dat::testing::open_classic_store_or_fail()),
+        ("launch", pyreal_dat::testing::open_launch_store_or_fail()),
+    ] {
+        let store = Arc::new(store);
+        let files = store.era();
+        let assets = DatAnimAssets::new(Arc::clone(&store));
+        for table_id in [0x3400_0004, 0x3400_0016] {
+            let table = assets
+                .script_table(DataId(table_id))
+                .expect("a script table");
+            // Each row of a later script type: the casts its scripts' emitters are told as.
+            let told = |later: u32| -> Vec<Told> {
+                let Some(rows) = script_in_files(files, later).and_then(|k| table.scripts.get(&k))
+                else {
+                    return Vec::new();
+                };
+                rows.iter()
+                    .map(|row| {
+                        let s = assets.script(row.script_id).expect("its script");
+                        let mut casts: Vec<(Kind, u32, [u32; 2])> = s
+                            .steps
+                            .iter()
+                            .filter_map(|step| match &step.hook.kind {
+                                HookKind::CreateParticle(c) => {
+                                    assets.emitter_info(c.emitter_info_id)
+                                }
+                                _ => None,
+                            })
+                            .filter_map(|e| sign(pyreal_engine::particles::sprite_of(&e).0, &e))
+                            .map(|g| (g.kind, g.card, g.scripts))
+                            .collect();
+                        casts.dedup();
+                        (row.script_id, casts, script_sprites(&assets, row.script_id))
+                    })
+                    .collect()
+            };
+            // Shield Up and Down Red, Orange, Yellow, Green, Blue, Purple, then Grey, from 0x2B.
+            for (k, c) in [1, 2, 3, 4, 5, 6, 0].into_iter().enumerate() {
+                let shield = &SHIELDS[c];
+                #[allow(clippy::cast_possible_truncation)]
+                let up = 0x2B + 2 * k as u32;
+                for (later, kind, scripts) in [
+                    (up, Kind::Buff, shield.up),
+                    (up + 1, Kind::Debuff, shield.down),
+                ] {
+                    let rows = told(later);
+                    let at = format!("{era} {table_id:#X} {later:#X}");
+                    assert!(!rows.is_empty(), "{at}: no rows");
+                    for (script, casts, pictures) in rows {
+                        assert_eq!(casts, vec![(kind, shield.star, scripts)], "{at}");
+                        assert!(pictures.contains(&DataId(shield.star)), "{at}");
+                        assert!(scripts.contains(&script.0), "{at}: {script:?}");
+                    }
+                }
+            }
+            // Impenetrability, Brittlemail, Flame Bane and its lure, Vitae.
+            for later in [0x8E, 0x8F, 0x39, 0x3A, 0x45] {
+                assert!(
+                    told(later).iter().all(|(_, c, _)| c.is_empty()),
+                    "{era} {table_id:#X} {later:#X}"
+                );
+            }
+        }
     }
 }
 
@@ -1378,9 +1543,10 @@ fn a_ring_casts_waves_draw_one_spinning_ring_in_place_of_their_bands() {
     };
     let band = WAVES[0].0;
     let centre = glam::Vec3::new(30.0, 40.0, 12.0);
-    let run = |smoke: bool| -> (Vec<(u32, glam::Affine3A)>, usize) {
+    let run = |enhanced: bool| -> (Vec<(u32, glam::Affine3A)>, usize) {
         let mut p = Particles {
-            smoke,
+            smoke: enhanced,
+            spells: enhanced,
             ..Particles::default()
         };
         for id in [band, CARD]
@@ -1731,4 +1897,355 @@ fn a_thing_gathered_unseen_keeps_only_its_lights() {
         "unseen, nothing shows: {unseen:?}"
     );
     assert_eq!(unseen.2, seen.2, "and it lights as much");
+}
+
+/// A fire weapon (0x020004EB, its blade's four fire emitters leaving their puffs where they were
+/// born) carried at a run trails a tongue of flame from each emitter as long as the way it went in
+/// [`body_fire::TRAIL_LIFE`] of its puffs' second, at 30, 60, 144 or 240 frames a second alike,
+/// narrowing to a point, not a rope the whole second long.
+#[test]
+fn a_fire_weapons_trail_is_as_long_at_any_frame_rate() {
+    use pyreal_engine::body_fire::{self, TRAIL};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    const SPEED: f32 = 4.0;
+    // Each trail's length, how many trails, and whether each narrows to a point.
+    let trail = |fps: u32| -> (f32, usize, bool) {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(0x0200_04EB)).expect("the weapon")));
+        d.env.in_cell = true;
+        for k in 0..=2 * fps {
+            let t = f64::from(k) / f64::from(fps);
+            #[allow(clippy::cast_possible_truncation)]
+            let frame = Frame::new(
+                Vec3::new(30.0, 40.0 + SPEED * t as f32, 12.0),
+                Quat::IDENTITY,
+            );
+            d.env.position = Position::new(CellId(0x1134_0025), frame);
+            d.cur_time = ServerTime(1000.0 + t);
+            d.update_parts(&frame);
+            d.update_scripts();
+            d.update_particles(true);
+        }
+        let orange = glam::Vec3::new(1.0, 0.5, 0.1);
+        let burning = d.particles.iter().map(|e| (e, orange));
+        let fire = body_fire::gather(&d, burning, glam::Vec3::ZERO, 0).expect("it burns");
+        let lengths: Vec<_> = fire.points.iter().filter(|p| p.part == TRAIL).collect();
+        // Each emitter's lengths in a row, from it: the last one ends narrowest.
+        let ends: Vec<f32> = lengths
+            .iter()
+            .enumerate()
+            .filter(|(k, p)| {
+                lengths
+                    .get(k + 1)
+                    .is_none_or(|n| n.at.distance(p.at + p.run) > 1e-4)
+            })
+            .map(|(_, p)| p.tip)
+            .collect();
+        let widest = lengths
+            .iter()
+            .map(|p| p.radius.max(p.tip))
+            .fold(0.0, f32::max);
+        let tapers = ends.iter().all(|&e| e < 0.25 * widest);
+        let run: f32 = lengths.iter().map(|p| p.run.length()).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let trails = ends.len().max(1) as f32;
+        (run / trails, ends.len(), tapers)
+    };
+    #[allow(clippy::cast_possible_truncation)] // a share of a second
+    let full = SPEED * body_fire::TRAIL_LIFE as f32;
+    let mut seen = Vec::new();
+    for fps in [30, 60, 144, 240] {
+        let (each, trails, tapers) = trail(fps);
+        assert!(
+            trails == 4 && tapers,
+            "{fps} fps: {trails} trails, tapering {tapers}"
+        );
+        assert!(
+            (0.9 * full..=1.1 * full).contains(&each),
+            "{fps} fps: {each:.2} m behind each emitter, its tongue {full:.2} m"
+        );
+        seen.push(each);
+    }
+    let (lo, hi) = seen
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+    assert!(hi < lo * 1.03, "as long at any frame rate: {seen:?}");
+}
+
+/// A vent 0x0200028D placed twice in one place (as cells 0x667901BC, 0x667901BD and 0x667901C0
+/// place it) draws its gas once, by its first copy, whose balls carry the two copies (the shader
+/// lays the volume over itself twice); a third a few metres off is a body of its own, once. Only
+/// copies alike in setup, cell, place, turn and size are twins.
+#[test]
+fn a_vent_placed_twice_in_one_place_draws_its_gas_once_for_both() {
+    use pyreal_engine::particles::{twin_key, Look};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let vent = DataId(0x0200_028D);
+    let picture = DataId(0x0100_0FF9);
+    let sprite = pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 100.0,
+        tone: pyreal_engine::lamps::tone(&store, picture),
+        size: 1.5,
+        colour: glam::Vec3::new(0.034, 0.128, 0.027),
+        slender: false,
+        half: 0.75,
+        bound: 1.0,
+        fire: None,
+        glow: None,
+        soft: false,
+        beam: None,
+    };
+    let turn = Quat {
+        w: -std::f32::consts::FRAC_1_SQRT_2,
+        x: 0.0,
+        y: 0.0,
+        z: -std::f32::consts::FRAC_1_SQRT_2,
+    };
+    let here = Frame::new(Vec3::new(30.0, 40.0, 12.0), turn);
+    let off = Frame::new(Vec3::new(36.0, 40.0, 12.0), turn);
+    let mut p = Particles {
+        assets: Some(Arc::clone(&assets)),
+        smoke: true,
+        ..Particles::default()
+    };
+    for id in [0x0100_0FF8, picture.0] {
+        p.sprites.insert(id, Some(sprite.clone()));
+    }
+    for (k, f) in [here, here, off].into_iter().enumerate() {
+        assert!(p.spawn(vent, f, 1.0, OUTSIDE, 7 + u32::try_from(k).unwrap_or(0)));
+    }
+    let eye = glam::Vec3::new(30.0, 28.0, 13.0);
+    for k in 0..240 {
+        p.step(1000.0 + f64::from(k) / 30.0, eye);
+    }
+    p.collect(eye, &[], |_| true);
+    let gas: Vec<_> = p
+        .drawn
+        .iter()
+        .filter(|d| d.look == Look::Puff(pyreal_engine::puffs::GAS))
+        .collect();
+    let mut bodies: Vec<u32> = gas.iter().map(|d| d.group).collect();
+    bodies.sort_unstable();
+    bodies.dedup();
+    assert_eq!(
+        bodies,
+        vec![0x8000_0000, 0x8000_0002],
+        "the first twin's gas and the other vent's"
+    );
+    for d in &gas {
+        let copies = d.transform.matrix3.x_axis.z;
+        let want = if d.group == 0x8000_0000 { 2.0 } else { 0.0 };
+        assert!(
+            (copies - want).abs() < 1e-6,
+            "{copies} copies in {:#X}",
+            d.group
+        );
+    }
+    assert_eq!(p.puff_runs.len(), 2, "each body marched once");
+
+    let key = |f: &Frame, scale: f32| twin_key(vent, OUTSIDE, f, scale);
+    assert_eq!(key(&here, 1.0), key(&here, 1.0));
+    let near = Frame::new(Vec3::new(30.02, 40.0, 12.0), turn);
+    assert_ne!(key(&here, 1.0), key(&near, 1.0), "two centimetres apart");
+    assert_ne!(key(&here, 1.0), key(&here, 1.2), "larger");
+    assert_ne!(
+        key(&here, 1.0),
+        key(&Frame::new(here.origin, Quat::IDENTITY), 1.0),
+        "turned"
+    );
+    let flipped = Quat {
+        w: -turn.w,
+        x: -turn.x,
+        y: -turn.y,
+        z: -turn.z,
+    };
+    assert_eq!(
+        key(&here, 1.0),
+        key(&Frame::new(here.origin, flipped), 1.0),
+        "turned alike"
+    );
+    assert_eq!(
+        twin_key(DataId(0), OUTSIDE, &here, 1.0),
+        None,
+        "a script played at a frame"
+    );
+}
+
+/// The Umbraen and Penumbraen heads' smoke (emitters 0x320009CE and 0x320009CF, picture
+/// 0x010043E5) and its black kin on the other Shadow bodies (0x320009CB and 0x320009CC, picture
+/// 0x010043E4) are a crown's, and no other emitter in the dats is: small dark laid-over puffs riding
+/// the head, rising, shrinking and fading over a second. A one-part object's black puffs
+/// (0x32000A0C, twelve at most) are not. A crown's ball spreads as it rises and comes in at the
+/// head.
+#[test]
+fn a_shadow_heritages_head_smoke_is_a_crown() {
+    use pyreal_engine::puffs::{crown_ball, crown_of, picture, CROWN};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let read = |kind: DbType, id: DataId| {
+        let bytes = store.read_typed(kind, id).ok()?;
+        Some((store.era_of(id), bytes))
+    };
+    let additive = |gfx: DataId| {
+        use pyreal_assets::Decode;
+        let Some(g) = read(DbType::GfxObj, gfx)
+            .and_then(|(era, b)| pyreal_assets::GfxObj::decode_payload_in(era, gfx, &b).ok())
+        else {
+            return false;
+        };
+        g.surfaces.iter().any(|s| {
+            read(DbType::Surface, *s)
+                .and_then(|(era, b)| pyreal_assets::Surface::decode_payload_in(era, *s, &b).ok())
+                .is_some_and(|s| s.surface_type & 0x1_0000 != 0)
+        })
+    };
+    let mut crowns = Vec::new();
+    for id in store.ids_of(DbType::ParticleEmitter) {
+        let Some(e) = assets.emitter_info(id) else {
+            continue;
+        };
+        let gfx = DataId(pyreal_engine::particles::sprite_of(&e).0);
+        let (size, colour, _) = picture(&store, gfx);
+        if crown_of(additive(gfx), colour, size, &e) == Some(CROWN) {
+            crowns.push((id.0, gfx.0));
+        }
+    }
+    assert_eq!(
+        crowns,
+        [
+            (0x3200_09CB, 0x0100_43E4),
+            (0x3200_09CC, 0x0100_43E4),
+            (0x3200_09CE, 0x0100_43E5),
+            (0x3200_09CF, 0x0100_43E5),
+        ]
+    );
+    let (foot, born) = crown_ball(0.03, 0.0);
+    let (top, kept) = crown_ball(0.03, 1.0);
+    assert!(top > foot, "it spreads as it rises: {foot} to {top}");
+    assert!(born.abs() < 1e-6 && (kept - 1.0).abs() < 1e-6);
+}
+
+/// Every vital spell's, regeneration spell's and vital transfer's sparks are its vitals' signs,
+/// every weapon aura's (and the banes and lures sharing its scripts) its aura's sign, in all three
+/// eras' player and creature tables; no other script's sparks are sigils.
+#[test]
+fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
+    use pyreal_animation::hooks::HookKind;
+    use pyreal_engine::spell_marks::mark;
+    use pyreal_engine::spell_sigil::{sigil, Shape};
+    use pyreal_world_data::effect_numbering::script_from_files;
+    // The auras' Up and Down, from 0x39: red, orange, yellow, green, blue, purple.
+    let auras = [
+        Shape::Drop,
+        Shape::Heart,
+        Shape::Shield,
+        Shape::Chevrons,
+        Shape::Snowflake,
+        Shape::Circle,
+    ];
+    for (era, store) in [
+        ("end of retail", pyreal_dat::testing::open_store_or_fail()),
+        ("2005", pyreal_dat::testing::open_classic_store_or_fail()),
+        ("launch", pyreal_dat::testing::open_launch_store_or_fail()),
+    ] {
+        let store = Arc::new(store);
+        let files = store.era();
+        let assets = DatAnimAssets::new(Arc::clone(&store));
+        for table_id in [0x3400_0004, 0x3400_0016] {
+            let table = assets
+                .script_table(DataId(table_id))
+                .expect("a script table");
+            for (&k, rows) in &table.scripts {
+                let later = script_from_files(files, k);
+                let at = format!("{era} {table_id:#X} {later:#X}");
+                for row in rows {
+                    let s = assets.script(row.script_id).expect("its script");
+                    let mut sigils: Vec<(Shape, bool)> = s
+                        .steps
+                        .iter()
+                        .filter_map(|step| match &step.hook.kind {
+                            HookKind::CreateParticle(c) => assets.emitter_info(c.emitter_info_id),
+                            _ => None,
+                        })
+                        .filter_map(|e| sigil(pyreal_engine::particles::sprite_of(&e).0, &e))
+                        .map(|g| (g.shape, g.aura))
+                        .collect();
+                    sigils.dedup();
+                    // Dirty Fighting's healing, attack and defense marks; no other script's.
+                    let marks: Vec<usize> = s
+                        .steps
+                        .iter()
+                        .filter_map(|step| match &step.hook.kind {
+                            HookKind::CreateParticle(c) => assets.emitter_info(c.emitter_info_id),
+                            _ => None,
+                        })
+                        .filter_map(|e| mark(pyreal_engine::particles::sprite_of(&e).0))
+                        .collect();
+                    let want: &[usize] = match later {
+                        0xAA => &[2],
+                        0xAB => &[0],
+                        0xAC => &[1],
+                        _ => &[],
+                    };
+                    assert_eq!(marks, want, "{at}");
+                    match later {
+                        // The void's curses: its sign with Health's, or alone.
+                        0xA7 | 0xA8 => {
+                            assert_eq!(
+                                sigils,
+                                vec![(Shape::Void, false), (Shape::Drop, false)],
+                                "{at}"
+                            );
+                        }
+                        0xA9 => assert_eq!(sigils, vec![(Shape::Void, false)], "{at}"),
+                        // The black skill drops: some rows play Weakening Curse's dark stars.
+                        0x1E | 0xA0 => assert!(
+                            sigils.is_empty() || sigils == [(Shape::Void, false)],
+                            "{at}"
+                        ),
+                        // Health, Stamina and Mana up and down, and Dirty Fighting's bleed.
+                        0x1F..=0x24 | 0xAD => {
+                            let shape = match later {
+                                0x21 | 0x22 => Shape::Circle,
+                                0x23 | 0x24 => Shape::Diamond,
+                                _ => Shape::Drop,
+                            };
+                            assert_eq!(sigils, vec![(shape, false)], "{at}");
+                        }
+                        // Regeneration, Mana Renewal and Rejuvenation, up and down.
+                        0x25..=0x2A => {
+                            let shape = match later {
+                                0x25 | 0x26 => Shape::Drop,
+                                0x27 | 0x28 => Shape::Circle,
+                                _ => Shape::Diamond,
+                            };
+                            assert_eq!(sigils, vec![(shape, false)], "{at}");
+                        }
+                        // The six transfers, each its two vitals' signs.
+                        0x49..=0x4E => {
+                            let signs = [Shape::Drop, Shape::Diamond, Shape::Circle];
+                            assert!(!sigils.is_empty(), "{at}");
+                            assert!(
+                                sigils.iter().all(|&(g, aura)| !aura && signs.contains(&g)),
+                                "{at}: {sigils:?}"
+                            );
+                        }
+                        // Impenetrability and Brittlemail: the armour plate.
+                        0x8E | 0x8F => assert_eq!(sigils, vec![(Shape::Hexagon, true)], "{at}"),
+                        0x39..=0x44 => {
+                            #[allow(clippy::cast_possible_truncation)]
+                            let shape = auras[((later - 0x39) / 2) as usize];
+                            assert_eq!(sigils, vec![(shape, true)], "{at}");
+                        }
+                        _ => assert!(sigils.is_empty(), "{at}: {sigils:?}"),
+                    }
+                }
+            }
+        }
+    }
 }

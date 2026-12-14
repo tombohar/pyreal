@@ -13,7 +13,10 @@ mod lamps;
 mod landmarks;
 mod later_models;
 mod later_rooms;
+mod ooze;
 mod particles;
+mod scroll;
+mod snowed;
 mod variants;
 mod wet;
 

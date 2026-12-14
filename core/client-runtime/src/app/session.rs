@@ -608,9 +608,41 @@ impl<S: Shell> App<S> {
 
         let mut tables_stale = false;
         for e in events {
+            // Every record that came before another of the patch's messages is applied before
+            // it, as each was when it came: the patch's messages keep their order.
+            if matches!(&e, SessionEvent::Ddd(d)
+                if !matches!(d, pyreal_client_net::client_session::DddEvent::Data(_)
+                    | pyreal_client_net::client_session::DddEvent::DataPart(_)))
+            {
+                apply_waiting(
+                    &mut self.ddd,
+                    &mut self.waiting_records,
+                    &mut self.pending_ddd,
+                    || link.net.session.send_ddd_end(),
+                    || true,
+                );
+            }
             match e {
+                SessionEvent::NewerPyrealNeeded => {
+                    tracing::warn!("the world needs a newer Pyreal; no extensions are used");
+                    self.host_state.newer_pyreal_needed = true;
+                }
                 SessionEvent::Extensions(names) => {
-                    tracing::info!("the world has Dereth's extensions {names:?}");
+                    tracing::info!("the world has the extensions {names:?}");
+                    self.objects.world.journal.set_quests_sent(
+                        names
+                            .iter()
+                            .any(|n| n == pyreal_protocol::extensions::QUEST_TIMERS),
+                    );
+                    let has = |name: &str| names.iter().any(|n| n == name);
+                    let world = &mut self.objects.world;
+                    world
+                        .healths
+                        .set_sent(has(pyreal_protocol::extensions::HEALTH_BARS));
+                    world
+                        .damage_feed
+                        .set_sent(has(pyreal_protocol::extensions::DAMAGE_DEALT));
+                    world.loot_all_batch = has(pyreal_protocol::extensions::LOOT_ALL);
                     self.interaction.set_extensions(names.clone());
                 }
                 SessionEvent::CharacterLooks(m) => {
@@ -663,6 +695,13 @@ impl<S: Shell> App<S> {
                     // The restore response flows through the character-generation response notice
                     // and updates the character row that the UI then reads back.
                     self.host_state.world_name = Some(name);
+                    // DreamWeave's own messages go only to DreamWeave.
+                    self.objects.world.server_feed.dreamweave = crate::known_servers::identify(
+                        &self.cfg.known_servers,
+                        &self.cfg.host,
+                        self.host_state.world_name.as_deref(),
+                    )
+                    .is_some_and(|s| s.id == "dreamweave");
                 }
                 SessionEvent::CharacterScreenMessage(text) => {
                     tracing::info!(
@@ -702,6 +741,15 @@ impl<S: Shell> App<S> {
                 // session ends once this frame's events are through.
                 SessionEvent::Ddd(d) if self.ddd.refusal().is_some() => {
                     tracing::debug!("DDD {d:?} after the world's data was refused");
+                }
+                // A record waits for the frame's share of the patch ([`Self::apply_waiting_records`]),
+                // so a backlog never holds one frame for long: the frame goes on reading the
+                // socket and answering the server while the patch is written.
+                SessionEvent::Ddd(pyreal_client_net::client_session::DddEvent::Data(m)) => {
+                    self.waiting_records.push_back(WaitingRecord {
+                        record: m,
+                        joined: false,
+                    });
                 }
                 SessionEvent::Ddd(pyreal_client_net::client_session::DddEvent::Interrogation(
                     interrogation,
@@ -791,17 +839,27 @@ impl<S: Shell> App<S> {
                             }
                             (expected != 0).then_some(UiDdd::PatchtimeBegin { expected })
                         }
-                        pyreal_client_net::client_session::DddEvent::Data(m) => {
-                            let (outcome, action) = self.ddd.on_data(m);
-                            if action.send_end {
-                                // Removing the last pending download sends the end request.
-                                link.net.session.send_ddd_end();
+                        // Queued above, and applied a frame's share at a time.
+                        pyreal_client_net::client_session::DddEvent::Data(_) => None,
+                        // A part of a record too long for one `0xF7E2`: the record joins the
+                        // waiting records once its last part comes, and waits its turn; each part
+                        // counts its bytes as it comes, so the progress moves through a long
+                        // record, and the record's own are not counted again when it is applied.
+                        pyreal_client_net::client_session::DddEvent::DataPart(p) => {
+                            if let Some(m) = self.ddd.on_data_part(p) {
+                                tracing::info!(
+                                    "DDD record {:#010X} joined from {} parts, {} bytes",
+                                    m.resource_id,
+                                    p.count,
+                                    m.data.len()
+                                );
+                                self.waiting_records.push_back(WaitingRecord {
+                                    record: Box::new(m),
+                                    joined: true,
+                                });
                             }
-                            tracing::debug!("DDD applied {outcome:?}");
-                            // The reported compressed size is the payload size minus 4, the wire
-                            // payload length whether or not the body was compressed.
                             Some(UiDdd::DataDownloaded {
-                                bytes: m.data.len() as u64,
+                                bytes: p.bytes.len() as u64,
                             })
                         }
                         pyreal_client_net::client_session::DddEvent::End => {
@@ -955,6 +1013,10 @@ impl<S: Shell> App<S> {
                     reason,
                 } => {
                     tracing::debug!("dropped {opcode:?} on {queue:?}: {reason:?}");
+                    tracing::debug!(
+                        target: crate::trace::ITEMS,
+                        "dropped {opcode:?} on {queue:?}: {reason:?}"
+                    );
                 }
                 SessionEvent::PlayerCreated(id) => {
                     tracing::debug!("0xF746 player is {:#010X}", id.0);
@@ -1178,6 +1240,32 @@ impl<S: Shell> App<S> {
                 link.net.session.send_ddd_bulk_decline(&pending);
             }
         }
+    }
+
+    /// Apply the patch's `0xF7E2` records that are waiting, oldest first, for as long as this
+    /// frame's share of them lasts ([`App::patch_share`], by [`App::patch_clock`]), as the stream's
+    /// are, and at least one: a backlog, on a machine that writes records more slowly than the
+    /// server sends them, is applied over several frames, and each frame goes on reading the
+    /// socket and answering the server.
+    pub(super) fn apply_waiting_records(&mut self) {
+        if self.waiting_records.is_empty() {
+            return;
+        }
+        let share = self.patch_share;
+        let clock = &mut self.patch_clock;
+        let began = clock.now();
+        let link = &mut self.link;
+        apply_waiting(
+            &mut self.ddd,
+            &mut self.waiting_records,
+            &mut self.pending_ddd,
+            || {
+                if let Some(link) = link.as_mut() {
+                    link.net.session.send_ddd_end();
+                }
+            },
+            || clock.now().saturating_sub(began) < share,
+        );
     }
 
     /// A patch whose `0xF7EA` has waited [`crate::bulk_patch::PATCH_START_WAIT`] by
@@ -1984,12 +2072,13 @@ pub fn ddd_interrogation_response(
             }
         }
     }
-    // A client that keeps the world's records joins a manifest too long for one message sent in
-    // parts.
+    // A client that keeps the world's records joins a manifest, or a record, too long for one
+    // message sent in parts.
     let mut flags = if keeps_overlay {
         DddInterrogationResponse::FLAG_OVERLAY
             | DddInterrogationResponse::FLAG_RECORDS
             | DddInterrogationResponse::FLAG_MANIFEST_PARTS
+            | DddInterrogationResponse::FLAG_RECORD_PARTS
     } else {
         0
     };
@@ -2036,6 +2125,44 @@ pub(super) fn adopt_store_into(
     *holders.generation += 1;
 }
 
+/// Apply the `0xF7E2` records `waiting`, oldest first, while `more` says there is time, and at
+/// least one: each as the record it is ([`crate::ddd::DddPatcher::on_data`]), the end request sent
+/// (`send_end`) when it was the last download pending, and its bytes told to the patch screen
+/// (`screen`), so the count the player watches is of bytes that reached the files, unless its
+/// parts told them as they came. The reported size is the payload's, whether or not it was
+/// compressed.
+fn apply_waiting(
+    ddd: &mut crate::ddd::DddPatcher,
+    waiting: &mut std::collections::VecDeque<WaitingRecord>,
+    screen: &mut Vec<pyreal_client_contract::pregame::DddEvent>,
+    mut send_end: impl FnMut(),
+    mut more: impl FnMut() -> bool,
+) {
+    while let Some(WaitingRecord { record: m, joined }) = waiting.pop_front() {
+        let started = std::time::Instant::now();
+        let (outcome, action) = ddd.on_data(&m);
+        if action.send_end {
+            // Removing the last pending download sends the end request.
+            send_end();
+        }
+        if joined {
+            tracing::info!(
+                "DDD record {:#010X}, joined from parts, applied in {:.0} ms: {outcome:?}",
+                m.resource_id,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        } else {
+            tracing::debug!("DDD applied {outcome:?}");
+            screen.push(pyreal_client_contract::pregame::DddEvent::DataDownloaded {
+                bytes: m.data.len() as u64,
+            });
+        }
+        if !more() {
+            return;
+        }
+    }
+}
+
 /// How many players a world says it has, from `0xF7E1 Login_WorldInfo`: none when what it says
 /// cannot be so, a count below zero or above a maximum it names, and none when it says nothing, a
 /// count of zero with no maximum, which is all a relay for a wire with no count can say.
@@ -2047,7 +2174,7 @@ fn players_said(connections: i32, max_connections: i32) -> Option<u32> {
     (connections <= max_connections).then_some(players)
 }
 
-/// The characters' looks of Dereth's `0xF7FE`, as the pre-game view holds them.
+/// The characters' looks of `Py_CharacterLooks`, as the pre-game view holds them.
 fn served_looks(
     m: &pyreal_protocol::extensions::CharacterLooks,
 ) -> Vec<pyreal_client_contract::pregame::ServedLook> {

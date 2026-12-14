@@ -1141,6 +1141,7 @@ fn enchantment_and_vitae_notices_rebuild_the_skill_rows() {
             level: 10,
             effective: 10,
             vitae: 0,
+            formula: Default::default(),
         }];
         h.on_object_notice(&w, &notice);
         assert!(h.skills.is_empty(), "{notice:?} rebuilt the stale rows");
@@ -1818,4 +1819,434 @@ fn a_thing_the_client_could_not_put_in_the_world_is_not_on_the_radar() {
     };
     assert!(shown(OPEN), "the portal in the world is on the radar");
     assert!(!shown(WALLED), "the portal in no cell is on the radar");
+}
+
+/// An examine shows the item's answer in hand at once, and the new answer in its place once it
+/// comes, as the examine window reads them each frame.
+#[test]
+fn an_examined_item_shows_its_old_answer_until_the_new_one_replaces_it() {
+    use pyreal_client_model::{RecordingRequests, RecordingSink, Weenie, World};
+    use pyreal_protocol::types::appraisal::AppraisalProfile;
+    use pyreal_rules::weenie::item_type;
+    let ring = ObjectId(0x8000_0009);
+    let mut world = World::new();
+    let mut w = Weenie::new(ring);
+    w.pwd.obj_type = item_type::JEWELRY;
+    world.tables.weenies.insert(ring, w);
+    let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+    let lit = AppraisalProfile {
+        success_flag: 1,
+        spell_book: Some(vec![0x0A2B]),
+        ..AppraisalProfile::default()
+    };
+    world.set_appraise_info(ring, lit, &mut out);
+    world.appraisal.clock = 30.0;
+    let hud = Hud::new();
+    world.examine_object(&mut req, ring);
+    let view = HudView {
+        hud: &hud,
+        world: &world,
+    };
+    assert_eq!(view.examine_request(), Some((ring, 1)));
+    let old = view
+        .appraisal(ring)
+        .expect("the answer in hand shows at once");
+    assert_eq!(old.magic.spells.map(|s| s.len()), Some(1));
+    world.set_appraise_info(ring, AppraisalProfile::default(), &mut out);
+    let view = HudView {
+        hud: &hud,
+        world: &world,
+    };
+    let new = view.appraisal(ring).expect("the new answer");
+    assert!(new.delivery > old.delivery, "a newer delivery");
+    assert_eq!(new.magic.spells, None, "its spell has gone");
+    assert_eq!(
+        view.examine_request(),
+        Some((ring, 1)),
+        "the same window, updated"
+    );
+}
+
+/// A contract's place outdoors carries the coordinates its words show, for a waypoint; indoors
+/// it says so and has none; with no place it has neither.
+#[test]
+fn a_contract_s_place_outdoors_carries_the_coordinates_its_words_show() {
+    use pyreal_primitives::{CellId, Frame, Position};
+    let place = |cell: u32| Position::new(CellId(cell), Frame::default());
+    let outdoors = place(0xA9B4_0031);
+    let at = contract_coords(outdoors).expect("outdoors");
+    let words = contract_location(outdoors).expect("a place");
+    assert_eq!(
+        words,
+        pyreal_client_model::quests::location_string(at.0, at.1)
+    );
+    assert!(
+        at.0 > 0.0 && at.1 > 0.0,
+        "Holtburg is north and east: {at:?}"
+    );
+    let indoors = place(0xA9B4_0150);
+    assert_eq!(contract_coords(indoors), None);
+    assert_eq!(contract_location(indoors).as_deref(), Some("Indoors"));
+    assert_eq!(contract_coords(place(0)), None);
+    assert_eq!(contract_location(place(0)), None);
+}
+
+#[test]
+fn a_scroll_s_appraisal_names_its_school_while_the_player_has_not_trained_it() {
+    use pyreal_client_contract::view::SkillEntry;
+    use pyreal_client_model::{Qualities, Weenie, World};
+    use pyreal_protocol::types::appraisal::AppraisalProfile;
+    use pyreal_rules::weenie::item_type;
+    const SPELL: u16 = 1183;
+    const LIFE: u32 = 2;
+    const LIFE_MAGIC: u32 = 33;
+    let (player, scroll, gem) = (ObjectId(1), ObjectId(7), ObjectId(8));
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut me = Weenie::new(player);
+    me.qualities = Some(Qualities::new());
+    world.tables.weenies.insert(player, me);
+    let mut s = Weenie::new(scroll);
+    s.pwd.obj_type = item_type::WRITABLE;
+    s.pwd.spell_id = Some(SPELL);
+    world.tables.weenies.insert(scroll, s);
+    let mut g = Weenie::new(gem);
+    g.pwd.obj_type = item_type::GEM;
+    g.pwd.spell_id = Some(SPELL);
+    world.tables.weenies.insert(gem, g);
+    world.appraisal.set(scroll, AppraisalProfile::default());
+    world.appraisal.set(gem, AppraisalProfile::default());
+    let mut hud = Hud::new();
+    hud.spell_table = Some(pyreal_assets::tables::SpellTable {
+        id: pyreal_primitives::DataId(0x0e00_000e),
+        spell_buckets: 1,
+        spells: [(
+            u32::from(SPELL),
+            pyreal_assets::tables::SpellBase {
+                name: "Revitalize Other I".into(),
+                description: String::new(),
+                school: LIFE,
+                icon: 0,
+                category: 0,
+                bitfield: 0,
+                base_mana: 0,
+                base_range_constant: 0.0,
+                base_range_mod: 0.0,
+                power: 1,
+                spell_economy_mod: 0.0,
+                formula_version: 0,
+                component_loss: 0.0,
+                meta_spell_type: 0,
+                meta_spell_id: 0,
+                duration: None,
+                portal_lifetime: None,
+                raw_comps: [0; 8],
+                comp_key: 0,
+                comps: vec![],
+                caster_effect: 0,
+                target_effect: 0,
+                fizzle_effect: 0,
+                recovery_interval: 0.0,
+                recovery_amount: 0.0,
+                display_order: 0,
+                non_component_target_type: 0,
+                mana_mod: 0,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        spellset_bucket_index: 0,
+        spellsets: Default::default(),
+    });
+    let school = |hud: &Hud, world: &World, id| {
+        HudView { hud, world }
+            .appraisal(id)
+            .expect("assessed")
+            .spell_untrained_school
+    };
+    assert_eq!(
+        school(&hud, &world, scroll),
+        None,
+        "before the character's description"
+    );
+    hud.player_desc_received = true;
+    assert_eq!(school(&hud, &world, scroll), Some(LIFE), "no Life Magic");
+    let skill = |sac| SkillEntry {
+        id: LIFE_MAGIC,
+        name: "Life Magic".into(),
+        icon: None,
+        min_level: 0,
+        sac,
+        level: 10,
+        effective: 10,
+        vitae: 0,
+        formula: Default::default(),
+    };
+    hud.skills = vec![skill(1)];
+    assert_eq!(school(&hud, &world, scroll), Some(LIFE), "untrained");
+    hud.skills = vec![skill(2)];
+    assert_eq!(school(&hud, &world, scroll), None, "trained");
+    hud.skills = vec![skill(3)];
+    assert_eq!(school(&hud, &world, scroll), None, "specialized");
+    hud.skills.clear();
+    assert_eq!(school(&hud, &world, gem), None, "not a scroll");
+}
+
+/// Show Skill Formulas reads every skill's formula from each era's own skill table: Magic
+/// Defense's divisor fell from 10 to 7 after launch, Leadership and Loyalty lost Self / 4, and
+/// by the end of retail Assess Person, Deception and Assess Creature had no attribute part.
+/// What a formula gives comes from the player's unenchanted attributes.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the end-of-retail, February 2005 and launch dats: --features retail-dats"
+)]
+fn every_era_s_skill_formulas_come_from_its_skill_table() {
+    use pyreal_client_model::{StatKey, StatType, StatValue, Weenie, World};
+    use pyreal_presentation::stats::skill_formula;
+    use pyreal_protocol::types::qualities::{Attribute, AttributeCache, SecondaryAttribute, Skill};
+    type Row = (u32, &'static str, Option<&'static str>);
+    const EOR: [Row; 38] = [
+        (6, "Melee Defense", Some("(Quickness + Coordination) / 3")),
+        (7, "Missile Defense", Some("(Quickness + Coordination) / 5")),
+        (14, "Arcane Lore", Some("Focus / 3")),
+        (15, "Magic Defense", Some("(Self + Focus) / 7")),
+        (16, "Mana Conversion", Some("(Focus + Self) / 6")),
+        (18, "Item Tinkering", Some("(Focus + Coordination) / 2")),
+        (19, "Assess Person", None),
+        (20, "Deception", None),
+        (21, "Healing", Some("(Focus + Coordination) / 3")),
+        (22, "Jump", Some("(Strength + Coordination) / 2")),
+        (23, "Lockpick", Some("(Coordination + Focus) / 3")),
+        (24, "Run", Some("Quickness")),
+        (27, "Assess Creature", None),
+        (28, "Weapon Tinkering", Some("(Focus + Strength) / 2")),
+        (29, "Armor Tinkering", Some("(Focus + Endurance) / 2")),
+        (30, "Magic Item Tinkering", Some("Focus")),
+        (31, "Creature Enchantment", Some("(Focus + Self) / 4")),
+        (32, "Item Enchantment", Some("(Focus + Self) / 4")),
+        (33, "Life Magic", Some("(Focus + Self) / 4")),
+        (34, "War Magic", Some("(Focus + Self) / 4")),
+        (35, "Leadership", None),
+        (36, "Loyalty", None),
+        (37, "Fletching", Some("(Coordination + Focus) / 3")),
+        (38, "Alchemy", Some("(Coordination + Focus) / 3")),
+        (39, "Cooking", Some("(Coordination + Focus) / 3")),
+        (40, "Salvaging", None),
+        (
+            41,
+            "Two Handed Combat",
+            Some("(Strength + Coordination) / 3"),
+        ),
+        (43, "Void Magic", Some("(Focus + Self) / 4")),
+        (44, "Heavy Weapons", Some("(Strength + Coordination) / 3")),
+        (45, "Light Weapons", Some("(Strength + Coordination) / 3")),
+        (
+            46,
+            "Finesse Weapons",
+            Some("(Quickness + Coordination) / 3"),
+        ),
+        (47, "Missile Weapons", Some("Coordination / 2")),
+        (48, "Shield", Some("(Strength + Coordination) / 2")),
+        (49, "Dual Wield", Some("(Coordination + Coordination) / 3")),
+        (50, "Recklessness", Some("(Strength + Quickness) / 3")),
+        (51, "Sneak Attack", Some("(Coordination + Quickness) / 3")),
+        (52, "Dirty Fighting", Some("(Strength + Coordination) / 3")),
+        (54, "Summoning", Some("(Endurance + Self) / 3")),
+    ];
+    const FEB_2005: [Row; 36] = [
+        (1, "Axe", Some("(Strength + Coordination) / 3")),
+        (2, "Bow", Some("Coordination / 2")),
+        (3, "Crossbow", Some("Coordination / 2")),
+        (4, "Dagger", Some("(Quickness + Coordination) / 3")),
+        (5, "Mace", Some("(Strength + Coordination) / 3")),
+        (6, "Melee Defense", Some("(Quickness + Coordination) / 3")),
+        (7, "Missile Defense", Some("(Quickness + Coordination) / 5")),
+        (9, "Spear", Some("(Strength + Coordination) / 3")),
+        (10, "Staff", Some("(Strength + Coordination) / 3")),
+        (11, "Sword", Some("(Strength + Coordination) / 3")),
+        (12, "Thrown Weapons", Some("Coordination / 2")),
+        (13, "Unarmed Combat", Some("(Strength + Coordination) / 3")),
+        (14, "Arcane Lore", Some("Focus / 3")),
+        (15, "Magic Defense", Some("(Self + Focus) / 7")),
+        (16, "Mana Conversion", Some("(Focus + Self) / 6")),
+        (18, "Item Tinkering", Some("(Focus + Coordination) / 2")),
+        (19, "Assess Person", Some("(Focus + Self) / 2")),
+        (20, "Deception", Some("(Focus + Self) / 4")),
+        (21, "Healing", Some("(Focus + Coordination) / 3")),
+        (22, "Jump", Some("(Strength + Coordination) / 2")),
+        (23, "Lockpick", Some("(Coordination + Focus) / 3")),
+        (24, "Run", Some("Quickness")),
+        (27, "Assess Creature", Some("(Focus + Self) / 2")),
+        (28, "Weapon Tinkering", Some("(Focus + Strength) / 2")),
+        (29, "Armor Tinkering", Some("(Focus + Endurance) / 2")),
+        (30, "Magic Item Tinkering", Some("Focus")),
+        (31, "Creature Enchantment", Some("(Focus + Self) / 4")),
+        (32, "Item Enchantment", Some("(Focus + Self) / 4")),
+        (33, "Life Magic", Some("(Focus + Self) / 4")),
+        (34, "War Magic", Some("(Focus + Self) / 4")),
+        (35, "Leadership", None),
+        (36, "Loyalty", None),
+        (37, "Fletching", Some("(Coordination + Focus) / 3")),
+        (38, "Alchemy", Some("(Coordination + Focus) / 3")),
+        (39, "Cooking", Some("(Coordination + Focus) / 3")),
+        (40, "Salvaging", None),
+    ];
+    const LAUNCH: [Row; 35] = [
+        (1, "Axe", Some("(Strength + Coordination) / 3")),
+        (2, "Bow", Some("Coordination / 2")),
+        (3, "Crossbow", Some("Coordination / 2")),
+        (4, "Dagger", Some("(Quickness + Coordination) / 3")),
+        (5, "Mace", Some("(Strength + Coordination) / 3")),
+        (6, "Melee Defense", Some("(Quickness + Coordination) / 3")),
+        (7, "Missile Defense", Some("(Quickness + Coordination) / 5")),
+        (9, "Spear", Some("(Strength + Coordination) / 3")),
+        (10, "Staff", Some("(Strength + Coordination) / 3")),
+        (11, "Sword", Some("(Strength + Coordination) / 3")),
+        (12, "Thrown Weapons", Some("Coordination / 2")),
+        (13, "Unarmed Combat", Some("(Strength + Coordination) / 3")),
+        (14, "Arcane Lore", Some("Focus / 3")),
+        (15, "Magic Defense", Some("(Self + Focus) / 10")),
+        (16, "Mana Conversion", Some("(Focus + Self) / 6")),
+        (18, "Appraise Item", Some("Focus")),
+        (19, "Assess Person", Some("(Focus + Self) / 2")),
+        (20, "Deception", Some("(Focus + Self) / 4")),
+        (21, "Healing", Some("(Focus + Coordination) / 3")),
+        (22, "Jump", Some("(Strength + Coordination) / 2")),
+        (23, "Lockpick", Some("(Coordination + Focus) / 3")),
+        (24, "Run", Some("Quickness")),
+        (27, "Assess Creature", Some("(Focus + Self) / 2")),
+        (28, "Appraise Weapon", Some("Focus")),
+        (29, "Appraise Armor", Some("Focus")),
+        (30, "Appraise Magic Item", Some("Focus")),
+        (31, "Creature Enchantment", Some("(Focus + Self) / 4")),
+        (32, "Item Enchantment", Some("(Focus + Self) / 4")),
+        (33, "Life Magic", Some("(Focus + Self) / 4")),
+        (34, "War Magic", Some("(Focus + Self) / 4")),
+        (35, "Leadership", Some("Self / 4")),
+        (36, "Loyalty", Some("Self / 4")),
+        (37, "Fletching", Some("(Coordination + Focus) / 3")),
+        (38, "Alchemy", Some("(Coordination + Focus) / 3")),
+        (39, "Cooking", Some("(Coordination + Focus) / 3")),
+    ];
+    // Strength 11 to Self 61 by attribute id, every skill trained.
+    let attr = |id: u32| 1 + 10 * id;
+    let player = ObjectId(0x5000_0001);
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut q = pyreal_client_model::Qualities::new();
+    let a = |id| {
+        Some(Attribute {
+            init_level: attr(id),
+            level_from_cp: 0,
+            cp_spent: 0,
+        })
+    };
+    q.attributes = Some(AttributeCache {
+        flags: 0x1FF,
+        strength: a(1),
+        endurance: a(2),
+        quickness: a(3),
+        coordination: a(4),
+        focus: a(5),
+        self_: a(6),
+        health: Some(SecondaryAttribute::default()),
+        stamina: Some(SecondaryAttribute::default()),
+        mana: Some(SecondaryAttribute::default()),
+    });
+    for id in 1..=54 {
+        q.set(
+            StatKey::new(StatType::Skill, id),
+            StatValue::Skill(Skill {
+                sac: 2,
+                ..Skill::default()
+            }),
+        );
+    }
+    let mut row = Weenie::new(player);
+    row.qualities = Some(q);
+    world.tables.weenies.insert(player, row);
+    for (era, store, want) in [
+        (
+            "end of retail",
+            pyreal_dat::testing::open_store_or_fail(),
+            &EOR[..],
+        ),
+        (
+            "February 2005",
+            pyreal_dat::testing::open_classic_store_or_fail(),
+            &FEB_2005[..],
+        ),
+        (
+            "launch",
+            pyreal_dat::testing::open_launch_store_or_fail(),
+            &LAUNCH[..],
+        ),
+    ] {
+        let mut hud = Hud::new();
+        hud.player_desc_received = true;
+        hud.load_tables(&store, &world);
+        hud.rebuild_panel_tables(&world);
+        let view = HudView {
+            hud: &hud,
+            world: &world,
+        };
+        let got: Vec<_> = hud
+            .skills
+            .iter()
+            .map(|s| (s.id, s.name.clone(), skill_formula(&s.formula)))
+            .collect();
+        let want: Vec<_> = want
+            .iter()
+            .map(|(id, name, words)| (*id, (*name).to_owned(), words.map(str::to_owned)))
+            .collect();
+        assert_eq!(got, want, "{era}");
+        for s in &hud.skills {
+            let f = s.formula;
+            let given = view
+                .skill_advancement(s.id)
+                .expect("the skill's numbers")
+                .from_attributes;
+            let term = |id: u32, mult: u32| if id == 0 { 0 } else { mult * attr(id) };
+            let sum = term(f.attr1, f.mult1) + term(f.attr2, f.mult2) + f.add;
+            assert_eq!(
+                given,
+                (2 * sum + f.divisor) / (2 * f.divisor),
+                "{era} {}",
+                s.name
+            );
+        }
+    }
+}
+
+/// The allegiance window's background asks: the shard's refusal and its not-found line print
+/// nothing, and the same lines print when the player caused them.
+#[test]
+fn the_allegiance_windows_background_refusals_print_nothing() {
+    use pyreal_client_model::allegiance::{BranchAccess, NO_ALLEGIANCE_AUTHORITY};
+    let err =
+        |code| ui_event(&pyreal_protocol::comms::CommunicationWeenieError { error_type: code });
+    let line = |text: &str| {
+        ui_event(&pyreal_protocol::comms::CommunicationTextboxString {
+            text: text.into(),
+            text_type: 0,
+        })
+    };
+    let mut h = Hud::new();
+    let mut w = pyreal_client_model::World::new();
+    let mut sink = pyreal_client_model::NullRequests;
+    w.ask_allegiance_branch(&mut sink, ObjectId(10), "Dee", 0.0);
+    assert!(h
+        .apply_events(&[err(NO_ALLEGIANCE_AUTHORITY)], &mut w)
+        .is_empty());
+    assert_eq!(
+        h.apply_events(&[err(NO_ALLEGIANCE_AUTHORITY)], &mut w)
+            .len(),
+        1
+    );
+    w.allegiance_branches.access = BranchAccess::Granted;
+    w.ask_allegiance_branch(&mut sink, ObjectId(11), "Eve", 0.0);
+    let missing = "Eve not found in this allegiance";
+    assert!(h.apply_events(&[line(missing)], &mut w).is_empty());
+    assert_eq!(h.apply_events(&[line(missing)], &mut w).len(), 1);
 }

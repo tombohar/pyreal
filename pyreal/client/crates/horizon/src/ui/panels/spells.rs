@@ -189,11 +189,14 @@ pub fn search_matches(name: &str, level: u32, school: &str, needle: &str) -> boo
 const LEARNED_AT_ONCE: usize = 3;
 
 impl Windows {
-    /// Out of the world: the next character's spellbook is not spells learned.
+    /// Out of the world: the next character's spellbook is not spells learned, nor its quests
+    /// the last one's.
     pub(crate) fn forget_character(&mut self) {
         self.known_spells = None;
         self.tracker.forget_session();
         self.xp_tracker.rates.left_world();
+        self.asked_quests.clear();
+        self.asked_note = None;
     }
 
     /// A spell learned (from a scroll or by spell research) opens the Spellbook on its school's
@@ -288,19 +291,15 @@ impl Windows {
         };
         // The search box across the window under the tabs.
         let search = Rect::new(body.x, body.y + 32.0 * k, body.w, SEARCH_H * k);
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.spell_search,
             &mut self.typing_field,
             SEARCH_FIELD,
+            "Search",
         );
-        if self.spell_search.is_empty() && self.typing_field != SEARCH_FIELD {
-            let hint =
-                TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-            p.text_in(&hint, search.offset(6.0 * k, 0.0), Align::Left, "Search");
-        }
         let needle = self.spell_search.clone();
         let mut spells: Vec<_> = state
             .spells
@@ -473,7 +472,8 @@ impl Windows {
     }
 
     /// A spell's details as the game's spell examination words them, in `r`: its icon and name,
-    /// its school, mana, duration and range, then `extra` lines, its description, and the
+    /// its school, mana, duration and range, then `extra` lines, a red line when its school is
+    /// untrained, its description, and the
     /// components it burns in a row of their icons at the foot of `r`.
     pub(super) fn spell_details(
         &mut self,
@@ -526,6 +526,12 @@ impl Windows {
         lines.extend(extra.iter().cloned());
         for l in &lines {
             p.text(&dim, x, y, l);
+            y += 17.0 * k;
+        }
+        if let Some(l) = state.untrained_school_line(d.school) {
+            let red = TextStyle::new(Family::Body, 12.0, crate::ui::hud::UNTRAINED_TEXT)
+                .edge(ctx.colours.edge());
+            p.text(&red, x, y, &l);
             y += 17.0 * k;
         }
         y += 8.0 * k;
@@ -646,7 +652,7 @@ impl Windows {
     }
 
     /// Whether a window's question is up (forgetting a spell, abandoning a contract, training a
-    /// skill): it takes every press and key until it is answered, as the game's own questions do.
+    /// skill, an admin command): it takes every press and key until it is answered, as the game's own questions do.
     #[must_use]
     pub fn questions_open(&self) -> bool {
         self.forget_asked.is_some()
@@ -656,6 +662,8 @@ impl Windows {
             || self.train_asked.is_some()
             || !self.keep_asked.is_empty()
             || !self.marks.junk_asked.is_empty()
+            || self.examine_confirm.is_some()
+            || self.dreamweave.deposit_asked
     }
 
     /// The windows' questions, asked over everything else once the keys held back for them are
@@ -671,6 +679,8 @@ impl Windows {
         self.abandon_question(p, ctx, out);
         self.delete_question(p, ctx, out);
         self.train_question(p, ctx, out);
+        self.examine_question(p, ctx, state, out);
+        self.dreamweave_question(p, ctx, out);
     }
 
     /// The question before a spell is forgotten.

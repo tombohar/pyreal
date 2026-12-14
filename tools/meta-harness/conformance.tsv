@@ -4,7 +4,7 @@
 # difference, note. "-" is an empty cell, "<empty>" the empty text; setups run first in the same
 # variables and are joined by " ~then~ ". A RynthAi answer of 1 or 0 is matched by Pyreal's true or
 # false. Rows of a known difference are listed as that difference when the answers differ: they wait
-# for Pyreal's author to decide which engine is right. These are sample expressions, no meta's.
+# for the developer to decide which engine is right. These are sample expressions, no meta's.
 arith	-	1+2*3	7	-	-
 arith	-	(1+2)*3	9	-	-
 arith	-	10-2-3	5	-	left to right

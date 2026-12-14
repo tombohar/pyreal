@@ -1,7 +1,6 @@
 //! Low-Power Mode and the keep-awake hold, following the automation engine each frame: what runs
-//! sets the frame's rate and the hold, and with the Automation window's switch ticked something
-//! that runs on its own turns Low-Power on while the window isn't the active one. The card's own
-//! rows come from the engine's status.
+//! sets the frame's rate and the hold, and with Low-Power Background Mode on anything that runs
+//! turns Low-Power on while the window isn't the active one.
 
 use pyreal_automation::{Phase, Status};
 use pyreal_client_runtime::low_power::Running;
@@ -25,25 +24,15 @@ pub const fn moves(f: BotFeature) -> bool {
     )
 }
 
-/// Whether a feature keeps running with nobody at the window, so the switch may turn Low-Power on
-/// for it: Auto-Buff, Buff Others, the Shop and Keep Hunting While I Am Away.
+/// What runs, from the engine's status. Nothing runs once the engine has stopped, except a
+/// log-out the stop set, which waits.
 #[must_use]
-pub const fn runs_unwatched(f: BotFeature) -> bool {
-    matches!(
-        f,
-        BotFeature::SelfBuff
-            | BotFeature::BuffBot
-            | BotFeature::Shop
-            | BotFeature::CombatUnattended
-    )
-}
-
-/// What runs, from the engine's status, and whether something that runs unwatched is among it;
-/// Auto-Buff kept on for Auto-Combat is watched with it. Nothing runs once the engine has stopped.
-#[must_use]
-pub fn running(status: &Status) -> (Running, bool) {
+pub fn running(status: &Status) -> Running {
     if !matches!(status.phase, Phase::Running | Phase::Paused { .. }) {
-        return (Running::default(), false);
+        return Running {
+            moves: false,
+            waits: status.log_out_at.is_some(),
+        };
     }
     let on: Vec<BotFeature> = status
         .features
@@ -51,39 +40,14 @@ pub fn running(status: &Status) -> (Running, bool) {
         .filter(|f| f.on)
         .map(|f| f.feature)
         .collect();
-    let running = Running {
+    Running {
         moves: on.iter().any(|f| moves(*f)),
         waits: on.iter().any(|f| !moves(*f)),
-    };
-    let unwatched = status
-        .features
-        .iter()
-        .any(|f| f.on && f.kept_for.is_none() && runs_unwatched(f.feature));
-    (running, unwatched)
-}
-
-/// The card's rows from the engine: Buff Others' own rows (what it is doing, the line, the last
-/// tell, the components), the Shop's (the trade in progress, today's sales, the lowest stock), and
-/// what each other feature that is on can't do.
-#[must_use]
-pub fn card_rows(status: &Status) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    for f in status.features.iter().filter(|f| f.on) {
-        match &f.report.page {
-            Some(pyreal_automation::Page::BuffOthers(d)) => rows.extend(d.card.iter().cloned()),
-            Some(pyreal_automation::Page::Shop(d)) => rows.extend(d.card.iter().cloned()),
-            None if !f.report.notes.is_empty() => {
-                rows.push(("Note".to_owned(), f.report.notes.join(" ")));
-            }
-            None => {}
-        }
     }
-    rows
 }
 
 impl<H: Host> ClientShell<H> {
-    /// Each frame, after the engine ran: the hold, the frame's rate, Low-Power on by itself, and
-    /// the card's rows.
+    /// Each frame, after the engine ran: the hold, the frame's rate and Low-Power on by itself.
     pub(super) fn follow_low_power(&mut self, cx: &mut Cx<'_, H>) {
         let switch = self
             .horizon
@@ -91,11 +55,8 @@ impl<H: Host> ClientShell<H> {
             .as_ref()
             .is_some_and(pyreal_horizon::runtime::HorizonFrontEnd::automation_low_power_switch);
         let status = host_mut(cx).and_then(|h| h.automation().map(|n| n.status()));
-        let (running, unwatched) = status.as_ref().map(running).unwrap_or_default();
-        if let Some(ui) = self.horizon.ui.as_mut() {
-            ui.set_low_power_rows(status.as_ref().map(card_rows).unwrap_or_default());
-        }
-        cx.follow_automation(running, unwatched, switch);
+        let running = status.as_ref().map(running).unwrap_or_default();
+        cx.follow_automation(running, switch);
     }
 }
 
@@ -111,6 +72,7 @@ mod tests {
             held: None,
             controls_since: None,
             hold_left: None,
+            log_out_at: None,
             phase,
             features: on
                 .iter()
@@ -123,7 +85,6 @@ mod tests {
                     state: ActivityState::Running,
                     report: pyreal_automation::Report::default(),
                     lease: None,
-                    kept_for: None,
                     resting: None,
                     by_meta: false,
                 })
@@ -133,106 +94,55 @@ mod tests {
             context: Default::default(),
             meta: None,
             meta_gate: GateKind::Allowed,
+            turn: None,
         }
     }
 
-    /// Auto-Buff and a buff bot wait on spells and players, combat moves the character; Auto-Buff,
-    /// Buff Others and Keep Hunting While I Am Away run unwatched, and a stopped engine runs
-    /// nothing.
+    /// Auto-Buff waits on spells, combat and looting move the character, a pause still runs and a
+    /// stopped engine runs nothing.
     #[test]
-    fn the_engines_status_names_the_rate_and_whether_it_runs_unwatched() {
+    fn the_engines_status_names_the_rate_of_what_runs() {
         let buff = running(&status(Phase::Running, &[BotFeature::SelfBuff]));
-        assert_eq!(buff.0.tick_ms(), 500);
-        assert!(buff.1);
-        let bot = running(&status(Phase::Running, &[BotFeature::BuffBot]));
-        assert_eq!(bot.0.tick_ms(), 500);
-        assert!(bot.1);
+        assert_eq!(buff.tick_ms(), 500);
         let hunt = running(&status(
             Phase::Running,
             &[BotFeature::Combat, BotFeature::CombatUnattended],
         ));
-        assert_eq!(hunt.0.tick_ms(), 100);
-        assert!(hunt.1);
+        assert_eq!(hunt.tick_ms(), 100);
         let fight = running(&status(Phase::Running, &[BotFeature::Combat]));
-        assert_eq!(fight.0.tick_ms(), 100);
-        assert!(!fight.1, "attended combat does not go Low-Power by itself");
+        assert_eq!(fight.tick_ms(), 100);
+        let loot = running(&status(Phase::Running, &[BotFeature::Loot]));
+        assert!(loot.any() && loot.moves);
         let paused = running(&status(
             Phase::Paused { until: None },
             &[BotFeature::SelfBuff],
         ));
-        assert!(paused.0.any() && paused.1, "a pause still runs");
+        assert!(paused.any(), "a pause still runs");
         for phase in [Phase::Off, Phase::Stopped("Stopped by you.".into())] {
-            let stopped = running(&status(phase, &[BotFeature::SelfBuff]));
-            assert!(!stopped.0.any() && !stopped.1);
+            assert!(!running(&status(phase, &[BotFeature::SelfBuff])).any());
         }
-        let shop = running(&status(
-            Phase::Running,
-            &[BotFeature::Shop, BotFeature::Vitals],
-        ));
-        assert_eq!(shop.0.tick_ms(), 500);
-        assert!(shop.1, "the Shop runs unwatched, as Buff Others does");
     }
 
-    /// Buff Others switched on in the engine turns Low-Power on while the window is in the
-    /// background with the switch ticked, off when the window comes back, and not at all once
-    /// Buff Others is off or the switch is not ticked.
+    /// A watchdog stop that logs out later keeps the keep-awake hold and the Low-Power rate until
+    /// the log-out goes.
     #[test]
-    fn buff_others_turns_low_power_on_in_the_background_and_off_when_it_stops() {
-        use pyreal_client_runtime::low_power::{Change, LowPower};
-        let clock: std::sync::Arc<dyn pyreal_automation::Clock> = std::sync::Arc::new(
-            pyreal_automation::FakeClock::new(pyreal_automation::WallTime {
-                unix_ms: 1_796_040_000_000,
-                utc_offset_secs: 0,
-            }),
-        );
-        let mut n = pyreal_plugin_host::automation::Native::with(
-            clock,
-            pyreal_automation::Log::in_memory(),
-            "Aldric",
-            None,
-        );
-        n.engine
-            .set_feature(&mut n.world, BotFeature::BuffBot, true)
-            .expect("allowed");
-        let mut lp = LowPower::default();
-        let follow = |lp: &mut LowPower, n: &pyreal_plugin_host::automation::Native, switch| {
-            let (r, unwatched) = running(&n.status());
-            lp.set_automatic(switch && unwatched, r);
-        };
-        follow(&mut lp, &n, true);
-        assert_eq!(lp.tick_ms(), 500, "a buff bot waits on players");
-        assert_eq!(lp.follow(false, 1.0), Some(Change::Began));
-        assert_eq!(
-            lp.follow(true, 2.0),
-            Some(Change::Ended),
-            "the window came back"
-        );
-        assert_eq!(lp.follow(false, 3.0), Some(Change::Began));
-        follow(&mut lp, &n, false);
-        assert_eq!(
-            lp.follow(false, 4.0),
-            Some(Change::Ended),
-            "the switch unticked"
-        );
-        follow(&mut lp, &n, true);
-        assert_eq!(lp.follow(false, 5.0), Some(Change::Began));
-        n.engine
-            .set_feature(&mut n.world, BotFeature::BuffBot, false)
-            .expect("off");
-        follow(&mut lp, &n, true);
-        assert_eq!(
-            lp.follow(false, 6.0),
-            Some(Change::Ended),
-            "Buff Others off"
-        );
+    fn a_pending_log_out_keeps_the_computer_awake() {
+        let mut stopped = status(Phase::Stopped("Stopped after a death.".into()), &[]);
+        stopped.log_out_at = Some(std::time::Duration::from_secs(600));
+        let r = running(&stopped);
+        assert!(r.any());
+        assert_eq!(r.tick_ms(), 500);
+        stopped.log_out_at = None;
+        assert!(!running(&stopped).any());
     }
 
-    /// Keep Hunting While I Am Away, turned on in the client's engine, turns Low-Power on in the
-    /// background with the switch ticked, at combat's rate; Auto-Combat alone does not, and the
-    /// run's stop ends it.
+    /// Low-Power Background Mode on: whatever runs in the client's engine turns Low-Power on
+    /// while another window is active, at the pace of what runs, so automation keeps its own rate.
+    /// The window coming back, the row turned off, the run's stop and a pending log-out going each
+    /// end it; a pending log-out keeps it until then.
     #[test]
-    fn keep_hunting_turns_low_power_on_in_the_background_and_its_stop_turns_it_off() {
-        use pyreal_client_runtime::low_power::{Change, LowPower};
+    fn rynthsuites_switch_follows_the_focus_the_run_and_a_pending_log_out() {
+        use pyreal_client_runtime::low_power::{Change, LowPower, BUFF_TICK_MS, COMBAT_TICK_MS};
         let clock: std::sync::Arc<dyn pyreal_automation::Clock> = std::sync::Arc::new(
             pyreal_automation::FakeClock::new(pyreal_automation::WallTime {
                 unix_ms: 1_796_040_000_000,
@@ -246,102 +156,78 @@ mod tests {
             None,
         );
         let mut lp = LowPower::default();
-        let follow = |lp: &mut LowPower, n: &pyreal_plugin_host::automation::Native, switch| {
-            let (r, unwatched) = running(&n.status());
-            lp.set_automatic(switch && unwatched, r);
+        let mut now = 0.0;
+        // One frame as the shell and the app follow it: the status, the switch, the focus.
+        let mut frame = |lp: &mut LowPower, s: &Status, switch: bool, active: bool| {
+            now += 1.0;
+            lp.set_automatic(switch, running(s));
+            lp.follow(active, now)
         };
+
+        assert_eq!(
+            frame(&mut lp, &n.status(), true, false),
+            None,
+            "nothing runs"
+        );
+
+        // Auto-Combat alone, in the background: Low-Power at the fight's own pace.
         n.engine
             .set_feature(&mut n.world, BotFeature::Combat, true)
             .expect("allowed");
-        follow(&mut lp, &n, true);
-        assert_eq!(lp.follow(false, 1.0), None, "Auto-Combat alone is watched");
-        n.engine
-            .set_feature(&mut n.world, BotFeature::CombatUnattended, true)
-            .expect("allowed");
-        follow(&mut lp, &n, true);
-        assert_eq!(lp.tick_ms(), 100, "it fights, so ten times a second");
-        assert_eq!(lp.follow(false, 2.0), Some(Change::Began));
+        assert_eq!(frame(&mut lp, &n.status(), true, true), None, "in front");
         assert_eq!(
-            lp.follow(true, 3.0),
-            Some(Change::Ended),
-            "the window came back"
+            frame(&mut lp, &n.status(), true, false),
+            Some(Change::Began)
         );
-        assert_eq!(lp.follow(false, 4.0), Some(Change::Began));
-        n.engine.stop_all(&mut n.world);
-        follow(&mut lp, &n, true);
+        assert_eq!(lp.tick_ms(), COMBAT_TICK_MS);
+        assert_eq!(lp.running_tick_ms(), Some(COMBAT_TICK_MS));
+
+        // The window comes back and goes again; the row turned off and on.
+        assert_eq!(frame(&mut lp, &n.status(), true, true), Some(Change::Ended));
         assert_eq!(
-            lp.follow(false, 5.0),
+            frame(&mut lp, &n.status(), true, false),
+            Some(Change::Began)
+        );
+        assert_eq!(
+            frame(&mut lp, &n.status(), false, false),
+            Some(Change::Ended),
+            "the row turned off"
+        );
+        assert_eq!(
+            frame(&mut lp, &n.status(), true, false),
+            Some(Change::Began)
+        );
+
+        // Stop All ends it; Auto-Buff alone starts it again at a buff bot's pace.
+        n.engine.stop_all(&mut n.world);
+        assert_eq!(
+            frame(&mut lp, &n.status(), true, false),
             Some(Change::Ended),
             "the run stopped"
         );
         n.engine
-            .set_feature(&mut n.world, BotFeature::CombatUnattended, true)
+            .set_feature(&mut n.world, BotFeature::SelfBuff, true)
             .expect("allowed");
-        follow(&mut lp, &n, false);
-        assert_eq!(lp.follow(false, 6.0), None, "the switch not ticked");
-    }
-
-    #[test]
-    fn buff_others_gives_the_card_its_own_rows() {
-        let mut s = status(Phase::Running, &[BotFeature::BuffBot]);
-        s.features[0].report.notes = vec!["A note the card leaves out.".into()];
-        s.features[0].report.page = Some(pyreal_automation::Page::BuffOthers(Box::new(
-            pyreal_automation::Desk {
-                card: vec![
-                    ("Buff Others".into(), "Taking requests".into()),
-                    ("In line".into(), "Kaelis, then Borin".into()),
-                ],
-                ..pyreal_automation::Desk::default()
-            },
-        )));
         assert_eq!(
-            card_rows(&s),
-            [
-                ("Buff Others".to_owned(), "Taking requests".to_owned()),
-                ("In line".to_owned(), "Kaelis, then Borin".to_owned())
-            ]
+            frame(&mut lp, &n.status(), true, false),
+            Some(Change::Began)
         );
-    }
+        assert_eq!(lp.tick_ms(), BUFF_TICK_MS);
 
-    /// The Shop turns Low-Power on as Buff Others does, and its card says the trade in progress,
-    /// that it waits for the owner's click, today's sales and the lowest stock.
-    #[test]
-    fn the_shop_turns_low_power_on_in_the_background_and_gives_the_card_its_rows() {
-        let mut s = status(Phase::Running, &[BotFeature::Shop]);
-        assert!(running(&s).1, "the Shop runs unwatched");
-        s.features[0].report.page = Some(pyreal_automation::Page::Shop(Box::new(
-            pyreal_automation::ShopDesk {
-                card: vec![
-                    (
-                        "Trading now".into(),
-                        "Kaelis, 2 Sturdy Iron Keys, waiting for your click".into(),
-                    ),
-                    ("Today".into(), "11 sales, 6,420 pyreals".into()),
-                    ("Lowest stock".into(), "Peerless Healing Kit, 3 left".into()),
-                ],
-                ..pyreal_automation::ShopDesk::default()
-            },
-        )));
-        let rows = card_rows(&s);
-        assert_eq!(rows.len(), 3);
+        // A watchdog stop with "log out after" set: it stays until the log-out goes.
+        n.engine.stop_all(&mut n.world);
+        let mut stopped = n.status();
+        stopped.log_out_at = Some(std::time::Duration::from_secs(600));
+        assert_eq!(frame(&mut lp, &stopped, true, false), None, "still waiting");
+        assert_eq!(lp.tick_ms(), BUFF_TICK_MS);
+        assert_eq!(frame(&mut lp, &stopped, true, true), Some(Change::Ended));
+        assert_eq!(frame(&mut lp, &stopped, true, false), Some(Change::Began));
+        stopped.log_out_at = None;
         assert_eq!(
-            rows[0].1,
-            "Kaelis, 2 Sturdy Iron Keys, waiting for your click"
+            frame(&mut lp, &stopped, true, false),
+            Some(Change::Ended),
+            "the log-out went"
         );
-        let off = status(Phase::Running, &[BotFeature::Loot]);
-        assert!(!running(&off).1, "Auto-Loot alone does not");
-    }
-
-    #[test]
-    fn the_cards_rows_are_what_a_running_feature_cannot_do() {
-        let mut s = status(Phase::Running, &[BotFeature::SelfBuff, BotFeature::Vitals]);
-        s.features[0].report.notes = vec!["This round is short of Hyssop.".into()];
-        assert_eq!(
-            card_rows(&s),
-            [(
-                "Note".to_owned(),
-                "This round is short of Hyssop.".to_owned()
-            )]
-        );
+        assert_eq!(lp.running_tick_ms(), None);
     }
 }

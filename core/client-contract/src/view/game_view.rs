@@ -55,6 +55,11 @@ pub trait GameView: std::fmt::Debug {
     fn loot_all_running(&self) -> bool {
         false
     }
+    /// The object last used on the player's behalf, by automation or a plugin, since the player
+    /// last used something.
+    fn used_on_behalf(&self) -> Option<ObjectId> {
+        None
+    }
     /// The item run going, if any ([`super::UiRequest::ItemRun`]).
     fn item_run(&self) -> Option<super::ItemRunProgress> {
         None
@@ -474,6 +479,12 @@ pub trait GameView: std::fmt::Debug {
     /// The client's inputs.
     fn experience_header(&self) -> Option<crate::statmgmt::XpHeader> {
         None
+    }
+
+    /// The experience table's total for each character level from level 0, as the header reads
+    /// it; empty before the table is read.
+    fn level_totals(&self) -> &[u64] {
+        &[]
     }
 
     /// Resolve the display text from gender, heritage, and creature type for the

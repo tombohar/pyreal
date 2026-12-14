@@ -117,10 +117,18 @@ pub enum SurfaceKind {
     Molten,
     /// Ice ground: smooth, with a soft sheen of the sky and no snow's glints.
     Ice,
+    /// A mirror in its own colour (a pack's `mirror = "tinted"`): a metal that shows what stands
+    /// round it, and spreads no light of its own.
+    Mirror,
+    /// A colourless mirror (`mirror = "plain"`): silver or chrome.
+    PlainMirror,
+    /// Retail's acid ([`is_ooze`]): a self-lit green ooze, churning and bubbling while water is
+    /// drawn as water.
+    Ooze,
 }
 
 impl SurfaceKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Plain,
         Self::Stone,
         Self::Wood,
@@ -132,6 +140,9 @@ impl SurfaceKind {
         Self::Snow,
         Self::Molten,
         Self::Ice,
+        Self::Mirror,
+        Self::PlainMirror,
+        Self::Ooze,
     ];
 
     /// `(roughness, metal)` for a surface of this kind with no map.
@@ -149,21 +160,32 @@ impl SurfaceKind {
             Self::Snow => (0.55, 0.0),
             Self::Molten => (0.8, 0.0),
             Self::Ice => (0.3, 0.0),
+            Self::Ooze => (0.2, 0.0),
+            Self::Mirror | Self::PlainMirror => (pyreal_assets::art_pack::MIRROR_ROUGHNESS, 1.0),
+        }
+    }
+
+    /// The kind of `mirror`.
+    #[must_use]
+    pub fn of_mirror(mirror: pyreal_assets::art_pack::Mirror) -> Self {
+        match mirror {
+            pyreal_assets::art_pack::Mirror::Tinted => Self::Mirror,
+            pyreal_assets::art_pack::Mirror::Plain => Self::PlainMirror,
         }
     }
 
     /// How much of the rain's wetness a surface of this kind takes, 0 to 1: stone and metal
-    /// most, cloth, earth and leaves least, and none on water, snow, ice or molten rock.
+    /// most, cloth, earth and leaves least, and none on water, snow, ice, molten rock or ooze.
     #[must_use]
     pub fn wet_share(self) -> f32 {
         match self {
             Self::Stone => 1.0,
-            Self::Metal => 0.85,
+            Self::Metal | Self::Mirror | Self::PlainMirror => 0.85,
             Self::Plain | Self::Wood => 0.7,
             Self::Earth => 0.45,
             Self::Cloth => 0.4,
             Self::Foliage => 0.35,
-            Self::Water | Self::Snow | Self::Molten | Self::Ice => 0.0,
+            Self::Water | Self::Snow | Self::Molten | Self::Ice | Self::Ooze => 0.0,
         }
     }
 
@@ -253,6 +275,31 @@ pub fn molten_dress(
                 .zip(print(t))
                 .is_some_and(|(a, b)| a.matches(&b))
     })
+}
+
+/// Retail's acid pools' picture, by id and fingerprint: end of retail's, and the one the 2005 files
+/// lay there in their own palette. End of retail's files hold that one too, on an unlit weapon's
+/// part, which [`is_ooze`] leaves out.
+const OOZE_PICTURES: [(u32, &str); 2] = [
+    (0x0500_29F8, "picture 128x128 fe40029bb360535f"),
+    (0x0500_18A7, "picture 128x128 fe40029b9360537e"),
+];
+
+/// Whether `surface` is retail's acid: self-lit, its picture the acid pools' (`print` reads a
+/// record's fingerprint from the world's files).
+#[must_use]
+pub fn is_ooze(surface: &Surface, print: &dyn Fn(DataId) -> Option<Fingerprint>) -> bool {
+    let Some(t) = surface.orig_texture_id else {
+        return false;
+    };
+    surface.luminosity > 0.0
+        && surface.surface_type & (st::BASE1_IMAGE | st::BASE1_CLIPMAP) != 0
+        && OOZE_PICTURES.iter().any(|&(id, made_from)| {
+            id == t.0
+                && Fingerprint::parse(made_from)
+                    .zip(print(t))
+                    .is_some_and(|(a, b)| a.matches(&b))
+        })
 }
 
 /// A surface's kind, keyed by texture id: small, filled at load from what the dats name (the
@@ -422,6 +469,8 @@ pub struct MaterialDesc {
     pub projected: Option<f32>,
     /// A model's water's terrain type ([`flags::BODY`]).
     pub water: Option<u8>,
+    /// Its picture's scroll, repeats a second across and down ([`VIEWS_SCROLL`]).
+    pub scroll: Option<[f32; 2]>,
 }
 
 /// The solid colour (ARGB) of a surface drawn with no picture, `None` for one with a picture.
@@ -467,6 +516,9 @@ pub fn describe_surface(
     let mut kind = pack.kind.unwrap_or_else(|| kinds.kind(texture));
     if pack.matter.metal.is_some() {
         kind = SurfaceKind::Metal;
+    }
+    if let Some(m) = pack.matter.mirror {
+        kind = SurfaceKind::of_mirror(m);
     }
     let (mut roughness, metal) = kind.roughness_metal();
     if let Some(g) = pack.matter.gloss {
@@ -606,6 +658,7 @@ pub fn describe_surface(
         face: None,
         projected: pack.projected.filter(|_| grain),
         water,
+        scroll: None,
     }
 }
 
@@ -631,6 +684,19 @@ pub struct MaterialRecord {
 /// `.z` (swirl) and `.w` (boil). An impostor's or a face's views word is never a brew's.
 pub const VIEWS_BREW: u32 = 1 << 24;
 
+/// A picture that scrolls (an object's texture velocity), in the views word: `emissive.y` and `.z`
+/// are its repeats a second across and down. Never an impostor's, a face's, a brew's or tinted
+/// ice's, whose words those are.
+pub const VIEWS_SCROLL: u32 = 1 << 25;
+
+/// A glow that blinks, in a pack model's record's views word: lit for the share `emissive.w` of
+/// each blink of `emissive.y` seconds, starting `emissive.z` of the way in. Never a brew's.
+pub const VIEWS_BLINK: u32 = 1 << 26;
+
+/// Retail's acid's lip ([`crate::ooze`]), in the views word: drawn only while the acid is drawn
+/// as ooze. Never an impostor's or a face's.
+pub const VIEWS_LIP: u32 = 1 << 27;
+
 /// The bytes of one material record.
 pub const MATERIAL_RECORD_SIZE: u64 = 80;
 
@@ -641,6 +707,12 @@ impl MaterialRecord {
     /// Whether the shader draws this record as a brew: a face's edge slot fills the same bits.
     pub fn brews(&self) -> bool {
         self.pad & VIEWS_BREW != 0 && self.flags & (flags::IMPOSTOR | flags::FACE) == 0
+    }
+
+    /// A face's face map and edge map slots, held in the views word ([`flags::FACE`]).
+    #[must_use]
+    pub fn face_slots(&self) -> Option<[u32; 2]> {
+        (self.flags & flags::FACE != 0).then_some([self.pad & 0xFFFF, self.pad >> 16])
     }
 
     /// The record for `desc`, with each map's texture slot from `slot` ([`NO_TEXTURE`] where the
@@ -692,11 +764,20 @@ impl MaterialRecord {
                 _ => flags &= !flags::FACE,
             }
         }
+        let mut emissive = [desc.emissive, desc.clear[0], desc.clear[1], desc.brighten];
+        if let Some([u, v]) = desc
+            .scroll
+            .filter(|_| flags & (flags::IMPOSTOR | flags::FACE | flags::TINTED_ICE) == 0)
+        {
+            pad |= VIEWS_SCROLL;
+            emissive[1] = u;
+            emissive[2] = v;
+        }
         Self {
             base_color: desc.base_color,
             // Clear ice keeps its clearness and refraction beside its luminosity, and a metal map
-            // its brightening.
-            emissive: [desc.emissive, desc.clear[0], desc.clear[1], desc.brighten],
+            // its brightening; a scrolling picture its scroll.
+            emissive,
             textures,
             flags,
             kind: desc.kind.index(),
@@ -751,6 +832,37 @@ mod tests {
     }
 
     #[test]
+    fn retails_acid_picture_is_ooze_only_where_it_glows() {
+        let acid = Surface {
+            surface_type: st::BASE1_IMAGE,
+            orig_texture_id: Some(DataId(0x0500_29F8)),
+            orig_palette_id: None,
+            color_value: None,
+            translucency: 0.0,
+            luminosity: 0.75,
+            diffuse: 1.0,
+        };
+        let as_eor = |_| Fingerprint::parse("picture 128x128 fe40029bb360535f");
+        let other = |_| Fingerprint::parse("picture 128x128 f3e6995ff9060051");
+        assert!(is_ooze(&acid, &as_eor));
+        assert!(!is_ooze(&acid, &other));
+        assert!(!is_ooze(&acid, &|_| None));
+        // The 2005 files' acid picture, in its own palette.
+        let older = Surface {
+            orig_texture_id: Some(DataId(0x0500_18A7)),
+            ..acid
+        };
+        let as_2005 = |_| Fingerprint::parse("picture 128x128 fe40029b9360537e");
+        assert!(is_ooze(&older, &as_2005));
+        // The same picture on an unlit weapon's part is no ooze.
+        let weapon = Surface {
+            luminosity: 0.0,
+            ..older
+        };
+        assert!(!is_ooze(&weapon, &as_2005));
+    }
+
+    #[test]
     fn the_magma_golems_pictures_are_molten_in_any_palette_as_end_of_retail_drew_them() {
         let core = Some(DataId(0x0500_18B4));
         let as_eor = |_| Fingerprint::parse("picture 128x128 b2a82a60277c2808");
@@ -759,5 +871,44 @@ mod tests {
         assert!(molten_dress(core, &[DataId(0x0400_0B9E)], &as_eor));
         assert!(!molten_dress(core, &[], &other));
         assert!(!molten_dress(core, &[], &|_| None));
+    }
+
+    fn plain_desc(flags: u32) -> MaterialDesc {
+        MaterialDesc {
+            base_color: [1.0; 4],
+            emissive: 0.2,
+            roughness: 0.8,
+            metal: 0.0,
+            kind: SurfaceKind::Plain,
+            flags,
+            base: None,
+            normal: None,
+            height: None,
+            roughness_metal: None,
+            occlusion: None,
+            metal_map: None,
+            clear_map: None,
+            clear: [0.0; 2],
+            brighten: 1.0,
+            face: None,
+            projected: None,
+            water: None,
+            scroll: None,
+        }
+    }
+
+    #[test]
+    fn a_scrolling_picture_carries_its_scroll_where_its_record_has_room_for_it() {
+        let still = MaterialRecord::new(&plain_desc(0), |_| None);
+        assert_eq!(still.pad & VIEWS_SCROLL, 0);
+        let mut desc = plain_desc(0);
+        desc.scroll = Some([0.0, 0.45]);
+        let moving = MaterialRecord::new(&desc, |_| None);
+        assert_ne!(moving.pad & VIEWS_SCROLL, 0);
+        assert_eq!(moving.emissive, [0.2, 0.0, 0.45, 1.0]);
+        // Tinted ice keeps its clearness and refraction in those words.
+        let mut ice = plain_desc(flags::TINTED_ICE);
+        ice.scroll = Some([0.0, 0.45]);
+        assert_eq!(MaterialRecord::new(&ice, |_| None).pad & VIEWS_SCROLL, 0);
     }
 }

@@ -13,6 +13,8 @@
 @group(1) @binding(5) var t_objects: texture_2d<u32>;
 // For the rings: each pixel's surface bits (alpha), which mark what moves.
 @group(1) @binding(6) var t_surface: texture_2d<f32>;
+// For the navigation marks: each pixel's material id, which marks what grows on the ground.
+@group(1) @binding(7) var t_ids: texture_2d<u32>;
 
 // The selected object's outline and target ring, and the hovered one's outline.
 // The bloom's strength in the dark (an exposure from the first to the second, log2): glows, lamps
@@ -227,15 +229,94 @@ fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec3<f32> {
 // in its own colour, the highlight's turning ring at the point walked to next, a picture inside for
 // what the point does, and a dashed trail on the ground between points that follow each other,
 // flowing the way the route runs.
-const NAV_MARKS: u32 = 16u;
+const NAV_MARKS: u32 = 64u;
 const NAV_NEXT: u32 = 0x100u;
 const NAV_JOINED: u32 = 0x200u;
+// The trail lies on the land under it (a long guide line outdoors), not along the line between
+// its ends.
+const NAV_DRAPED: u32 = 0x400u;
 // How far past its rim a mark is looked for, in its radii, and how wide its trail runs, metres.
 const NAV_REACH: f32 = 1.6;
 const NAV_TRAIL: f32 = 0.07;
 // The trail's dashes: their length, metres, and how fast they flow along it, metres a second.
 const NAV_DASH: f32 = 1.2;
 const NAV_FLOW: f32 = 0.6;
+
+// The highest over the ground a plant a mark shows through stands, and the farthest behind it
+// along the view the ground may lie, metres; how much of the mark shows at its root and its top.
+const NAV_GROWTH_TOP: f32 = 1.6;
+const NAV_GROWTH_DEPTH: f32 = 3.0;
+const NAV_VEIL: vec2<f32> = vec2<f32>(0.9, 0.6);
+
+// Whether pixel `px` is of what grows on the ground: grass, a flower, a stone among them, a
+// cover plant, or an outdoor plant's leaves. A mark on the ground under it shows through it.
+fn growth(px: vec2<i32>) -> bool {
+    if ((textureLoad(t_ids, px, 0).r & ID_GROWTH) != 0u) {
+        return true;
+    }
+    let bits = u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5);
+    return (bits & G_FOLIAGE) != 0u && (bits & (G_TERRAIN | G_WATER | G_INDOOR)) == 0u;
+}
+
+// The view through growth at `w` (`dir` from the eye) on to the ground's plane through `c` facing
+// `up`: where it meets it, and how much of a mark there shows through (w; none where the plant
+// stands too high over it or the ground lies too far behind).
+fn under_growth(w: vec3<f32>, dir: vec3<f32>, c: vec3<f32>, up: vec3<f32>) -> vec4<f32> {
+    let h = dot(w - c, up);
+    let down = -dot(dir, up);
+    if (h < -0.1 || h > NAV_GROWTH_TOP || down < 1e-3 || h / down > NAV_GROWTH_DEPTH) {
+        return vec4<f32>(0.0);
+    }
+    let veil = mix(NAV_VEIL.x, NAV_VEIL.y, smoothstep(0.0, 0.8, h));
+    return vec4<f32>(w + dir * (h / down), veil);
+}
+
+// The step to the ground's plane through `c` facing `up` one pixel along `step` from `g`, the
+// plane's own point under pixel `p` at depth `d`.
+fn plane_step(p: vec2<f32>, d: f32, g: vec3<f32>, c: vec3<f32>, up: vec3<f32>,
+              step: vec2<f32>) -> vec3<f32> {
+    let eye = frame.camera.xyz;
+    let dir = world_at(p + step, d) - eye;
+    let along = dot(dir, up);
+    if (abs(along) < 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    return eye + dir * (dot(c - eye, up) / along) - g;
+}
+
+// How the land rises at `p`, metres a metre east and north, on retail's triangles; level with no
+// land loaded.
+fn land_rise(p: vec2<f32>) -> vec2<f32> {
+    if (!has_land()) {
+        return vec2<f32>(0.0);
+    }
+    let q = (p - frame.land.xy) / LAND_CELL;
+    let c = vec2<i32>(floor(q));
+    let f = clamp(q - floor(q), vec2<f32>(0.0), vec2<f32>(1.0));
+    let a = land_vertex(c);
+    let h = vec4<f32>(a.height, land_vertex(c + vec2<i32>(1, 0)).height,
+                      land_vertex(c + vec2<i32>(0, 1)).height,
+                      land_vertex(c + vec2<i32>(1, 1)).height);
+    return triangles_slope((a.word & LW_SW_TO_NE) != 0u, h, f) / LAND_CELL;
+}
+
+// The ground's plane a ring lies on, the land rising `rise` (`land_rise`) under it.
+fn ring_up(rise: vec2<f32>) -> vec3<f32> {
+    return normalize(vec3<f32>(-rise, 1.0));
+}
+
+// The ground's plane a trail from `a` to `b` lies on: rising along it as its ends do, and across
+// it as the land under it rises (`rise`).
+fn trail_up(a: vec3<f32>, b: vec3<f32>, rise: vec2<f32>) -> vec3<f32> {
+    let along = b - a;
+    let side = vec2<f32>(-along.y, along.x);
+    if (dot(side, side) < 1e-8) {
+        return ring_up(rise);
+    }
+    let s = normalize(side);
+    let across = vec3<f32>(s, dot(rise, s));
+    return normalize(cross(along, across));
+}
 
 // How far `q` lies from the segment from `a` to `b`.
 fn segment_distance(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -287,14 +368,32 @@ fn nav_glyph_distance(a: vec2<f32>, glyph: u32, heading: f32) -> f32 {
 
 // A plain mark's ring at `a` (in ring radii), `f` its pixel steps (`hl_steps`): a line in a soft
 // glow with a faint wash inside, still. x its line, y its glow, z the faint shade under it.
-fn nav_plain_ring(a: vec2<f32>, f: vec2<f32>) -> vec3<f32> {
+fn nav_plain_ring(a: vec2<f32>, f: vec2<f32>, weight: f32) -> vec3<f32> {
     let rr = length(a);
-    let lw = max(0.01, 0.9 * f.x);
+    let lw = max(0.01, 0.9 * f.x) * weight;
     let d1 = abs(rr - 1.0);
     let core = 1.0 - smoothstep(lw, lw + f.x, d1);
     let wash = (1.0 - smoothstep(0.9, 1.0, rr)) * 0.14;
     let glow = max(exp(-d1 / (0.03 + 1.5 * f.x)) * 0.5, wash);
     return vec3<f32>(core, glow, exp(-d1 / (0.05 + 2.0 * f.x)) * 0.18);
+}
+
+// A line weight from its sixty-fourths (renderer.rs's `nav_weight`); none given is the usual.
+fn nav_weight(bits: u32) -> f32 {
+    if (bits == 0u) {
+        return 1.0;
+    }
+    return f32(bits) / 64.0;
+}
+
+// The land's height under render-space `p` on retail's triangles, or `fallback` off the land
+// field.
+fn nav_land(p: vec2<f32>, fallback: f32) -> f32 {
+    let q = (p - frame.land.xy) / LAND_CELL;
+    if (!has_land() || any(q < vec2<f32>(0.0)) || any(q > frame.land.zw - 1.0)) {
+        return fallback;
+    }
+    return land_height(p).x;
 }
 
 // What of the navigation marks pixel `px` takes: rgb its light (x line, y glow, z shade, as
@@ -315,72 +414,147 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
         return lit;
     }
     let w = world_at(p, d);
+    // Over grass and low plants each mark is looked for on its own ground behind them, so it
+    // shows through them; walls, trunks and the land itself still hide it.
+    let grown = growth(px);
+    let terrain = (u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5) & G_TERRAIN) != 0u;
+    let dir = normalize(w - frame.camera.xyz);
     // The nearest mark within its reach, in its radii, and the nearest trail, in metres; the
-    // heights checked loosely here, and by the ground under them below.
+    // heights checked loosely here, and by the ground under them below. Each with the point it
+    // lies on and how much of it shows.
     var ring = -1;
     var ring_d = NAV_REACH * NAV_REACH;
+    var ring_w = vec4<f32>(w, 1.0);
     var trail = -1;
     var trail_d = 1.0;
     var trail_c = vec3<f32>(0.0);
     var trail_s = 0.0;
+    var trail_w = vec4<f32>(w, 1.0);
+    // Over growth only the marks near enough to show through it are laid on their ground, tilted
+    // as the land under the plant rises, read once a pixel.
+    let near = NAV_GROWTH_DEPTH + 0.5;
+    var rise = vec2<f32>(0.0);
+    var risen = false;
     for (var i = 0u; i < n; i++) {
         let m = frame.nav[i];
-        let q = (w.xy - m.xy) / max(m.w, 0.05);
+        var at = vec4<f32>(w, 1.0);
+        if (grown) {
+            at = vec4<f32>(0.0);
+            if (m.w > 0.0 && length(w.xy - m.xy) < m.w * NAV_REACH + near) {
+                if (!risen) {
+                    rise = land_rise(w.xy);
+                    risen = true;
+                }
+                at = under_growth(w, dir, m.xyz, ring_up(rise));
+            }
+        }
+        let q = (at.xy - m.xy) / max(m.w, 0.05);
         let r2 = dot(q, q);
-        if (r2 < ring_d && abs(w.z - m.z) < 3.0 + m.w) {
+        if (m.w > 0.0 && at.w > 0.0 && r2 < ring_d && abs(at.z - m.z) < 3.0 + m.w) {
             ring_d = r2;
             ring = i32(i);
+            ring_w = at;
         }
         if (i > 0u && (frame.nav_style[i].y & NAV_JOINED) != 0u) {
             let a = frame.nav[i - 1u];
+            let draped = (frame.nav_style[i].y & NAV_DRAPED) != 0u;
             let ab = m.xy - a.xy;
             let len = length(ab);
-            let t = clamp(dot(w.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
-            let c = mix(a.xyz, m.xyz, t);
-            let off = length(w.xy - c.xy);
-            if (off < trail_d && abs(w.z - c.z) < 3.0) {
+            var on = vec4<f32>(w, 1.0);
+            if (grown) {
+                on = vec4<f32>(0.0);
+                let u = clamp(dot(w.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
+                let by = a.xy + ab * u;
+                if (length(w.xy - by) < near) {
+                    if (!risen) {
+                        rise = land_rise(w.xy);
+                        risen = true;
+                    }
+                    if (draped) {
+                        let ground = vec3<f32>(by, nav_land(by, mix(a.z, m.z, u)));
+                        on = under_growth(w, dir, ground, ring_up(rise));
+                    } else {
+                        on = under_growth(w, dir, mix(a.xyz, m.xyz, u), trail_up(a.xyz, m.xyz, rise));
+                    }
+                }
+            }
+            let t = clamp(dot(on.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
+            var c = mix(a.xyz, m.xyz, t);
+            // A draped trail lies on the drawn ground itself, and over growth on the land.
+            if (draped && terrain && !grown) {
+                c.z = on.z;
+            } else if (draped) {
+                c.z = nav_land(c.xy, c.z);
+            }
+            let off = length(on.xy - c.xy);
+            if (on.w > 0.0 && off < trail_d && abs(on.z - c.z) < 3.0) {
                 trail_d = off;
                 trail = i32(i);
                 trail_c = c;
                 trail_s = t * len;
+                trail_w = on;
             }
         }
     }
     if (ring < 0 && trail < 0) {
         return lit;
     }
-    let sx = surface_step(px, p, w, vec2<i32>(1, 0));
-    let sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    var sx = vec3<f32>(0.0);
+    var sy = vec3<f32>(0.0);
+    if (!grown) {
+        sx = surface_step(px, p, w, vec2<i32>(1, 0));
+        sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    }
     let clock = frame.sun_light.w;
     if (ring >= 0) {
         let m = frame.nav[ring];
         let style = frame.nav_style[ring];
-        let share = ground_share(w, m.xyz, 0.6 + m.w * 0.1, sx, sy);
+        let g = ring_w.xyz;
+        if (grown) {
+            let up = ring_up(rise);
+            sx = plane_step(p, d, g, m.xyz, up, vec2<f32>(1.0, 0.0));
+            sy = plane_step(p, d, g, m.xyz, up, vec2<f32>(0.0, 1.0));
+        }
+        let share = ground_share(g, m.xyz, 0.6 + m.w * 0.1, sx, sy) * ring_w.w;
         if (share > 0.0) {
-            let a = (w.xy - m.xy) / m.w;
+            let a = (g.xy - m.xy) / m.w;
             let f = hl_steps(a, sx.xy / m.w, sy.xy / m.w);
             var light: vec3<f32>;
             if ((style.y & NAV_NEXT) != 0u) {
                 light = hl_ring(a, f, clock);
             } else {
-                light = nav_plain_ring(a, f);
+                light = nav_plain_ring(a, f, nav_weight(style.w & 0xFFFFu));
             }
-            let lw = max(0.012, 0.9 * f.x);
-            let g = nav_glyph_distance(a, style.y & 0xFFu, bitcast<f32>(style.z));
-            light.x = max(light.x, 1.0 - smoothstep(lw, lw + f.x, g));
-            light.y = max(light.y, exp(-g / (0.03 + f.x)) * 0.45);
+            let lw = max(0.012, 0.9 * f.x) * nav_weight(style.w & 0xFFFFu);
+            let gd = nav_glyph_distance(a, style.y & 0xFFu, bitcast<f32>(style.z));
+            light.x = max(light.x, 1.0 - smoothstep(lw, lw + f.x, gd));
+            light.y = max(light.y, exp(-gd / (0.03 + f.x)) * 0.45);
             lit = NavLit(light * share, style.x);
         }
     }
     if (trail >= 0) {
         let b = frame.nav[trail];
         let a = frame.nav[trail - 1];
+        let g = trail_w.xyz;
+        if (grown) {
+            var up = trail_up(a.xyz, b.xyz, rise);
+            if ((frame.nav_style[trail].y & NAV_DRAPED) != 0u) {
+                up = ring_up(rise);
+            }
+            sx = plane_step(p, d, g, trail_c, up, vec2<f32>(1.0, 0.0));
+            sy = plane_step(p, d, g, trail_c, up, vec2<f32>(0.0, 1.0));
+        }
         // Not over the rings at its ends.
-        let clear = min(length(w.xy - a.xy) / a.w, length(w.xy - b.xy) / b.w);
-        let share = ground_share(w, trail_c, 0.6, sx, sy) * smoothstep(1.1, 1.4, clear);
+        let clear = min(length(g.xy - a.xy) / max(a.w, 0.001),
+                        length(g.xy - b.xy) / max(b.w, 0.001));
+        let share = ground_share(g, trail_c, 0.6, sx, sy) * smoothstep(1.1, 1.4, clear)
+            * trail_w.w;
         if (share > 0.0) {
-            let px_m = clamp(max(length(sx.xy), length(sy.xy)), 0.001, 2.0);
-            let half = max(NAV_TRAIL, 0.75 * px_m);
+            // One pixel's reach across the line, so ground seen at a slant far off doesn't widen it.
+            let ab = b.xy - a.xy;
+            let across = vec2<f32>(-ab.y, ab.x) / max(length(ab), 1e-6);
+            let px_m = clamp(length(vec2<f32>(dot(across, sx.xy), dot(across, sy.xy))), 0.001, 2.0);
+            let half = max(NAV_TRAIL, 0.75 * px_m) * nav_weight(frame.nav_style[trail].w >> 16u);
             let core = 1.0 - smoothstep(half, half + px_m, trail_d);
             let phase = fract((trail_s - clock * NAV_FLOW) / NAV_DASH);
             let dash = smoothstep(0.0, 0.08, phase) * (1.0 - smoothstep(0.55, 0.63, phase));
@@ -393,6 +567,89 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
         }
     }
     return lit;
+}
+
+// The land's passability (renderer.rs's `LandShade`): each triangle of the original land in its
+// grid coloured by its kind, ground a body can't cross with a more opaque rim where it meets
+// ground it can, laid on whatever ground or water is drawn there, so it lies on the smoothed
+// ground while the kinds come from the original.
+// A triangle's corners as steps from its cell's south-west corner (navigation's
+// `triangle_corners`): split south-west to north-east, its first then its second, then split the
+// other way.
+const LAND_CORNERS: array<vec2<f32>, 12> = array<vec2<f32>, 12>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0),
+);
+// The rim's width, metres, at the least.
+const LAND_RIM: f32 = 0.6;
+const LAND_STEEP: u32 = 3u;
+
+fn land_colour(i: u32) -> u32 {
+    return frame.passing_colours[i / 4u][i % 4u];
+}
+
+// The land's colour over pixel `px` and how much of it shows (alpha); none off the land.
+fn land_shade(px: vec2<i32>, p: vec2<f32>) -> vec4<f32> {
+    let size = frame.passing.z;
+    if (size <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let bits = u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5);
+    if ((bits & (G_TERRAIN | G_WATER)) == 0u || (bits & G_MOVES) != 0u) {
+        return vec4<f32>(0.0);
+    }
+    let d = textureLoad(t_depth, px, 0);
+    if (d <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let w = world_at(p, d);
+    let q = (w.xy - frame.passing.xy) / size;
+    let side = i32(frame.passing.w);
+    let cell = vec2<i32>(floor(q));
+    if (any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(side))) {
+        return vec4<f32>(0.0);
+    }
+    let i = u32(cell.x * side + cell.y);
+    let word = frame.passing_cells[i / 4u][i % 4u];
+    let f = q - vec2<f32>(cell);
+    let cut = (word & 1u) != 0u;
+    var t = 0u;
+    if ((cut && f.x < f.y) || (!cut && f.x + f.y > 1.0)) {
+        t = 1u;
+    }
+    let kind = (word >> (1u + 3u * t)) & 7u;
+    if (kind == 0u) {
+        return vec4<f32>(0.0);
+    }
+    var shown = unpack4x8unorm(land_colour(kind - 1u));
+    // The rim: a band inside ground a body can't cross along each edge it shares with ground it
+    // can, a few pixels wide far off, in its own colour made more opaque.
+    let walls = (word >> (7u + 3u * t)) & 7u;
+    let rim = bitcast<f32>(land_colour(4u));
+    if (walls != 0u && kind >= LAND_STEEP && rim > 0.0 && shown.a > 0.0) {
+        let sx = surface_step(px, p, w, vec2<i32>(1, 0));
+        let sy = surface_step(px, p, w, vec2<i32>(0, 1));
+        let px_m = clamp(max(length(sx.xy), length(sy.xy)), 0.001, 2.0);
+        let width = max(LAND_RIM, 2.0 * px_m);
+        let base = select(6u, 0u, cut) + 3u * t;
+        let at = f * size;
+        var near = 1e9;
+        for (var e = 0u; e < 3u; e++) {
+            if ((walls & (1u << e)) == 0u) {
+                continue;
+            }
+            let a = LAND_CORNERS[base + e] * size;
+            let b = LAND_CORNERS[base + (e + 1u) % 3u] * size;
+            let ab = b - a;
+            let u = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+            near = min(near, length(at - (a + ab * u)));
+        }
+        let band = 1.0 - smoothstep(width, width + px_m, near);
+        shown.a = mix(shown.a, max(shown.a, rim), band);
+    }
+    return shown;
 }
 
 // The teleport aim's mark: a portal-blue ring in a dark edge on the ground, and a pillar of light
@@ -591,6 +848,13 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
         // A night lies wholly in the toe, which would swallow it: the toe eases off in the dark.
         m = clamp(neutral_to(shoulder(c / top) * top, top, TOE * (1.0 - dark)), vec3<f32>(0.0),
                   vec3<f32>(top));
+    }
+    // The land's passability, under the navigation marks, in the colours asked for as the
+    // screen shows them.
+    let land = land_shade(px, in.pos.xy);
+    if (land.a > 0.0) {
+        let shown = pow(max(m, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+        m = pow(mix(shown, land.rgb, land.a), vec3<f32>(2.2));
     }
     // The navigation marks, under the highlights, each in its own colour.
     let nav = nav_marks(px, in.pos.xy);

@@ -341,13 +341,13 @@ fn classic_profession_random_applies_twice_and_explicit_custom_applies_row_zero(
         26500,
         "selection then two singleton profile draws"
     );
-    state.set_attribute(Attr::Strength, 100);
+    let edited = edit_attributes(&mut state);
     state.rng = CharGenRng::default();
     assert!(state.choose_template(&t, -1));
     assert_eq!(state.template, 0);
     assert_ne!(
-        state.get(Attr::Strength),
-        100,
+        Attr::BALANCE_ORDER.map(|a| state.get(a)),
+        edited,
         "Custom replaces the edited build"
     );
     assert_eq!(
@@ -355,13 +355,26 @@ fn classic_profession_random_applies_twice_and_explicit_custom_applies_row_zero(
         18467,
         "explicit Custom applies its singleton profile"
     );
-    state.set_attribute(Attr::Strength, 100);
+    let edited = edit_attributes(&mut state);
     assert!(state.choose_template(&t, 0));
     assert_ne!(
-        state.get(Attr::Strength),
-        100,
+        Attr::BALANCE_ORDER.map(|a| state.get(a)),
+        edited,
         "Custom replaces the edited build"
     );
+}
+
+/// The player's edit of a spent build: the highest attribute lowered to the floor and the lowest
+/// raised into what that freed. Returns the edited attributes.
+fn edit_attributes(state: &mut CharGenState) -> [i32; 6] {
+    let before = Attr::BALANCE_ORDER.map(|a| state.get(a));
+    let mut by_value = Attr::BALANCE_ORDER;
+    by_value.sort_by_key(|a| state.get(*a));
+    state.set_attribute(by_value[5], 10);
+    state.set_attribute(by_value[0], 100);
+    let edited = Attr::BALANCE_ORDER.map(|a| state.get(a));
+    assert_ne!(edited, before, "the edit took");
+    edited
 }
 
 #[test]
@@ -599,7 +612,9 @@ fn a_preset_applies_as_a_custom_character_follows_the_heritage_and_knows_when_it
     assert!(s.preset_changed());
     s.set_skill_level(&t.chargen, &t.skills, 33, Trained);
     assert!(!s.preset_changed());
-    s.set_attribute(Attr::Self_, 20);
+    // Self is raised into credits Focus frees; with none free the raise would stop.
+    s.set_attribute(Attr::Focus, s.get(Attr::Focus) - 10);
+    assert_eq!(s.set_attribute(Attr::Self_, 20), 20);
     assert!(s.preset_changed());
 
     // Aluvians have no variant: Custom, keeping what was chosen.
@@ -712,4 +727,75 @@ fn every_world_carries_naming_help_for_each_heritage_and_sex_it_offers() {
         .is_some_and(|s| s.contains("Nimias")));
     assert!(texts.refuses_name("Rafuq"));
     assert!(!texts.refuses_name("Osgeld the Clever"));
+}
+/// A Modern creation of every heritage in `t`, each with its first sex chosen, handed to `check`.
+fn each_modern_heritage(t: &CreationTables, mut check: impl FnMut(&mut CharGenState, u32)) {
+    for &heritage in t.heritage_keys() {
+        let mut state = CharGenState::with_policy(CreationPolicy::Modern);
+        state.begin_creation(t, CreationEntry::Normal, true);
+        assert!(state.choose_heritage(t, heritage));
+        assert!(state.choose_gender(t, t.sex_keys(heritage)[0]));
+        check(&mut state, heritage);
+    }
+}
+
+/// Behaviour: chargen.tables.world-keys-and-costs-remain-authoritative
+#[test]
+fn modern_custom_keeps_the_players_build_and_goes_out_as_the_worlds_custom_profession() {
+    for old in [false, true] {
+        let t = tables(old);
+        each_modern_heritage(&t, |state, heritage| {
+            state.set_attribute(Attr::Strength, 100);
+            let build = (
+                Attr::BALANCE_ORDER.map(|a| state.get(a)),
+                state.skill_levels.clone(),
+            );
+            assert!(state.choose_template(&t, -1));
+            assert_eq!(state.template, -1, "Custom applies no profession");
+            assert_eq!(
+                (
+                    Attr::BALANCE_ORDER.map(|a| state.get(a)),
+                    state.skill_levels.clone()
+                ),
+                build,
+                "Custom keeps the player's own build"
+            );
+            let result = state.get_char_gen_result();
+            assert_eq!(
+                result.template_num, 0,
+                "heritage {heritage} goes out as the world's custom profession"
+            );
+            assert!(!t.chargen.heritage_groups[&heritage].templates.is_empty());
+            assert_eq!(
+                Attr::BALANCE_ORDER.map(|a| state.get(a)),
+                [
+                    result.strength,
+                    result.endurance,
+                    result.coordination,
+                    result.quickness,
+                    result.focus,
+                    result.self_
+                ]
+            );
+        });
+    }
+}
+
+/// Behaviour: chargen.tables.world-keys-and-costs-remain-authoritative
+#[test]
+fn modern_chosen_profession_goes_out_as_the_one_chosen() {
+    for old in [false, true] {
+        let t = tables(old);
+        each_modern_heritage(&t, |state, heritage| {
+            let count = t.chargen.heritage_groups[&heritage].templates.len();
+            for index in (0..count).map(|i| i32::try_from(i).unwrap()) {
+                assert!(state.choose_template(&t, index));
+                assert_eq!(
+                    state.get_char_gen_result().template_num,
+                    index,
+                    "heritage {heritage}"
+                );
+            }
+        });
+    }
 }

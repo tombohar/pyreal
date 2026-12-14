@@ -50,12 +50,6 @@ pub enum BotFeature {
     VendorTrip,
     Follow,
     Macros,
-    BuffBot,
-    BuffBotAi,
-    BuffBotAdvertise,
-    Shop,
-    ShopAi,
-    ShopAdvertise,
     MultiClient,
     Combat,
     CombatRoute,
@@ -65,19 +59,13 @@ pub enum BotFeature {
 
 impl BotFeature {
     /// Every feature, in the policy document's order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 11] = [
         Self::SelfBuff,
         Self::Vitals,
         Self::Loot,
         Self::VendorTrip,
         Self::Follow,
         Self::Macros,
-        Self::BuffBot,
-        Self::BuffBotAi,
-        Self::BuffBotAdvertise,
-        Self::Shop,
-        Self::ShopAi,
-        Self::ShopAdvertise,
         Self::MultiClient,
         Self::Combat,
         Self::CombatRoute,
@@ -95,12 +83,6 @@ impl BotFeature {
             Self::VendorTrip => "vendor_trip",
             Self::Follow => "follow",
             Self::Macros => "macros",
-            Self::BuffBot => "buff_bot",
-            Self::BuffBotAi => "buff_bot_ai",
-            Self::BuffBotAdvertise => "buff_bot_advertise",
-            Self::Shop => "shop",
-            Self::ShopAi => "shop_ai",
-            Self::ShopAdvertise => "shop_advertise",
             Self::MultiClient => "multi_client",
             Self::Combat => "combat",
             Self::CombatRoute => "combat_route",
@@ -119,12 +101,6 @@ impl BotFeature {
             Self::VendorTrip => "Auto-Sell",
             Self::Follow => "Follow and Assist",
             Self::Macros => "Repeating commands",
-            Self::BuffBot => "Buff Others",
-            Self::BuffBotAi => "AI answers for Buff Others",
-            Self::BuffBotAdvertise => "Advertising for Buff Others",
-            Self::Shop => "Shop",
-            Self::ShopAi => "AI answers for the Shop",
-            Self::ShopAdvertise => "Advertising for the Shop",
             Self::MultiClient => "Several characters at once",
             Self::Combat => "Auto-Combat",
             Self::CombatRoute => "Hunting a route",
@@ -137,18 +113,14 @@ impl BotFeature {
     /// sends is gated by its own domain.
     #[must_use]
     pub const fn domains(self) -> &'static [AutoDomain] {
-        use AutoDomain::{Buff, Combat, Craft, Heal, Loot, Nav, Social, Support, Trade, Vendor};
+        use AutoDomain::{Buff, Combat, Craft, Heal, Loot, Nav, Support, Vendor};
         match self {
             Self::SelfBuff => &[Buff],
             Self::Vitals => &[Heal, Buff],
             Self::Loot => &[Loot, Craft],
             Self::VendorTrip => &[Vendor, Nav],
             Self::Follow => &[Nav, Support],
-            Self::Macros | Self::ShopAi | Self::MultiClient => &[],
-            Self::BuffBot => &[Support, Buff, Nav],
-            Self::BuffBotAi => &[Support],
-            Self::BuffBotAdvertise | Self::ShopAdvertise => &[Social],
-            Self::Shop => &[Trade, Social, Nav],
+            Self::Macros | Self::MultiClient => &[],
             Self::Combat => &[Combat, Heal, Buff, Nav],
             Self::CombatRoute | Self::CombatRoam => &[Nav],
             Self::CombatUnattended => &[Nav, Buff, Loot],
@@ -159,19 +131,40 @@ impl BotFeature {
     #[must_use]
     pub const fn needs(self) -> Option<Self> {
         match self {
-            Self::BuffBotAi | Self::BuffBotAdvertise => Some(Self::BuffBot),
-            Self::ShopAi | Self::ShopAdvertise => Some(Self::Shop),
             Self::CombatRoute | Self::CombatRoam | Self::CombatUnattended => Some(Self::Combat),
             _ => None,
         }
     }
 
-    /// The features it keeps on while it runs: turned on with it, locked on, and turned off with
-    /// it where it turned them on. Auto-Combat keeps Auto-Heal and Auto-Buff.
+    /// The feature whose switch takes it down with it: Keep Hunting While I Am Away is an option
+    /// of Auto-Combat. Every other switch stands on its own, though a world must still allow what
+    /// it [`needs`](Self::needs).
     #[must_use]
-    pub const fn keeps(self) -> &'static [Self] {
+    pub const fn goes_with(self) -> Option<Self> {
         match self {
-            Self::Combat => &[Self::Vitals, Self::SelfBuff],
+            Self::CombatRoute | Self::CombatRoam => None,
+            _ => self.needs(),
+        }
+    }
+
+    /// What a world must allow besides it for it to run. Nothing is locked on for it.
+    #[must_use]
+    pub const fn needs_allowed(self) -> &'static [Self] {
+        match self {
+            Self::Combat => &[Self::Vitals],
+            _ => &[],
+        }
+    }
+
+    /// The features turned on with it. Each stays on, and can be turned off, by its own switch:
+    /// Auto-Heal comes with each of the dashboard's switches and stays on when they go off, so
+    /// the bot keeps healing and recharging items with none of them on.
+    #[must_use]
+    pub const fn brings(self) -> &'static [Self] {
+        match self {
+            Self::Combat | Self::CombatRoute | Self::CombatRoam | Self::SelfBuff | Self::Loot => {
+                &[Self::Vitals]
+            }
             _ => &[],
         }
     }
@@ -765,7 +758,7 @@ mod tests {
         let ctx = GateContext::default();
         assert!(gate(&p, &origin(), BotFeature::Loot, None, &ctx).is_allowed());
         assert!(matches!(
-            gate(&p, &origin(), BotFeature::Shop, None, &ctx),
+            gate(&p, &origin(), BotFeature::Follow, None, &ctx),
             Gate::AtTheKeyboard { .. }
         ));
     }
@@ -818,8 +811,8 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            at(Reason::Feature(BotFeature::Shop)),
-            "This server allows Shop only while you are at the keyboard."
+            at(Reason::Feature(BotFeature::Follow)),
+            "This server allows Follow and Assist only while you are at the keyboard."
         );
         assert_eq!(
             at(Reason::Domain(AutoDomain::Combat)),

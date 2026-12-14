@@ -2,6 +2,8 @@
 //! the player is done looting and trading, in any stance. A rule is made from an item's menu (Sort
 //! Into), names the item's kind or its name, and is kept per world and character in a small text
 //! file. Nothing moves until a rule is made, and an item the player moves by hand is left alone.
+//! An item automation (Auto Cram) puts in a side pack still goes on to the pack its rule names.
+//! What the player makes by using one item on another moves as soon as the use is over.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +32,15 @@ pub const SETTLE: f64 = 3.0;
 
 /// How long the player must have been done looting and trading before anything moves.
 pub const QUIET: f64 = 1.5;
+
+/// How long an item the player made sits, and the player must have been done, before it moves.
+pub const MADE_SETTLE: f64 = 0.5;
+
+/// How long after a combine is sent a new item counts as made by it, in seconds.
+pub const MADE_WINDOW: f64 = 5.0;
+
+/// How long new loot that automation is moving out of the main pack is waited for, in seconds.
+pub const MOVE_WAIT: f64 = 10.0;
 
 /// The colour of the mark on a pack with rules.
 pub const RULED_MARK: u32 = 0xFF8C_D878;
@@ -495,6 +506,22 @@ pub struct Sorter {
     totals: BTreeMap<String, u32>,
     /// Whether `carried` has been filled since the character came in.
     watching: bool,
+    /// The combines sent by last frame, and when the latest was seen to go.
+    combines: u32,
+    combined_at: Option<f64>,
+    /// New items a combine made, which do not wait to settle.
+    pub made: BTreeSet<ObjectId>,
+    /// Items automation sent out of the main pack, and when: still new loot in a side pack.
+    pub moved: BTreeMap<ObjectId, f64>,
+}
+
+impl Sorter {
+    /// Items automation sent out of the main pack at `now`.
+    pub fn note_moved(&mut self, items: &[u32], now: f64) {
+        for id in items {
+            self.moved.insert(ObjectId(*id), now);
+        }
+    }
 }
 
 /// Every item the character has, and its side packs.
@@ -531,6 +558,7 @@ impl Windows {
 
     /// One frame of the loot sorter: note the items new to the main pack, and once they have
     /// settled and the player is not busy, send the ones a rule names to their packs as one run.
+    /// An item that comes within [`MADE_WINDOW`] of a combine settles in [`MADE_SETTLE`].
     /// `settled` is whether the character's items have had time to come since it came in.
     pub fn follow_sort(
         &mut self,
@@ -546,6 +574,15 @@ impl Windows {
         }
         let now_carried = carried(state);
         let now_totals = totals(state);
+        // The count the sorter starts with is not a combine.
+        if state.combines != self.sorter.combines && self.sorter.watching {
+            self.sorter.combined_at = Some(now);
+        }
+        self.sorter.combines = state.combines;
+        let making = self
+            .sorter
+            .combined_at
+            .is_some_and(|at| now - at <= MADE_WINDOW);
         if settled && self.sorter.watching {
             for it in &state.pack {
                 // New to the character, and more of its name than before: not a stack split.
@@ -553,27 +590,49 @@ impl Windows {
                 let more = now_totals.get(&name) > self.sorter.totals.get(&name);
                 if !self.sorter.carried.contains(&it.id) && more {
                     self.sorter.new_loot.insert(it.id, now);
+                    if making {
+                        self.sorter.made.insert(it.id);
+                    }
                 }
             }
         }
         self.sorter.watching = settled;
         self.sorter.carried = now_carried;
         self.sorter.totals = now_totals;
-        // An item that left the main pack, by hand or otherwise, is no longer new.
-        self.sorter
-            .new_loot
-            .retain(|id, _| state.pack.iter().any(|i| i.id == *id));
+        // An item that left the main pack is no longer new, unless automation moved it to a
+        // side pack.
+        let in_side = |id: &ObjectId| {
+            state
+                .side_packs
+                .iter()
+                .any(|(_, items)| items.iter().any(|i| i.id == *id))
+        };
+        let moved = &self.sorter.moved;
+        self.sorter.new_loot.retain(|id, _| {
+            state.pack.iter().any(|i| i.id == *id) || (moved.contains_key(id) && in_side(id))
+        });
+        let new_loot = &self.sorter.new_loot;
+        self.sorter.made.retain(|id| new_loot.contains_key(id));
+        self.sorter.moved.retain(|id, _| new_loot.contains_key(id));
         if busy(state, dragging) {
             self.sorter.busy_at = now;
         }
-        if !self.sorting_loot(state) || now - self.sorter.busy_at < QUIET {
+        // A stopped macro sorts nothing; what came in waits for it to start.
+        let stopped = self.automation.view.run == super::automation::RunState::Paused;
+        let quiet = now - self.sorter.busy_at;
+        if stopped || !self.sorting_loot(state) || quiet < MADE_SETTLE {
             return;
         }
         let packs: Vec<ObjectId> = state.side_packs.iter().map(|(p, _)| p.id).collect();
         let mut steps = Vec::new();
         let mut done = Vec::new();
         for (id, came) in &self.sorter.new_loot {
-            if now - came < SETTLE {
+            let (settle, rest) = if self.sorter.made.contains(id) {
+                (MADE_SETTLE, MADE_SETTLE)
+            } else {
+                (SETTLE, QUIET)
+            };
+            if now - came < settle || quiet < rest {
                 continue;
             }
             // An item put up for sale waits until it is sold or taken off the list.
@@ -584,16 +643,38 @@ impl Windows {
             {
                 continue;
             }
+            // Automation's move out of the main pack is waited for, so the rule's comes last.
+            let in_main = state.pack.iter().any(|i| i.id == *id);
+            if in_main
+                && self
+                    .sorter
+                    .moved
+                    .get(id)
+                    .is_some_and(|at| now - at < MOVE_WAIT)
+            {
+                continue;
+            }
             done.push(*id);
             // Packs go only in the main pack.
-            let Some(it) = state.pack.iter().find(|i| i.id == *id && !i.container) else {
-                continue;
+            let side = state
+                .side_packs
+                .iter()
+                .find_map(|(p, items)| Some((p.id, items.iter().find(|i| i.id == *id)?)));
+            let (it, from) = match state.pack.iter().find(|i| i.id == *id) {
+                Some(it) => (it, None),
+                None => match side {
+                    Some((p, it)) => (it, Some(p)),
+                    None => continue,
+                },
             };
+            if it.container {
+                continue;
+            }
             let mark = self.marks.get(it);
             if let Some(pack) = self
                 .sort_rules
                 .pack_for(it, mark)
-                .filter(|p| packs.contains(p))
+                .filter(|p| packs.contains(p) && from != Some(*p))
             {
                 steps.push(ItemStep::Move {
                     item: *id,
@@ -604,6 +685,8 @@ impl Windows {
         // A settled item no rule names stays where it is.
         for id in done {
             self.sorter.new_loot.remove(&id);
+            self.sorter.made.remove(&id);
+            self.sorter.moved.remove(&id);
         }
         if !steps.is_empty() {
             out.requests.push(UiRequest::ItemRun {

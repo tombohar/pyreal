@@ -116,23 +116,38 @@ struct Frame {
     ambience_clouds: vec4<f32>,
     // Its fog: rgb its colour in scene units, w how thick it is per metre (0: none).
     ambience_fog: vec4<f32>,
-    // x: the hard terrain types the rain wets most (u32 bits, one a type).
+    // x: the hard terrain types the rain wets most (u32 bits, one a type); y: how much snow lies on
+    // the tops of what stands on snowy land, snowing or not, 0 to 1.
     rain_ground: vec4<f32>,
     // How rooms are lit (ambience.rs's `room_words`): x a sealed room's flat light, retail's scale;
     // y the share of its lamps' light kept between them; z the metres a lamp lights at its whole
-    // (0: no limit); w how much deeper its flames flicker. Then x how far their light sways, metres.
+    // (0: no limit); w how much deeper its flames flicker. Then x how far their light sways, metres,
+    // and y how much its steady authored lamps flicker, a share of a flame's.
     rooms: vec4<f32>,
     rooms_sway: vec4<f32>,
     // x: the mip bias pictures are drawn with, log2 of the drawn width over the shown width under a
-    // temporal upscaler (0 otherwise), so they keep the shown size's sharpness.
+    // temporal upscaler (0 otherwise), so they keep the shown size's sharpness; zw: last frame's
+    // jitter, device coordinates (`prev_view_proj` holds none).
     mip: vec4<f32>,
     // The navigation marks (renderer.rs's `NavMarks`): x how many are laid.
     nav_count: vec4<u32>,
     // Each one's middle, w its radius, metres.
-    nav: array<vec4<f32>, 16>,
+    nav: array<vec4<f32>, 64>,
     // Each one's x colour (packed RGBA8), y its picture (low byte), 0x100 the point walked to next,
     // 0x200 a trail from the mark before it; z a jump's way (f32 bits, radians clockwise from north).
-    nav_style: array<vec4<u32>, 16>,
+    nav_style: array<vec4<u32>, 64>,
+    // The land's passability (renderer.rs's `LandShade`): xy where its grid's south-west corner
+    // lies, render space; z a cell's side, metres (0: none drawn); w the cells along a side.
+    passing: vec4<f32>,
+    // The colours (packed RGBA8) of floor, wading water, steep ground and water that stops a body;
+    // then x the rim's opacity (f32 bits).
+    passing_colours: array<vec4<u32>, 2>,
+    // Each cell's word (renderer.rs's `land_cell`), four to a row, east then north.
+    passing_cells: array<vec4<u32>, 64>,
+    // Wear Patterns' stains over dungeons' rooms, buildings' rooms, their outside walls and their
+    // roofs: x its picture's slot (u32 bits), y how much it darkens at its darkest (0: none), z the
+    // metres between its stamps, w its flags (u32 bits, gbuffer.wgsl `WEATHER_*`).
+    weathering: array<vec4<f32>, 4>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -152,6 +167,16 @@ const F_MACRO: u32 = 8192u;
 const F_WEBS: u32 = 16384u;
 const F_DISTANT: u32 = 32768u;
 const F_PARTICLES_ONCE: u32 = 65536u;
+// The marched vapour lit without the lamps (`diagnose.txt`'s `lamps`).
+const F_VAPOUR_DARK: u32 = 131072u;
+// The mirrors' rays were traced this frame (`mirror_rays`).
+const F_MIRROR_RAYS: u32 = 262144u;
+// The scene copy holds last frame's picture (none after the targets are made anew).
+const F_LAST_FRAME: u32 = 524288u;
+// Metal and mirrors mirror nothing round them (`diagnose.txt`'s `mirrors`).
+const F_NO_MIRRORS: u32 = 1048576u;
+// Retail's acid is drawn as ooze (`KIND_OOZE`): water is drawn as water.
+const F_OOZE: u32 = 2097152u;
 
 // A surface's motion since last frame in texture coordinates, this frame's place less the last's,
 // without the jitter.
@@ -294,6 +319,16 @@ const M_STREAM: u32 = 2147483648u;
 // A liquid that moves (`VIEWS_BREW` in its views word): emissive.y seconds a turn of the rainbow,
 // .z swirl, .w boil.
 const VIEWS_BREW: u32 = 16777216u;
+// A picture that scrolls (`VIEWS_SCROLL`): emissive.y and .z its repeats a second across and down.
+const VIEWS_SCROLL: u32 = 33554432u;
+// A glow that blinks (`VIEWS_BLINK`): lit for the share emissive.w of each blink of emissive.y
+// seconds, starting emissive.z of the way in.
+const VIEWS_BLINK: u32 = 67108864u;
+// Retail's acid's lip (`VIEWS_LIP`, `ooze.rs`): drawn only while the acid is drawn as ooze.
+const VIEWS_LIP: u32 = 134217728u;
+// A visible entry's material word for a picture that scrolls (scene.rs `DRAW_SCROLLS`), above its
+// billboard mode.
+const DRAW_SCROLLS: u32 = 0x80000000u;
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 
 // The G-buffer's shading bits, in the material target's alpha.
@@ -311,16 +346,28 @@ const G_NO_MIRROR: u32 = 32u;
 const G_GLOWS: u32 = 64u;
 // Something that moves (a body): no snow settles on it.
 const G_MOVES: u32 = 128u;
+// Set by the lighting, never stored: a mirror (`KIND_MIRROR`), which spreads no light of its own.
+const G_MIRROR: u32 = 256u;
 // Set by the volumes, never stored: a point of a lit volume takes a lamp's light from every side.
 const G_VOLUME: u32 = 256u;
 // Set by the volumes, never stored: as `G_VOLUME`, but taking every lamp, magic light and its own
 // creature's too (a Dark Vapor's own glow lights its smoke).
 const G_VOLUME_LIT: u32 = 512u;
 
+// The ids target's bit for what grows on the ground: the cover's plants (their material's id
+// under it) and the grass, its flowers and stones, whose ids no material takes. The navigation
+// marks show through it.
+const ID_GROWTH: u32 = 0x80000000u;
+
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
-const KIND_ROUGHNESS = array<f32, 11>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3);
+const KIND_ROUGHNESS = array<f32, 14>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3, 0.02, 0.02, 0.2);
 // `SurfaceKind::Molten`: its hot texels glow.
 const KIND_MOLTEN: u32 = 9u;
+// `SurfaceKind::Mirror` (in its own colour) and `SurfaceKind::PlainMirror` (colourless).
+const KIND_MIRROR: u32 = 11u;
+const KIND_PLAIN_MIRROR: u32 = 12u;
+// `SurfaceKind::Ooze`: retail's acid, churning and bubbling (`gbuffer.wgsl`'s `ooze`).
+const KIND_OOZE: u32 = 13u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // [0] the exposure the HDR target is drawn at this frame (last frame's adapted exposure).
@@ -601,7 +648,7 @@ fn shade_lit(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, metal: f
     if (!has(F_PHYSICAL)) {
         return shade_retail(albedo, n, v, rough, metal, emissive, bits, sun_vis, sky_vis, extra);
     }
-    let diffuse = albedo * (1.0 - metal * 0.7);
+    let diffuse = albedo * select(1.0 - metal * 0.7, 0.0, (bits & G_MIRROR) != 0u);
     // Only a see-through glow shines past white; an opaque luminous surface is self-lit, as retail
     // draws it: never dimmer than its picture at its luminosity.
     let glows = (bits & G_GLOWS) != 0u;

@@ -49,7 +49,7 @@ pub use cell::{Cell, CellArray, CellResolver, CellRuntime};
 pub use geom::{
     BBoxExt, BspTree, CylSphere, CylSphereExt, Plane, PlaneExt, Polygon, Sphere, SphereExt,
 };
-pub use land::{LandblockCollision, SurfChar, WaterType};
+pub use land::{Footing, LandblockCollision, SurfChar, WaterType};
 pub use math::V3;
 pub use motion::{MotionSource, NullMotion, ScriptedMotion};
 pub use obj::{
@@ -58,7 +58,8 @@ pub use obj::{
 };
 pub use pmanager::{InterpolateDecision, InterpolationManager, InterpolationStep, PositionManager};
 pub use source::{
-    BuildingGeometry, EnvCellGeometry, LandSource, PhysicsPart, SetupGeometry, StaticLandSource,
+    BuildingGeometry, DrawnPolygon, DungeonCell, EnvCellGeometry, LandSource, PhysicsPart,
+    SetupGeometry, StaticLandSource,
 };
 pub use step::{EtherealResult, MoveOrTeleport, PhysicsNotice, PhysicsWorld};
 pub use transition::{CollisionCounters, Transition, TransitionState};

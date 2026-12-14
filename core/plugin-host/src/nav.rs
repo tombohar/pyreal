@@ -33,8 +33,8 @@
 //! **The player and the server come first.** A movement fails `interrupted` the frame the player
 //! moves the character themselves (a movement key, the run lock, a jump), and the frame the server
 //! starts moving it (the approach to something used or attacked); after the player's own
-//! movement, a movement no gesture asked for is refused for [`PLAYER_YIELD_SECS`]. No turn is
-//! asked for while the server moves the character. While the player's own trip from the
+//! movement, a movement no gesture asked for is refused for [`PLAYER_YIELD_SECS`]. While the
+//! server has control a movement started since waits, pressing nothing and asking no turn. While the player's own trip from the
 //! interface's Travel is under way, a movement running fails `travelling` and every movement is
 //! refused `travelling`, gesture or not, until it ends.
 //!
@@ -57,6 +57,7 @@
 //! doors on it, answered without moving, as `nav.plan` is. Whether a straight line between two
 //! places is clear (`nav.sight`) is the frame's own answer, swept through the body's world.
 
+use pyreal_automation::command::Steering;
 use pyreal_client_runtime::frame_hook::{HookFrame, NavKey, NavRequest};
 use pyreal_client_runtime::travel::{
     Learned, TravelAllow, TravelEvent, TravelLeg, TravelPlan, TravelRequest, TravelRoute,
@@ -72,7 +73,9 @@ use crate::overlay::Anchor;
 use crate::places;
 
 mod escape;
+mod route_leg;
 pub use escape::{near_portal, nearest_named, on_foot, portals, PORTAL_KEEP_OUT};
+use route_leg::RouteLeg;
 
 /// How far off the target's bearing, in degrees, a move to may be and still run; beyond it, it
 /// stops and turns in place.
@@ -83,8 +86,18 @@ pub const STUCK_SECS: f64 = 6.0;
 pub const LOST_SECS: f64 = 3.0;
 /// The slowest pace a move is allowed, in metres a second, before it fails as `timeout`.
 pub const SLOWEST_PACE: f64 = 2.0;
-/// How long a face may take.
-pub const FACE_SECS: f64 = 3.0;
+/// How long a face may take (RynthAi's `Jumper.FaceTimeout`).
+pub const FACE_SECS: f64 = 5.0;
+/// How near the heading a face must come, degrees, and how often its turn is asked again,
+/// seconds (`FaceToleranceDeg`, `FaceRetry`).
+pub const FACE_WITHIN: f64 = 1.0;
+const FACE_RETRY: f64 = 0.1;
+/// How long a route's jump waits after its turn before it charges, seconds, and how long after
+/// its leap the route waits on top of the charge (`Jumper`'s 150 ms and 2000 ms).
+const JUMP_TURN_SETTLE: f64 = 0.15;
+const JUMP_LANDING: f64 = 2.0;
+/// How far off its heading a jump that turns first may leap, degrees.
+const JUMP_FACE_WITHIN: f64 = 5.0;
 /// A move running at its target goes on running without turning when it passes the target by
 /// no more than this share of its range: it arrives without the stop.
 pub const PASS_WITHIN: f64 = 0.95;
@@ -107,6 +120,47 @@ pub const DOOR_ACROSS: f64 = 1.0;
 /// a journey's walk gives a door.
 pub const DOOR_WAIT: f64 = 4.0;
 pub const DOOR_TRIES: u32 = 4;
+/// A walk that opens doors as it goes takes one for on its way this far to either side of it,
+/// and no higher or lower than this, metres (RynthAi's figures).
+const PATH_DOOR_ACROSS: f64 = 1.5;
+const PATH_DOOR_RISE: f64 = 4.0;
+/// RynthAi's door timing (`DoorInteractionController`), seconds: how long the server has to
+/// answer a use, the swing after its answer, how long a use waits on the client's busy count,
+/// how long after portal space before a door is used, and the stand after the last use fails.
+const DOOR_ANSWER: f64 = 6.0;
+const DOOR_SETTLE: f64 = 1.2;
+const DOOR_BUSY_WAIT: f64 = 2.5;
+const DOOR_POST_PORTAL: f64 = 1.5;
+const DOOR_COOLDOWN: f64 = 5.0;
+/// A door that opened is left alone this long, seconds, and one the server says is locked this
+/// long (`DoorOpenedSkipMs`, `DoorLockedSkipMs`).
+const DOOR_OPENED_SKIP: f64 = 60.0;
+const DOOR_LOCKED_SKIP: f64 = 30.0;
+/// Uses of a door that stays shut before the cooldown (`DoorMaxAttempts`).
+const DOOR_ATTEMPTS: u32 = 3;
+/// The server's answer to a use: too busy (`DoorTooBusyErr`).
+const DOOR_TOO_BUSY: u32 = 0x1D;
+
+/// Where a walk's door stands (`DoorState`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DoorState {
+    /// A use is wanted, since then: it goes once the client is not busy.
+    Pending { since: f64 },
+    /// The use went then, with no answer yet.
+    Opening { sent: f64 },
+    /// The server answered then, with this error, and the door has a moment to swing.
+    Settling { sent: f64, at: f64, err: u32 },
+    /// Given up for now, since then.
+    Cooldown { since: f64 },
+}
+
+/// The door a walk is opening.
+#[derive(Debug, Clone, Copy)]
+struct DoorWork {
+    door: ObjectId,
+    state: DoorState,
+    attempts: u32,
+}
 /// The physics state of an object that bodies pass through: a door standing open.
 const ETHEREAL: u32 = 0x0000_0004;
 /// The most points one move along takes.
@@ -117,6 +171,10 @@ pub const CHAIN_FRAMES: u32 = 2;
 /// And at most this long, in seconds, however few frames that is: at a low frame rate the
 /// plugin has the one frame it hears of the arrival in.
 pub const CHAIN_SECS: f64 = 0.1;
+/// A route's leg with another to walk after it holds the run longer: the engine hears of the
+/// arrival, moves its route on and asks for the next walk.
+pub const ROUTE_CHAIN_FRAMES: u32 = 6;
+pub const ROUTE_CHAIN_SECS: f64 = 0.3;
 /// How long, in seconds, a change of the run lock asked of the client stands for the lock
 /// before the client shows it: it takes the change a frame or more later.
 pub const LOCK_ASKED_SECS: f64 = 0.5;
@@ -147,6 +205,9 @@ pub enum Goal {
         hold: f64,
         walk: bool,
         direction: Option<NavKey>,
+        /// A route's jump, as RynthAi's `Jumper` makes one: the heading set at once with a moment
+        /// to settle, and the jump done only [`JUMP_LANDING`] and its charge after the leap.
+        settle: bool,
     },
     /// Hold one movement control for `secs` seconds, with the walk key when `walk`.
     Motion {
@@ -185,6 +246,15 @@ struct Chain {
     follower: Option<Follower>,
 }
 
+/// Which shut doors a walk opens as it goes (RynthAi's Open Doors While Navigating).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpensDoors {
+    /// How near a door must be, metres.
+    pub range: f64,
+    /// Only a door across the way to the point and on to the next; else any within range.
+    pub on_path: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Running {
     plugin: String,
@@ -214,6 +284,10 @@ struct Running {
     chase: Option<Chase>,
     /// A hunt's straight walk: how it gets itself unstuck.
     walk: Option<escape::Escape>,
+    /// A route's leg: its steering.
+    leg: Option<RouteLeg>,
+    /// A walk that opens doors as it goes.
+    opens: Option<OpensDoors>,
 }
 
 /// The appraised property a door's lock is picked against (its resistance, as an appraisal
@@ -251,6 +325,10 @@ struct Journey {
     show: bool,
 }
 
+/// A dungeon patrol the travel built: the patrol or why there is none, with the lines its build
+/// wrote to the log (`TryBuildDunPatrol`).
+pub type PatrolAnswer = std::sync::Arc<pyreal_navigation::dungeon::PatrolOutcome>;
+
 /// The movement in progress, if any.
 #[derive(Debug, Default)]
 pub struct Nav {
@@ -272,6 +350,10 @@ pub struct Nav {
         i64,
         Result<std::sync::Arc<pyreal_navigation::RoomGraph>, String>,
     )>,
+    /// Dungeon patrols asked for and not yet answered, by travel id.
+    patrols: std::collections::BTreeSet<u64>,
+    /// Patrols the travel answered, for the engine to take.
+    patrols_news: Vec<(u64, PatrolAnswer)>,
     next_travel: u64,
     /// Requests for the travel, sent at the next step.
     travel_out: Vec<TravelRequest>,
@@ -289,11 +371,20 @@ pub struct Nav {
     player_moved: Option<f64>,
     /// The player's own trip from the interface was under way at the last step.
     trip_under_way: bool,
+    /// Since when the server has had control of the character's movement: the movement running
+    /// waits, its clock stopped.
+    server_parked: Option<f64>,
     /// The movement controls the host holds for the movement running.
     held: Vec<NavKey>,
     /// The doors the server has answered a use of as locked, until one is seen open: a move along
     /// meeting one does not use it again.
     locked_doors: std::collections::BTreeSet<ObjectId>,
+    /// The doors a walk could not open as it went by, until when it leaves each alone.
+    left_doors: std::collections::BTreeMap<ObjectId, f64>,
+    /// The door a walk is opening, as RynthAi's `DoorInteractionController` opens one.
+    door_work: Option<DoorWork>,
+    /// When the character was last in portal space: no door is used for a moment after.
+    last_portal: f64,
     /// A movement just arrived, what it ran with still held.
     chain: Option<Chain>,
     /// What an arrival held was let go of for another action of the plugin's, which waits a
@@ -311,6 +402,24 @@ pub struct Nav {
     shut_doors: std::collections::BTreeMap<(String, i64), Value>,
     /// Where straight walks stopped getting closer.
     snags: Vec<escape::SnagSpot>,
+    /// The engine's walks getting unstuck, across walks.
+    recovery: escape::Recovery,
+    /// A straight walk gone on as a journey on foot: the journey's travel id, and the walk to
+    /// take up again when it ends without arriving.
+    parked: Option<(u64, Box<Running>)>,
+}
+
+impl Running {
+    /// Goes on after `waited` seconds parked: the wait counts toward no time-out, and the turn is
+    /// asked again.
+    fn resume(&mut self, waited: f64) {
+        self.started += waited;
+        self.seen += waited;
+        if let Some(best) = self.best.as_mut() {
+            best.1 += waited;
+        }
+        self.turned = None;
+    }
 }
 
 fn settled(r: &Running, result: Result<Value, String>) -> Settled {
@@ -385,8 +494,43 @@ impl Nav {
             door: None,
             chase: None,
             walk: None,
+            leg: None,
+            opens: None,
         });
         old.map(|r| settled(&r, Err("replaced".into())))
+    }
+
+    /// The straight walk just started is a route's leg: it is steered as RynthAi steers one,
+    /// running on toward `next` after it when there is one (its corner rounded when `round`),
+    /// and turning in place first when `turn_first` (the first leg after a teleport).
+    pub fn steer_as_route(
+        &mut self,
+        steering: Steering,
+        next: Option<Position>,
+        round: bool,
+        tight: bool,
+        turn_first: bool,
+    ) {
+        if let Some(r) = self.running.as_mut() {
+            let leg = RouteLeg::new(steering, next, round, tight);
+            r.leg = Some(if turn_first { leg.turning_first() } else { leg });
+            Self::walk_is_route(r);
+        }
+    }
+
+    /// The straight walk just started is one of automation's own: it turns and runs as a route's
+    /// leg does, so RynthAi's steering settings hold for it too.
+    pub fn steer_as_walk(&mut self, steering: Steering) {
+        if let Some(r) = self.running.as_mut() {
+            r.leg = Some(RouteLeg::walk(steering));
+        }
+    }
+
+    /// The walk just started opens doors as it goes.
+    pub fn open_doors_on_walk(&mut self, doors: OpensDoors) {
+        if let Some(r) = self.running.as_mut() {
+            r.opens = Some(doors);
+        }
     }
 
     /// The controls held for the movement that just ended between frames are let go at the next
@@ -476,6 +620,7 @@ impl Nav {
     /// settlement.
     fn end_journey(&mut self, reason: &str) -> Option<Settled> {
         let j = self.journey.take()?;
+        self.journey_stopped(j.travel);
         self.travel_out.push(TravelRequest::Cancel {
             id: j.travel,
             reason: reason.to_owned(),
@@ -604,6 +749,25 @@ impl Nav {
         self.rooms.insert(travel, id);
     }
 
+    /// Ask the travel for RynthAi's dungeon patrol laid from where `ask` says the character
+    /// stands; the answer comes back through [`Nav::take_patrols`] under the id answered here.
+    /// It is built off the frame, and nothing a movement does stops it.
+    pub fn ask_patrol(&mut self, ask: pyreal_navigation::dungeon::PatrolAsk) -> u64 {
+        let travel = self.travel_id();
+        self.travel_out.push(TravelRequest::DungeonPatrol {
+            id: travel,
+            ask: Box::new(ask),
+        });
+        self.patrols.insert(travel);
+        travel
+    }
+
+    /// The dungeon patrols the travel answered since the last call, by the id
+    /// [`Nav::ask_patrol`] answered.
+    pub fn take_patrols(&mut self) -> Vec<(u64, PatrolAnswer)> {
+        std::mem::take(&mut self.patrols_news)
+    }
+
     /// The rooms the travel answered since the last call, by the id they were asked under.
     pub fn take_rooms(
         &mut self,
@@ -678,7 +842,14 @@ impl Nav {
                         self.rooms_news.push((action, rooms.clone()));
                     }
                 }
+                TravelEvent::DungeonPatrol { id, outcome } => {
+                    if self.patrols.remove(id) {
+                        self.patrols_news
+                            .push((*id, std::sync::Arc::clone(outcome)));
+                    }
+                }
                 TravelEvent::Planned { id, plan, reason } => {
+                    self.journey_planned(*id, plan, frame.local_time);
                     if let Some(j) = self.journey.as_ref().filter(|j| j.travel == *id) {
                         let mut v = plan_value(plan).with("id", j.id);
                         if let Some(r) = reason {
@@ -707,6 +878,10 @@ impl Nav {
                     stats,
                 } => {
                     if let Some(j) = self.journey.take_if(|j| j.travel == *id) {
+                        // A walk gone on as a journey that stopped short goes on straight.
+                        if self.journey_arrived(*id, f64::from(*distance), frame.local_time) {
+                            continue;
+                        }
                         settled_out.push(Settled {
                             plugin: j.plugin,
                             id: j.id,
@@ -723,6 +898,10 @@ impl Nav {
                 }
                 TravelEvent::Failed { id, reason, .. } => {
                     if let Some(j) = self.journey.take_if(|j| j.travel == *id) {
+                        // A walk gone on as a journey goes on straight, its promise kept.
+                        if self.journey_ended(*id, reason, frame.local_time) {
+                            continue;
+                        }
                         settled_out.push(Settled {
                             plugin: j.plugin,
                             id: j.id,
@@ -820,6 +999,21 @@ impl Nav {
         self.running
             .as_ref()
             .is_some_and(|r| r.plugin == plugin && r.id == id)
+    }
+
+    /// Whether `plugin`'s movement `id` is still under way: walking, going round by a journey,
+    /// or put aside for that journey.
+    #[must_use]
+    pub fn works_on(&self, plugin: &str, id: i64) -> bool {
+        self.is_running(plugin, id)
+            || self
+                .journey
+                .as_ref()
+                .is_some_and(|j| j.plugin == plugin && j.id == id)
+            || self
+                .parked
+                .as_ref()
+                .is_some_and(|(_, r)| r.plugin == plugin && r.id == id)
     }
 
     /// The plugin the run lock is on for, when the host set it.
@@ -982,6 +1176,23 @@ impl Nav {
                 .take()
                 .map(|r| settled(&r, Err("interrupted".into())));
         }
+        if frame.server_control && !at_door {
+            // The server walks the character to something used: nothing of the host's moves or
+            // turns it until the server lets go.
+            self.chain = None;
+            if let Some(p) = self.run_owner.clone() {
+                self.run(frame, &p, false);
+            }
+            Self::let_go_of(frame, &mut self.held);
+            self.server_parked.get_or_insert(now);
+            return None;
+        }
+        if let Some(since) = self.server_parked.take() {
+            if let Some(r) = self.running.as_mut() {
+                r.resume(now - since);
+            }
+        }
+        self.watch_parked(frame, now);
         let mut r = self.running.take()?;
         let plugin = r.plugin.clone();
         let Some(me) = frame.places.player() else {
@@ -999,13 +1210,16 @@ impl Nav {
             Goal::MoveAlong { .. } if letting_go => None,
             Goal::MoveAlong { range, .. } => self.along(&mut r, frame, &me, range, now),
             Goal::Face { heading } => {
-                if places::turn(places::heading(&me), heading).abs() < 5.0 {
+                if places::turn(places::heading(&me), heading).abs() <= FACE_WITHIN {
                     Some(Ok(Value::map().with("heading", heading)))
                 } else if now - r.started > FACE_SECS {
                     Some(Err("timeout".to_owned()))
                 } else {
-                    if !stopping {
-                        Self::face(&mut r, frame, heading, now);
+                    if !stopping && r.turned.is_none_or(|(_, t)| now - t >= FACE_RETRY) {
+                        // Asked again every tenth of a second until it is within a degree.
+                        #[allow(clippy::cast_possible_truncation)]
+                        frame.nav(NavRequest::Face(heading as f32));
+                        r.turned = Some((heading, now));
                     }
                     None
                 }
@@ -1028,31 +1242,54 @@ impl Nav {
                         }
                         let (_, best_at) = *best;
                         let first = *r.from.get_or_insert(d);
-                        let escaping = r
-                            .walk
-                            .as_ref()
-                            .is_some_and(|e| e.busy() || now - best_at > escape::ESCAPE_AFTER);
-                        if d <= range {
+                        let escaping = r.walk.as_ref().is_some_and(escape::Escape::busy);
+                        let there = match r.leg.as_mut() {
+                            Some(leg) => leg.arrived(&me, &at, range),
+                            None => d <= range,
+                        };
+                        if there {
+                            // A route's leg with nothing to run on to stops on its point.
+                            if r.leg.as_ref().is_some_and(|l| !l.runs_on()) {
+                                self.run(frame, &plugin, false);
+                            }
                             self.arrived(&r, now);
                             Some(Ok(Value::map().with("distance", (d * 10.0).round() / 10.0)))
-                        } else if escaping {
-                            if self.escape(&mut r, frame, &me, &at, range, now) {
-                                return None;
-                            }
+                        } else if !escaping && self.open_near(&mut r, frame, &me, &at, now) {
+                            r.best = Some((d, now));
                             None
+                        } else if r.walk.is_some() {
+                            // RynthAi's watchdog and its ladder: a route's leg never gives up.
+                            match self.recover(&mut r, frame, &me, &at, now) {
+                                escape::Recovered::Journey => return None,
+                                escape::Recovered::Busy => None,
+                                escape::Recovered::Failed(why) => {
+                                    self.run(frame, &plugin, false);
+                                    Self::let_go_of(frame, &mut self.held);
+                                    Some(Err(why))
+                                }
+                                escape::Recovered::Steer => {
+                                    let route = r.walk.as_ref().is_some_and(escape::Escape::route);
+                                    if !route && now - r.started > first / SLOWEST_PACE + 50.0 {
+                                        self.run(frame, &plugin, false);
+                                        Some(Err("timeout".to_owned()))
+                                    } else {
+                                        if !stopping {
+                                            self.drive_walk(&mut r, frame, &me, &at, range, now);
+                                        }
+                                        None
+                                    }
+                                }
+                            }
                         } else if now - best_at > STUCK_SECS {
                             self.run(frame, &plugin, false);
                             Some(Err("stuck".to_owned()))
-                        } else if now - r.started
-                            > first / SLOWEST_PACE
-                                + 20.0
-                                + if r.walk.is_some() { 30.0 } else { 0.0 }
-                        {
+                        } else if now - r.started > first / SLOWEST_PACE + 20.0 {
                             self.run(frame, &plugin, false);
                             Some(Err("timeout".to_owned()))
                         } else {
+                            // The frame a key or the run lock is let go is left alone.
                             if !stopping {
-                                self.steer(&mut r, frame, &me, &at, range, now);
+                                self.drive_walk(&mut r, frame, &me, &at, range, now);
                             }
                             None
                         }
@@ -1064,9 +1301,27 @@ impl Nav {
                 hold,
                 walk,
                 direction,
+                settle,
             } => match (r.pressed, r.leapt) {
+                (None, _) if settle && heading.is_some() && r.turned.is_none() => {
+                    // The heading set at once, and a moment for it to show.
+                    if let Some(h) = heading {
+                        #[allow(clippy::cast_possible_truncation)]
+                        frame.nav(NavRequest::Heading(h as f32));
+                        r.turned = Some((h, now));
+                    }
+                    None
+                }
+                (None, _)
+                    if settle && r.turned.is_some_and(|(_, t)| now - t < JUMP_TURN_SETTLE) =>
+                {
+                    None
+                }
                 (None, _) => match heading {
-                    Some(h) if places::turn(places::heading(&me), h).abs() >= 5.0 => {
+                    Some(h)
+                        if !settle
+                            && places::turn(places::heading(&me), h).abs() >= JUMP_FACE_WITHIN =>
+                    {
                         if now - r.started > FACE_SECS {
                             Some(Err("timeout".to_owned()))
                         } else {
@@ -1099,8 +1354,12 @@ impl Nav {
                     None
                 }
                 (Some(at), Some(leapt)) => {
+                    // A route's jump holds the walk until it has landed.
+                    let landing = if settle { hold + JUMP_LANDING } else { 0.0 };
                     if now > leapt {
                         Self::let_go_of(frame, &mut self.held);
+                    }
+                    if now > leapt + landing {
                         Some(Ok(Value::map()
                             .with("held", ((leapt - at) * 1000.0).round())
                             .with("heading", places::heading(&me).round())))
@@ -1166,6 +1425,34 @@ impl Nav {
         }
     }
 
+    /// A straight walk's steering this frame: a route's leg as RynthAi steers one, else turning
+    /// in place and running.
+    fn drive_walk(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        range: f64,
+        now: f64,
+    ) {
+        if let Some(leg) = r.leg.as_mut() {
+            let drive = leg.drive(me, at, range, now);
+            let plugin = r.plugin.clone();
+            self.run(frame, &plugin, drive.run);
+            // Running already, the run is asked for again now and then, as RynthAi's heartbeat
+            // does.
+            if drive.run_again && frame.places.autorun() {
+                frame.nav(NavRequest::Autorun(true));
+            }
+            if let Some(heading) = drive.heading {
+                frame.nav(NavRequest::Heading(heading));
+            }
+        } else {
+            self.steer(r, frame, me, at, range, now);
+        }
+    }
+
     /// A follow's controls this frame: the run lock, the walk key, a turn key, and the heading.
     fn drive(&mut self, frame: &mut HookFrame<'_>, plugin: &str, drive: Drive) {
         self.set_held(frame, NavKey::Walk, drive.walk);
@@ -1179,10 +1466,15 @@ impl Nav {
     /// `r` arrived: what it ran with stays held a moment, for its plugin's next movement.
     fn arrived(&mut self, r: &Running, now: f64) {
         if self.run_owner.as_deref() == Some(r.plugin.as_str()) || !self.held.is_empty() {
+            let (frames, secs) = if r.leg.as_ref().is_some_and(RouteLeg::runs_on) {
+                (ROUTE_CHAIN_FRAMES, ROUTE_CHAIN_SECS)
+            } else {
+                (CHAIN_FRAMES, CHAIN_SECS)
+            };
             self.chain = Some(Chain {
                 plugin: r.plugin.clone(),
-                frames: CHAIN_FRAMES,
-                until: now + CHAIN_SECS,
+                frames,
+                until: now + secs,
                 follower: r.follower.clone(),
             });
         }
@@ -1269,6 +1561,205 @@ impl Nav {
                 Some(Err("stuck".to_owned()))
             }
         }
+    }
+
+    /// A walk that opens doors as it goes, as RynthAi's `DoorInteractionController` does: with a
+    /// shut door near, it stands, the door is used once the client is not busy, and `true` is
+    /// answered while the door holds the walk. The server has [`DOOR_ANSWER`] to answer a use
+    /// and the door [`DOOR_SETTLE`] to swing after it. After [`DOOR_ATTEMPTS`] uses, or the
+    /// server saying it is locked, the walk stands [`DOOR_COOLDOWN`] and goes on. A door that
+    /// opened is left alone for [`DOOR_OPENED_SKIP`], a locked one for [`DOOR_LOCKED_SKIP`]. A door
+    /// only a lever works, and the keys and lockpicks, are left to the hunt. It never ends the
+    /// walk.
+    #[allow(clippy::cast_possible_truncation)]
+    fn open_near(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        now: f64,
+    ) -> bool {
+        let Some(doors) = r.opens else {
+            self.door_work = None;
+            return false;
+        };
+        self.left_doors.retain(|_, until| now < *until);
+        // Portal space: the server drops a use sent now. Whatever was under way is forgotten, and
+        // nothing new starts until a moment after it.
+        if frame.session.portal_space {
+            self.last_portal = now;
+            if let Some(w) = self.door_work.take() {
+                tracing::info!(target: "nav", "door {:08X}: portal space, dropped", w.door.0);
+            }
+            return false;
+        }
+        let open = |id: ObjectId| {
+            frame
+                .world
+                .physics(id)
+                .is_some_and(|p| p.state & ETHEREAL != 0)
+        };
+        let Some(mut work) = self.door_work.take() else {
+            if now - self.last_portal < DOOR_POST_PORTAL {
+                return false;
+            }
+            let Some(door) = self.door_to_open(r, frame, me, at, doors) else {
+                return false;
+            };
+            tracing::info!(target: "nav", "door {:08X}: targeted", door.0);
+            self.run(frame, &r.plugin, false);
+            self.set_held(frame, NavKey::Forward, false);
+            self.set_turn(frame, None);
+            self.door_work = Some(DoorWork {
+                door,
+                state: DoorState::Pending { since: now },
+                attempts: 0,
+            });
+            return true;
+        };
+        let door = work.door;
+        let opened = |nav: &mut Self, sent: f64| {
+            tracing::info!(target: "nav", "door {:08X}: opened after {:.1} s", door.0, now - sent);
+            nav.locked_doors.remove(&door);
+            nav.left_doors.insert(door, now + DOOR_OPENED_SKIP);
+        };
+        let said_locked = frame.locked.contains(&door);
+        let answered = frame.outcomes.iter().find_map(|o| match o {
+            pyreal_client_runtime::frame_hook::Outcome::UseDone { failure } => Some(*failure),
+            _ => None,
+        });
+        // A use came back with the door still shut: used again, or given up on for now
+        // (`DoorUseFailed`).
+        let failed = |work: &mut DoorWork, why: &str| {
+            work.attempts += 1;
+            if work.attempts >= DOOR_ATTEMPTS {
+                tracing::info!(
+                    target: "nav",
+                    "door {:08X}: still shut after {} uses ({why}), so it waits",
+                    door.0,
+                    work.attempts
+                );
+                work.state = DoorState::Cooldown { since: now };
+            } else {
+                tracing::info!(
+                    target: "nav",
+                    "door {:08X}: {why}, used again (try {} of {DOOR_ATTEMPTS})",
+                    door.0,
+                    work.attempts + 1
+                );
+                work.state = DoorState::Pending { since: now };
+            }
+        };
+        let locked = |nav: &mut Self, work: &mut DoorWork| {
+            tracing::info!(target: "nav", "door {:08X}: the server says it is locked", door.0);
+            nav.locked_doors.insert(door);
+            nav.left_doors.insert(door, now + DOOR_LOCKED_SKIP);
+            work.state = DoorState::Cooldown { since: now };
+        };
+        match work.state {
+            DoorState::Pending { since } => {
+                if open(door) {
+                    // A use of an open door shuts it: never used again.
+                    opened(self, since);
+                    return false;
+                }
+                let busy = frame.world.magic.busy_count;
+                if busy == 0 || now - since >= DOOR_BUSY_WAIT {
+                    frame.request(pyreal_client_contract::UiRequest::Use(door));
+                    work.state = DoorState::Opening { sent: now };
+                }
+            }
+            DoorState::Opening { sent } => {
+                if open(door) {
+                    opened(self, sent);
+                    return false;
+                }
+                if said_locked {
+                    locked(self, &mut work);
+                } else if let Some(err) = answered {
+                    work.state = DoorState::Settling { sent, at: now, err };
+                } else if now - sent >= DOOR_ANSWER {
+                    failed(&mut work, "the server never answered the use");
+                }
+            }
+            DoorState::Settling { sent, at, err } => {
+                if open(door) {
+                    opened(self, sent);
+                    return false;
+                }
+                if said_locked {
+                    locked(self, &mut work);
+                } else if err == DOOR_TOO_BUSY {
+                    failed(&mut work, "the server answered that it is too busy");
+                } else if now - at >= DOOR_SETTLE {
+                    failed(&mut work, "still shut after the server's answer");
+                }
+            }
+            DoorState::Cooldown { since } => {
+                if now - since >= DOOR_COOLDOWN {
+                    tracing::info!(target: "nav", "door {:08X}: the wait is over", door.0);
+                    return false;
+                }
+            }
+        }
+        self.door_work = Some(work);
+        true
+    }
+
+    /// The shut door a walk opens next: the nearest in range, on its way when it opens only those
+    /// (`FindClosedDoorOnPath`, `FindNearestClosedDoor`).
+    fn door_to_open(
+        &self,
+        r: &Running,
+        frame: &HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        doors: OpensDoors,
+    ) -> Option<ObjectId> {
+        let open = |id: ObjectId| {
+            frame
+                .world
+                .physics(id)
+                .is_some_and(|p| p.state & ETHEREAL != 0)
+        };
+        let (ax, ay, az) = places::global(me);
+        let mut way = vec![(ax, ay)];
+        for p in std::iter::once(*at).chain(r.leg.as_ref().and_then(RouteLeg::next)) {
+            let (x, y, _) = places::global(&p);
+            way.push((x, y));
+        }
+        let on_way = |x: f64, y: f64| {
+            way.windows(2).any(|leg| {
+                let ((fx, fy), (tx, ty)) = (leg[0], leg[1]);
+                let (dx, dy) = (tx - fx, ty - fy);
+                let len2 = (dx * dx + dy * dy).max(1e-6);
+                let t = (((x - fx) * dx + (y - fy) * dy) / len2).clamp(0.0, 1.0);
+                ((x - fx - t * dx).powi(2) + (y - fy - t * dy).powi(2)).sqrt() <= PATH_DOOR_ACROSS
+            })
+        };
+        frame
+            .world
+            .tables
+            .weenies
+            .iter()
+            .filter(|(id, w)| {
+                crate::reads::class_of(w).1 == "Door"
+                    && crate::automation::combat::lever_only(w.pwd.useability) != Some(true)
+                    && !open(*id)
+                    && !self.left_doors.contains_key(id)
+            })
+            .filter_map(|(id, _)| {
+                let place = frame.places.object(id)?;
+                let (x, y, z) = places::global(&place);
+                let near = places::ground_distance(me, &place);
+                (near <= doors.range
+                    && (z - az).abs() <= PATH_DOOR_RISE
+                    && (!doors.on_path || on_way(x, y)))
+                .then_some((near, id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
     }
 
     /// A shut door across a move along's way, near: the character stands, and the door is used,
@@ -1515,5 +2006,7 @@ fn learned_value(what: &Learned) -> Value {
 
 #[cfg(test)]
 mod follow_tests;
+#[cfg(test)]
+mod patrol_tests;
 #[cfg(test)]
 mod walk_tests;

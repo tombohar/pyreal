@@ -12,6 +12,8 @@ struct ShadowOut {
     // The share left out while it appears or vanishes ([`dissolved`]), and where on its model.
     @location(4) @interpolate(flat) appear: u32,
     @location(5) local: vec3<f32>,
+    // An overlay's share of its surface (`overlay_kept`); 2 for anything else.
+    @location(6) cover: f32,
 }
 
 // The sun's bearing round an upright model's axis: a picture turned to it casts the model's
@@ -27,7 +29,7 @@ fn sun_bearing(rows: array<vec4<f32>, 3>) -> f32 {
 fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     let e = visible[entry];
     let inst = instances[e.x];
-    let mode = e.y >> 24u;
+    let mode = (e.y >> 24u) & 0x7Fu;
     let m = billboard(array<vec4<f32>, 3>(inst.m0, inst.m1, inst.m2), mode);
     var local = v.position;
     var turn = 0.0;
@@ -47,12 +49,16 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     let cascade = min(entry / frame.lists.x, 4u) - 1u;
     var out: ShadowOut;
     out.clip = frame.cascades[min(cascade, 3u)] * vec4<f32>(world, 1.0);
-    out.uv = v.uv;
+    out.uv = v.uv + fract(scroll_of(e.y) * frame.shore.z);
     out.material = e.y & 0xFFFFu;
     out.turn = turn;
     out.fade = fade_word(0u, (e.y >> 16u) & 0xFFu, e.x);
     out.appear = appear_share(inst.sway);
     out.local = v.position;
+    out.cover = 2.0;
+    if ((inst.sway & SKINNED) == 0u && (v.extra2 & COVERAGE) != 0u) {
+        out.cover = f32((v.extra2 >> 8u) & 255u) / 255.0;
+    }
     return out;
 }
 
@@ -64,7 +70,7 @@ fn vs_shelter(v: VsIn, @builtin(instance_index) entry: u32) -> @builtin(position
     let e = visible[entry];
     let inst = instances[e.x];
     let flags = materials[e.y & 0xFFFFFFu].flags;
-    let mode = e.y >> 24u;
+    let mode = (e.y >> 24u) & 0x7Fu;
     if ((flags & (M_CUTOUT | M_FOLIAGE | M_IMPOSTOR)) != 0u || (mode >= 2u && mode <= IMPOSTOR_MODE)) {
         return vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
@@ -80,7 +86,9 @@ fn fs_shadow(in: ShadowOut) {
         discard;
     }
     let m = materials[in.material];
-    if (web_card_hidden(m.flags)) {
+    // Retail's acid's lip, while the acid is not drawn as ooze.
+    let lip = (m.views & VIEWS_LIP) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && !has(F_OOZE);
+    if (web_card_hidden(m.flags) || lip) {
         discard;
     }
     if ((m.flags & M_IMPOSTOR) != 0u && (m.flags & M_HAS_BASE) != 0u) {
@@ -92,6 +100,16 @@ fn fs_shadow(in: ShadowOut) {
     } else if ((m.flags & M_CUTOUT) != 0u && (m.flags & M_HAS_BASE) != 0u) {
         let a = textureSampleLevel(textures[m.tex_base], samp_repeat, in.uv, 1.0).a * m.base_color.a;
         if (a < m.alpha_cutoff) {
+            discard;
+        }
+    }
+    // An overlay casts only where it covers, as it is drawn.
+    if (in.cover < 1.0) {
+        var h = 0.5;
+        if ((m.flags & M_HAS_HEIGHT) != 0u) {
+            h = textureSampleLevel(textures[m.tex_height], samp_repeat, in.uv, 1.0).r;
+        }
+        if (h * 0.85 + 0.075 <= 1.0 - in.cover) {
             discard;
         }
     }

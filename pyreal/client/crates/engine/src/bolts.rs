@@ -15,7 +15,7 @@
 //!   ([`Particles::flashes`](crate::particles::Particles::flashes)).
 //!
 //! A volume kind uses it by calling `bolt_light(x, first, count)` in its march and
-//! `puff_count(first, count)` for its balls (strike lines trail a run, flag 1).
+//! `puff_count(first, count)` for its balls (strike lines trail a run, each with flag 1 and its number).
 
 use glam::Vec3;
 use pyreal_primitives::num::math::{cosf, sinf};
@@ -320,6 +320,7 @@ pub fn lamp(at: Vec3, colour: Vec3, flash: f32, cell: u32) -> crate::lamps::Lamp
     let room = crate::renderer::ROOM_LUX / crate::sky::SCENE_LUX;
     let range = LAMP_FALLOFF * crate::lamps::RANGE_OF_FALLOFF;
     crate::lamps::Lamp {
+        copies: 1,
         position: at,
         colour,
         candela: LAMP_INTENSITY * flash * room,

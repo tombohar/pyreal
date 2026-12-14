@@ -371,62 +371,53 @@ fn bounds(pts: &[Pt], by: f32) -> (f32, f32, f32, f32) {
     (b.0 - by, b.1 - by, b.2 + by, b.3 + by)
 }
 
-/// How much of a stroke `width` wide along the points covers the pixel centred on `p`: full within
-/// half the width less half a pixel of the line, none past half the width and half a pixel. An
-/// open line's ends are cut square at its first and last points.
-fn stroke_cover(p: Pt, pts: &[Pt], closed: bool, width: f32) -> f32 {
+/// How much of segment `i` of a stroke reaching `reach` covers the pixel centred on `p`: full
+/// within half a pixel less than `reach` of the segment, none past it. An open line's ends are cut
+/// square at its first and last points.
+fn seg_cover(p: Pt, pts: &[Pt], i: usize, closed: bool, reach: f32) -> f32 {
     let n = pts.len();
     let segs = if closed { n } else { n - 1 };
-    let reach = width * 0.5 + 0.5;
-    let mut best = 0.0f32;
-    for i in 0..segs {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let len2 = dx * dx + dy * dy;
-        let (px, py) = (p.0 - a.0, p.1 - a.1);
-        let t = if len2 > 1e-12 {
-            (px * dx + py * dy) / len2
+    let a = pts[i];
+    let b = pts[(i + 1) % n];
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let (px, py) = (p.0 - a.0, p.1 - a.1);
+    let t = if len2 > 1e-12 {
+        (px * dx + py * dy) / len2
+    } else {
+        0.0
+    };
+    let len = len2.sqrt();
+    let first_open = !closed && i == 0;
+    let last_open = !closed && i == segs - 1;
+    let (dist, end) = if t < 0.0 {
+        if first_open {
+            // Past a square end: across the line, and faded over the half pixel beyond it.
+            let along = -t * len;
+            (perp(px, py, dx, dy, len), (0.5 - along).clamp(0.0, 1.0))
         } else {
-            0.0
-        };
-        let len = len2.sqrt();
-        let first_open = !closed && i == 0;
-        let last_open = !closed && i == segs - 1;
-        let (dist, end) = if t < 0.0 {
-            if first_open {
-                // Past a square end: across the line, and faded over the half pixel beyond it.
-                let along = -t * len;
-                (perp(px, py, dx, dy, len), (0.5 - along).clamp(0.0, 1.0))
-            } else {
-                ((px * px + py * py).sqrt(), 1.0)
-            }
-        } else if t > 1.0 {
-            let (qx, qy) = (p.0 - b.0, p.1 - b.1);
-            if last_open {
-                let along = (t - 1.0) * len;
-                (perp(px, py, dx, dy, len), (0.5 - along).clamp(0.0, 1.0))
-            } else {
-                ((qx * qx + qy * qy).sqrt(), 1.0)
-            }
-        } else {
-            // Inside the segment: an open end within half a pixel of the point is half covered.
-            let mut end = 1.0f32;
-            if first_open {
-                end = end.min(0.5 + t * len);
-            }
-            if last_open {
-                end = end.min(0.5 + (1.0 - t) * len);
-            }
-            (perp(px, py, dx, dy, len), end)
-        };
-        let cover = (reach - dist).clamp(0.0, 1.0) * end.clamp(0.0, 1.0);
-        best = best.max(cover);
-        if best >= 1.0 {
-            break;
+            ((px * px + py * py).sqrt(), 1.0)
         }
-    }
-    best
+    } else if t > 1.0 {
+        let (qx, qy) = (p.0 - b.0, p.1 - b.1);
+        if last_open {
+            let along = (t - 1.0) * len;
+            (perp(px, py, dx, dy, len), (0.5 - along).clamp(0.0, 1.0))
+        } else {
+            ((qx * qx + qy * qy).sqrt(), 1.0)
+        }
+    } else {
+        // Inside the segment: an open end within half a pixel of the point is half covered.
+        let mut end = 1.0f32;
+        if first_open {
+            end = end.min(0.5 + t * len);
+        }
+        if last_open {
+            end = end.min(0.5 + (1.0 - t) * len);
+        }
+        (perp(px, py, dx, dy, len), end)
+    };
+    (reach - dist).clamp(0.0, 1.0) * end.clamp(0.0, 1.0)
 }
 
 fn perp(px: f32, py: f32, dx: f32, dy: f32, len: f32) -> f32 {
@@ -437,46 +428,23 @@ fn perp(px: f32, py: f32, dx: f32, dy: f32, len: f32) -> f32 {
     }
 }
 
-/// How much of a filled polygon covers the pixel centred on `p`: inside by the even-odd rule,
-/// eased over the pixel either side of its edge.
-fn fill_cover(p: Pt, pts: &[Pt]) -> f32 {
-    let n = pts.len();
-    let mut inside = false;
-    let mut dist = f32::MAX;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        if (a.1 > p.1) != (b.1 > p.1) {
-            let x = a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0);
-            if p.0 < x {
-                inside = !inside;
-            }
-        }
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let len2 = dx * dx + dy * dy;
-        let (px, py) = (p.0 - a.0, p.1 - a.1);
-        let t = if len2 > 1e-12 {
-            ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (ex, ey) = (px - t * dx, py - t * dy);
-        dist = dist.min((ex * ex + ey * ey).sqrt());
-    }
-    if inside {
-        (0.5 + dist).min(1.0)
-    } else {
-        (0.5 - dist).max(0.0)
-    }
-}
-
 /// The shapes `ops` drawn into a picture `w` by `h` pixels whose top-left pixel is at `origin` in
 /// the shapes' coordinates: four bytes a pixel, blue first, its colour not multiplied by its alpha.
+/// Each edge is measured only at the pixels within reach of it.
 #[must_use]
 pub fn rasterise(ops: &[Op], origin: Pt, w: u32, h: u32) -> Image {
     let (wu, hu) = (w as usize, h as usize);
     // Each pixel's colour times its alpha, and its alpha.
     let mut px = vec![[0.0f32; 4]; wu * hu];
+    // The shape's cover over its box.
+    let mut cov: Vec<f32> = Vec::new();
+    let mut crossings: Vec<f32> = Vec::new();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let span = |lo: f32, hi: f32, o: f32, max: usize| {
+        let lo = ((lo - o).floor().max(0.0) as usize).min(max);
+        let hi = ((hi - o).ceil().max(0.0) as usize).min(max);
+        lo..hi
+    };
     for op in ops {
         let colour = op.colour();
         let channel = |s: u32| f32::from(u8::try_from((colour >> s) & 0xFF).unwrap_or(0)) / 255.0;
@@ -490,20 +458,95 @@ pub fn rasterise(ops: &[Op], origin: Pt, w: u32, h: u32) -> Image {
             continue;
         }
         let (x0, y0, x1, y1) = bounds(pts, grow);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let span = |lo: f32, hi: f32, o: f32, max: usize| {
-            let lo = ((lo - o).floor().max(0.0) as usize).min(max);
-            let hi = ((hi - o).ceil().max(0.0) as usize).min(max);
-            lo..hi
+        let (xs, ys) = (span(x0, x1, origin.0, wu), span(y0, y1, origin.1, hu));
+        if xs.is_empty() || ys.is_empty() {
+            continue;
+        }
+        let (bw, bh) = (xs.len(), ys.len());
+        cov.clear();
+        #[allow(clippy::cast_precision_loss)]
+        let centre = |x: usize, y: usize| (origin.0 + x as f32 + 0.5, origin.1 + y as f32 + 0.5);
+        // The pixels of the shape's box within `by` of the box `lo`..`hi`, a pixel to spare.
+        let near = |lo: Pt, hi: Pt, by: f32| {
+            let sx = span(lo.0 - by - 1.0, hi.0 + by + 1.0, origin.0, wu);
+            let sy = span(lo.1 - by - 1.0, hi.1 + by + 1.0, origin.1, hu);
+            (
+                sx.start.max(xs.start)..sx.end.min(xs.end),
+                sy.start.max(ys.start)..sy.end.min(ys.end),
+            )
         };
-        for y in span(y0, y1, origin.1, hu) {
-            for x in span(x0, x1, origin.0, wu) {
-                #[allow(clippy::cast_precision_loss)]
-                let at = (origin.0 + x as f32 + 0.5, origin.1 + y as f32 + 0.5);
-                let cover = match &s {
-                    Shape::Stroke { pts, closed, width } => stroke_cover(at, pts, *closed, *width),
-                    Shape::Fill(pts) => fill_cover(at, pts),
-                };
+        match &s {
+            Shape::Stroke { pts, closed, width } => {
+                cov.resize(bw * bh, 0.0);
+                let n = pts.len();
+                let segs = if *closed { n } else { n - 1 };
+                let reach = width * 0.5 + 0.5;
+                for i in 0..segs {
+                    let (pa, pb) = (pts[i], pts[(i + 1) % n]);
+                    let lo = (pa.0.min(pb.0), pa.1.min(pb.1));
+                    let hi = (pa.0.max(pb.0), pa.1.max(pb.1));
+                    let (sx, sy) = near(lo, hi, reach);
+                    for y in sy {
+                        for x in sx.clone() {
+                            let c = seg_cover(centre(x, y), pts, i, *closed, reach);
+                            let d = &mut cov[(y - ys.start) * bw + (x - xs.start)];
+                            *d = d.max(c);
+                        }
+                    }
+                }
+            }
+            Shape::Fill(pts) => {
+                // The distance to the nearest edge, measured only near the edges.
+                cov.resize(bw * bh, f32::MAX);
+                let n = pts.len();
+                for i in 0..n {
+                    let (pa, pb) = (pts[i], pts[(i + 1) % n]);
+                    let lo = (pa.0.min(pb.0), pa.1.min(pb.1));
+                    let hi = (pa.0.max(pb.0), pa.1.max(pb.1));
+                    let (sx, sy) = near(lo, hi, 0.5);
+                    let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                    let len2 = dx * dx + dy * dy;
+                    for y in sy {
+                        for x in sx.clone() {
+                            let p = centre(x, y);
+                            let (px, py) = (p.0 - pa.0, p.1 - pa.1);
+                            let t = if len2 > 1e-12 {
+                                ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let (ex, ey) = (px - t * dx, py - t * dy);
+                            let d = &mut cov[(y - ys.start) * bw + (x - xs.start)];
+                            *d = d.min((ex * ex + ey * ey).sqrt());
+                        }
+                    }
+                }
+                // Inside by the even-odd rule, row by row.
+                for y in ys.clone() {
+                    let py = centre(0, y).1;
+                    crossings.clear();
+                    for i in 0..n {
+                        let (pa, pb) = (pts[i], pts[(i + 1) % n]);
+                        if (pa.1 > py) != (pb.1 > py) {
+                            crossings.push(pa.0 + (py - pa.1) / (pb.1 - pa.1) * (pb.0 - pa.0));
+                        }
+                    }
+                    for x in xs.clone() {
+                        let p = centre(x, y);
+                        let inside = crossings.iter().filter(|&&cx| p.0 < cx).count() % 2 == 1;
+                        let d = &mut cov[(y - ys.start) * bw + (x - xs.start)];
+                        *d = if inside {
+                            (0.5 + *d).min(1.0)
+                        } else {
+                            (0.5 - *d).max(0.0)
+                        };
+                    }
+                }
+            }
+        }
+        for y in ys.clone() {
+            for x in xs.clone() {
+                let cover = cov[(y - ys.start) * bw + (x - xs.start)];
                 if cover <= 0.0 {
                     continue;
                 }
@@ -642,6 +685,31 @@ pub fn fingerprint(ops: &[Op], at: Rect) -> u64 {
     h
 }
 
+impl Op {
+    /// The shape's colour.
+    fn colour_mut(&mut self) -> &mut Argb {
+        match self {
+            Self::Line { colour, .. }
+            | Self::Polyline { colour, .. }
+            | Self::Fill { colour, .. }
+            | Self::Disc { colour, .. }
+            | Self::Ring { colour, .. }
+            | Self::Frame { colour, .. }
+            | Self::Box { colour, .. } => colour,
+        }
+    }
+}
+
+/// How a picture's shapes take the art's scheme.
+#[derive(Debug, Clone, Copy)]
+pub enum Recolour<'k> {
+    /// Each shape's colour recoloured, but for these (by their colour, any alpha), which are
+    /// the scheme's own already.
+    Keeping(&'k [Argb]),
+    /// Drawn in the shapes' own colours.
+    AsIs,
+}
+
 /// A vector picture kept as one of the art's pictures: drawn again only when its shapes or its
 /// place change, into the same picture.
 #[derive(Debug, Default)]
@@ -654,7 +722,7 @@ pub struct Picture {
 
 impl Picture {
     /// The shapes `ops` (in screen pixels) drawn over the whole pixels of `at`, which they are cut
-    /// to. Nothing is drawn where `at` is empty.
+    /// to, in the art's scheme. Nothing is drawn where `at` is empty.
     pub fn draw(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect) {
         let x0 = at.x.floor();
         let y0 = at.y.floor();
@@ -663,57 +731,61 @@ impl Picture {
             return;
         }
         let at = Rect::new(x0, y0, w, h);
-        let art_id = std::ptr::from_ref(p.art) as usize;
-        let print = fingerprint(ops, at);
-        let tex = match self.tex {
-            Some((tex, art)) if art == art_id => {
-                if print != self.drawn {
-                    p.art
-                        .replace_image(tex, rasterise(ops, (x0, y0), whole(w), whole(h)));
-                }
-                tex
-            }
-            _ => {
-                let tex = p
-                    .art
-                    .add_image(rasterise(ops, (x0, y0), whole(w), whole(h)));
-                self.tex = Some((tex, art_id));
-                tex
-            }
-        };
-        self.drawn = print;
-        Self::show(p, tex, at);
+        self.keep(p, ops, (x0, y0), at, Recolour::Keeping(&[]));
     }
 
-    /// The shapes `ops`, given from the top-left of the whole pixel `at` starts in, drawn there:
-    /// moved, the picture is drawn again only when its shapes or its size change.
+    /// The shapes `ops`, given from the top-left of the whole pixel `at` starts in, drawn there in
+    /// the art's scheme: moved, the picture is drawn again only when its shapes or its size change.
     pub fn draw_local(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect) {
+        self.draw_local_as(p, ops, at, Recolour::Keeping(&[]));
+    }
+
+    /// [`Self::draw_local`], its shapes taking the scheme as `how` says.
+    pub fn draw_local_as(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect, how: Recolour<'_>) {
         let x0 = at.x.floor();
         let y0 = at.y.floor();
         let (w, h) = ((at.right().ceil() - x0), (at.bottom().ceil() - y0));
         if w < 1.0 || h < 1.0 || ops.is_empty() {
             return;
         }
+        self.keep(p, ops, (0.0, 0.0), Rect::new(x0, y0, w, h), how);
+    }
+
+    /// The picture of `ops` from `origin` the size of `at`, made again only when they change, and
+    /// shown over `at`.
+    fn keep(&mut self, p: &mut Painter<'_>, ops: &[Op], origin: Pt, at: Rect, how: Recolour<'_>) {
+        let size = Rect::new(origin.0, origin.1, at.w, at.h);
+        let print = fingerprint(ops, size) ^ u64::from(matches!(how, Recolour::AsIs));
         let art_id = std::ptr::from_ref(p.art) as usize;
-        let print = fingerprint(ops, Rect::new(0.0, 0.0, w, h));
+        let scheme = p.art.scheme().copied();
+        let made = || match (how, scheme) {
+            (Recolour::Keeping(kept), Some(s)) => {
+                let mut ops = ops.to_vec();
+                for op in &mut ops {
+                    let c = op.colour_mut();
+                    if !kept.iter().any(|k| (k ^ *c) & 0x00FF_FFFF == 0) {
+                        *c = s.recolour(*c);
+                    }
+                }
+                rasterise(&ops, origin, whole(at.w), whole(at.h))
+            }
+            _ => rasterise(ops, origin, whole(at.w), whole(at.h)),
+        };
         let tex = match self.tex {
             Some((tex, art)) if art == art_id => {
                 if print != self.drawn {
-                    p.art
-                        .replace_image(tex, rasterise(ops, (0.0, 0.0), whole(w), whole(h)));
+                    p.art.replace_image(tex, made());
                 }
                 tex
             }
             _ => {
-                let tex = p
-                    .art
-                    .add_image(rasterise(ops, (0.0, 0.0), whole(w), whole(h)));
+                let tex = p.art.add_image(made());
                 self.tex = Some((tex, art_id));
                 tex
             }
         };
         self.drawn = print;
-        Self::show(p, tex, Rect::new(x0, y0, w, h));
+        Self::show(p, tex, at);
     }
 
     fn show(p: &mut Painter<'_>, tex: TexId, at: Rect) {
@@ -737,6 +809,122 @@ fn whole(v: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How much of a stroke `width` wide along the points covers the pixel centred on `p`.
+    fn stroke_cover(p: Pt, pts: &[Pt], closed: bool, width: f32) -> f32 {
+        let n = pts.len();
+        let segs = if closed { n } else { n - 1 };
+        let reach = width * 0.5 + 0.5;
+        let mut best = 0.0f32;
+        for i in 0..segs {
+            best = best.max(seg_cover(p, pts, i, closed, reach));
+            if best >= 1.0 {
+                break;
+            }
+        }
+        best
+    }
+
+    /// How much of a filled polygon covers the pixel centred on `p`, by the even-odd rule.
+    fn fill_cover(p: Pt, pts: &[Pt]) -> f32 {
+        let n = pts.len();
+        let mut inside = false;
+        let mut dist = f32::MAX;
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            if (a.1 > p.1) != (b.1 > p.1) {
+                let x = a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0);
+                if p.0 < x {
+                    inside = !inside;
+                }
+            }
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = dx * dx + dy * dy;
+            let (px, py) = (p.0 - a.0, p.1 - a.1);
+            let t = if len2 > 1e-12 {
+                ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (ex, ey) = (px - t * dx, py - t * dy);
+            dist = dist.min((ex * ex + ey * ey).sqrt());
+        }
+        if inside {
+            (0.5 + dist).min(1.0)
+        } else {
+            (0.5 - dist).max(0.0)
+        }
+    }
+
+    /// The rasteriser as it was: every edge tested at every pixel of each shape's box. What
+    /// [`rasterise`] must match.
+    fn rasterise_reference(ops: &[Op], origin: Pt, w: u32, h: u32) -> Image {
+        let (wu, hu) = (w as usize, h as usize);
+        // Each pixel's colour times its alpha, and its alpha.
+        let mut px = vec![[0.0f32; 4]; wu * hu];
+        for op in ops {
+            let colour = op.colour();
+            let channel =
+                |s: u32| f32::from(u8::try_from((colour >> s) & 0xFF).unwrap_or(0)) / 255.0;
+            let (r, g, b, a) = (channel(16), channel(8), channel(0), channel(24));
+            let s = shape(op);
+            let (pts, grow) = match &s {
+                Shape::Stroke { pts, width, .. } => (pts, width * 0.5 + 1.0),
+                Shape::Fill(pts) => (pts, 1.0),
+            };
+            if pts.is_empty() {
+                continue;
+            }
+            let (x0, y0, x1, y1) = bounds(pts, grow);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let span = |lo: f32, hi: f32, o: f32, max: usize| {
+                let lo = ((lo - o).floor().max(0.0) as usize).min(max);
+                let hi = ((hi - o).ceil().max(0.0) as usize).min(max);
+                lo..hi
+            };
+            for y in span(y0, y1, origin.1, hu) {
+                for x in span(x0, x1, origin.0, wu) {
+                    #[allow(clippy::cast_precision_loss)]
+                    let at = (origin.0 + x as f32 + 0.5, origin.1 + y as f32 + 0.5);
+                    let cover = match &s {
+                        Shape::Stroke { pts, closed, width } => {
+                            stroke_cover(at, pts, *closed, *width)
+                        }
+                        Shape::Fill(pts) => fill_cover(at, pts),
+                    };
+                    if cover <= 0.0 {
+                        continue;
+                    }
+                    let sa = a * cover;
+                    let d = &mut px[y * wu + x];
+                    let keep = 1.0 - sa;
+                    *d = [
+                        r * sa + d[0] * keep,
+                        g * sa + d[1] * keep,
+                        b * sa + d[2] * keep,
+                        sa + d[3] * keep,
+                    ];
+                }
+            }
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        let mut bgra = Vec::with_capacity(wu * hu * 4);
+        for p in px {
+            if p[3] <= 0.0 {
+                bgra.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let un = |c: f32| byte(c / p[3]);
+                bgra.extend_from_slice(&[un(p[2]), un(p[1]), un(p[0]), byte(p[3])]);
+            }
+        }
+        Image {
+            width: w,
+            height: h,
+            bgra,
+        }
+    }
 
     fn alpha(img: &Image, x: u32, y: u32) -> u8 {
         img.pixel(x, y)[3]
@@ -837,5 +1025,56 @@ mod tests {
         b.clear();
         b.add_circle_filled((4.5, 4.0), 2.0, WHITE, 12);
         assert_ne!(fingerprint(&a.ops, at), fingerprint(&b.ops, at));
+    }
+
+    /// The fast rasteriser draws every pixel as the reference one does.
+    #[test]
+    fn the_fast_rasteriser_matches_the_reference() {
+        let mut c = Canvas::new();
+        c.add_rect_filled((1.3, 2.0), (90.0, 61.5), 0xE012_2030, 8.0);
+        c.add_rect((1.3, 2.0), (90.0, 61.5), 0xFF80_7060, 8.0, 1.0);
+        c.add_line((3.0, 4.5), (80.0, 4.5), 0x0DFF_FFFF, 1.0);
+        c.add_line((10.2, 50.0), (30.7, 12.1), WHITE, 2.4);
+        c.add_circle((40.0, 30.0), 12.0, 0xFFD8_B860, 24, 1.5);
+        for i in 0..4u8 {
+            c.add_circle_filled(
+                (60.0, 30.0),
+                9.0 * (1.0 - f32::from(i) * 0.2),
+                0x30E0_A046,
+                24,
+            );
+        }
+        c.add_concave_poly_filled(
+            &[
+                (20.0, 20.0),
+                (28.0, 20.0),
+                (30.5, 30.0),
+                (32.0, 20.0),
+                (40.0, 20.0),
+                (30.0, 40.3),
+            ],
+            0xFFFF_D878,
+        );
+        c.add_polyline(
+            &[(5.0, 55.0), (20.0, 40.0), (35.0, 58.0), (50.0, 41.0)],
+            0xC0A8_C860,
+            false,
+            1.7,
+        );
+        c.add_polyline(
+            &[(65.0, 45.0), (85.0, 45.0), (75.0, 58.0)],
+            0xFFFF_FFFF,
+            true,
+            1.0,
+        );
+        for (origin, w, h) in [
+            ((0.0, 0.0), 96, 64),
+            ((-3.25, 1.5), 80, 70),
+            ((20.0, 10.0), 30, 30),
+        ] {
+            let fast = rasterise(&c.ops, origin, w, h);
+            let reference = rasterise_reference(&c.ops, origin, w, h);
+            assert!(fast.bgra == reference.bgra, "{origin:?}");
+        }
     }
 }

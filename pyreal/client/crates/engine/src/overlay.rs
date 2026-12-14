@@ -653,6 +653,7 @@ impl Overlay {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         for (level, bytes) in levels.iter().enumerate() {
             let level = u32::try_from(level).unwrap_or(0);
@@ -1026,6 +1027,7 @@ impl Overlay {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let v = t.create_view(&Default::default());
             self.target = Some((t, v));

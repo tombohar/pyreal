@@ -31,6 +31,7 @@ macro_rules! for_each_message {
                 admin::DddInterrogationResponse, $crate::admin::DddInterrogationResponse, auto, skip, both;
                 admin::DddBeginDdd, $crate::admin::DddBeginDdd, auto, 0, skip;
                 admin::DddData, $crate::admin::DddData, auto, 0, skip;
+                admin::DddDataPart, $crate::admin::DddDataPart, auto, 0, skip;
                 admin::DddRequestData, $crate::admin::DddRequestData, auto, skip, skip;
                 admin::DddError, $crate::admin::DddError, auto, 0, skip;
                 admin::CharacterRequestPing, $crate::admin::CharacterRequestPing, auto, skip, skip;
@@ -46,10 +47,19 @@ macro_rules! for_each_message {
                 admin::ExtensionOffer, $crate::admin::ExtensionOffer, auto, 0, skip;
                 admin::RecipeQuery, $crate::admin::RecipeQuery, auto, skip, skip;
                 admin::RecipeAnswer, $crate::admin::RecipeAnswer, auto, 0, skip;
-                extensions::DerethExtensions, $crate::extensions::DerethExtensions, auto, 0, skip;
+                extensions::PyVersion, $crate::extensions::PyVersion, auto, 0, skip;
+                extensions::PyExtensions, $crate::extensions::PyExtensions, auto, 0, skip;
                 extensions::AiFellows, $crate::extensions::AiFellows, auto, 0, skip;
                 extensions::Waypoint, $crate::extensions::Waypoint, auto, 0, skip;
                 extensions::JournalEntry, $crate::extensions::JournalEntry, auto, 0, skip;
+                extensions::QuestTimers, $crate::extensions::QuestTimers, auto, 0, skip;
+                extensions::AutomationStatus, $crate::extensions::AutomationStatus, auto, 0, skip;
+                extensions::CharacterLooks, $crate::extensions::CharacterLooks, auto, 0, skip;
+                extensions::Healths, $crate::extensions::Healths, auto, 0, skip;
+                extensions::HealthWatch, $crate::extensions::HealthWatch, auto, 0, skip;
+                extensions::DamageDealt, $crate::extensions::DamageDealt, auto, 0, skip;
+                extensions::LootAll, $crate::extensions::LootAll, auto, 0, skip;
+                extensions::LootAllResult, $crate::extensions::LootAllResult, auto, 0, skip;
                 admin::CharacterRemoveFromPlayerConsentList, $crate::admin::CharacterRemoveFromPlayerConsentList, auto, skip, skip;
                 admin::CharacterAddPlayerPermission, $crate::admin::CharacterAddPlayerPermission, auto, skip, skip;
                 admin::CharacterRemovePlayerPermission, $crate::admin::CharacterRemovePlayerPermission, auto, skip, skip;

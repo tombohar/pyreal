@@ -45,13 +45,13 @@ pub const ALL: &[Scenario] = &[
         run: reads_wait_for_the_loot_run,
     },
     Scenario {
-        name: "buffs-wait-for-near-corpses",
-        about: "A round of buffs comes due, none running out within a minute, as six corpses near are looted: no buff is cast until the last is looted, and the round goes within 30 s after.",
+        name: "buffs-go-before-near-corpses",
+        about: "A round of buffs comes due as six corpses near are looted: the round goes first, as RynthAi's arbiter puts buffing ahead of looting, and the six corpses are looted after.",
         features: &[F::SelfBuff, F::Loot],
         activities: &[A::AutoBuff, A::AutoLoot],
         rows: &[],
         gap: None,
-        run: buffs_wait_for_near_corpses,
+        run: buffs_go_before_near_corpses,
     },
     Scenario {
         name: "unseen-monster-behind-a-wall-is-no-fight",
@@ -128,7 +128,7 @@ fn post(name: &str) -> MobSpec {
 
 fn fight_outranks_a_begun_corpse(pace: &Pace) -> Report {
     let mut spec = fighter("fight-outranks-a-begun-corpse");
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let mut sim = Sim::new(pace, spec);
     stranger_corpse(&mut sim, 2.0, 0.0, 6);
     sim.run_for(3.0);
@@ -186,7 +186,7 @@ fn fight_outranks_a_begun_corpse(pace: &Pace) -> Report {
 
 fn struck_mid_walk_fights(pace: &Pace) -> Report {
     let mut spec = fighter("struck-mid-walk-fights");
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let mut sim = Sim::new(pace, spec);
     stranger_corpse(&mut sim, 15.0, 0.0, 1);
     sim.run_for(3.0);
@@ -278,7 +278,7 @@ fn worn_items() -> Vec<ScriptedObject> {
 
 fn reads_wait_for_the_loot_run(pace: &Pace) -> Report {
     let mut spec = fighter("reads-wait-for-the-loot-run");
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let worn = worn_items();
     let ids: Vec<u32> = worn.iter().map(|o| o.id).collect();
     spec.objects.extend(worn);
@@ -357,10 +357,10 @@ fn reads_wait_for_the_loot_run(pace: &Pace) -> Report {
 /// Two armor spells, cast on oneself and timed by the engine from its own casts.
 const ARMOR_SPELLS: [(u32, &str); 2] = [(0x0E31, "Impenetrability I"), (0x0E32, "Piercing Bane I")];
 
-fn buffs_wait_for_near_corpses(pace: &Pace) -> Report {
-    let mut spec = mage("buffs-wait-for-near-corpses", 300.0);
+fn buffs_go_before_near_corpses(pace: &Pace) -> Report {
+    let mut spec = mage("buffs-go-before-near-corpses", 300.0);
     spec.prepare = Some(|r| r.with_armor_spells(&ARMOR_SPELLS));
-    let mut files = loot_files("loot_from = \"all corpses\"\n");
+    let mut files = loot_files("rynth_loot_from = \"all corpses\"\n");
     files.push((
         "auto-buff.toml".into(),
         "profile = \"Armor\"\n[[profiles]]\nname = \"Armor\"\nfamilies = [\"Impenetrability\", \"Piercing Bane\"]\n".into(),
@@ -427,7 +427,6 @@ fn buffs_wait_for_near_corpses(pace: &Pace) -> Report {
         .filter(|l| l.text.starts_with("Auto-Loot: Took"))
         .map(super::report::Logged::at)
         .fold(0.0_f64, f64::max);
-    sim.run_for(40.0);
     let early: Vec<String> = sim
         .sent_at
         .iter()
@@ -435,29 +434,16 @@ fn buffs_wait_for_near_corpses(pace: &Pace) -> Report {
         .map(|(t, l)| format!("{t:.1} {l}"))
         .collect();
     sim.check(
-        "no buff is cast until the last corpse is looted",
-        early.is_empty(),
-        format!("loot run {loot_from:.1} to {ended:.1}: {early:?}"),
-    );
-    let after = sim
-        .sent_at
-        .iter()
-        .find(|(t, l)| *t >= ended && is_buff(l))
-        .map(|(t, _)| *t);
-    sim.check(
-        "the round goes within 30 s after",
-        after.is_some_and(|t| t - ended <= 30.0),
-        format!(
-            "first cast at {after:?}, loot done at {ended:.1}: {}",
-            sim.log_tail(8)
-        ),
+        "the round goes before the last corpse is looted",
+        !early.is_empty(),
+        format!("loot run {loot_from:.1} to {ended:.1}: {}", sim.log_tail(8)),
     );
     sim.finish()
 }
 
 fn unseen_monster_behind_a_wall_is_no_fight(pace: &Pace) -> Report {
     let mut spec = mage("unseen-monster-behind-a-wall-is-no-fight", 300.0);
-    let mut files = loot_files("loot_from = \"all corpses\"\n");
+    let mut files = loot_files("rynth_loot_from = \"all corpses\"\n");
     files.push((
         "auto-combat.toml".into(),
         "[[monster]]\nname = \"Penned Mosswart\"\npriority = -1\n".into(),
@@ -511,7 +497,7 @@ fn unseen_monster_behind_a_wall_is_no_fight(pace: &Pace) -> Report {
 
 fn loot_starves_after_8_seconds(pace: &Pace) -> Report {
     let mut spec = mage("loot-starves-after-8-seconds", 300.0);
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let mut sim = Sim::new(pace, spec);
     let target = sim.spawn_near(&post("Training Golem"), 15.0, 0.0);
     stranger_corpse(&mut sim, -3.0, 0.0, 1);

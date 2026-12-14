@@ -1,21 +1,27 @@
-//! The RynthAi Settings window: RynthAi's Settings panel (RynthCore's `SettingsFace`, over its
+//! The RynthSuite Settings window: RynthAi's Settings panel (RynthCore's `SettingsFace`, over its
 //! `SettingsSchema`) ported as it is, with a row for every setting RynthAi has, in its order, with
 //! its label, tooltip, kind, range, default and the condition that shows it.
 //!
 //! A row is either **ported**, bound to a Pyreal setting that it reads and writes live, or
 //! **not ported yet**: drawn as RynthAi draws it, greyed, unclickable, with a badge at its right
 //! end and a tooltip saying what Pyreal is missing, so the window is also the map of what is left
-//! to build. [`ports`] is the one table that says which is which and why.
+//! to build. [`ports`] is the one table that says which is which and why. Builds without the
+//! `rynth-unported` feature (stable releases) leave the unported rows and the counts out.
 //!
 //! The panel only draws and asks. Where a setting already has a window of its own it reads that
 //! window's view and asks what that window asks (the dashboard's ranges and Auto-Heal lines, Where
-//! to Hunt, Auto-Loot's row, the feature switches, Staying Safe). A setting only the engine holds
-//! is not ported yet: its row is greyed and says so.
+//! to Hunt, Auto-Loot's row, the feature switches, Staying Safe, Pyreal's own options). A setting
+//! only the engine holds is read from [`AutomationView::knobs`] and asked for by its name
+//! ([`AutomationRequest::Knob`]).
+//!
+//! [`AutomationView::knobs`]: crate::ui::panels::automation::AutomationView::knobs
+//! [`AutomationRequest::Knob`]: crate::ui::panels::automation::AutomationRequest::Knob
 
 pub mod audit;
 mod bind;
 mod draw;
 mod frame;
+mod hotkeys;
 pub mod ports;
 pub mod schema;
 
@@ -28,9 +34,25 @@ use crate::draw::Rect;
 use crate::ui::game::GameState;
 use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
+use crate::ui::Outcome;
 
-pub use bind::Bind;
+pub use bind::{
+    gate_of, Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press, HUD_ELEMENTS,
+    LAYOUT_OPEN, LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
+};
 pub use ports::{Gap, Port, Status};
+
+/// The tab with the hotkeys editor, which `/rc hotkeys` opens.
+pub const HOTKEYS_TAB: &str = "Hotkeys";
+
+/// What a row asked of the HUD's layout, carried out by the interface after the windows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HudAsk {
+    /// Keep the layout as it stands and close the HUD Layout window.
+    Keep,
+    /// Give the element of this name this size.
+    Size(&'static str, f32),
+}
 
 /// A value of a setting as the window holds it.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,12 +107,10 @@ pub enum Kind {
     Button {
         caption: &'static str,
     },
-    /// RynthAi's hotkeys editor.
-    Hotkeys,
-    /// RynthAi's server list.
-    Server,
     /// RynthAi's trace categories.
     Trace,
+    /// RynthCore's hotkeys editor (the Hotkeys tab).
+    Hotkeys,
 }
 
 /// When a row is drawn: RynthAi re-evaluates this every frame. A row whose value another row
@@ -122,7 +142,22 @@ pub struct Row {
 }
 
 impl Row {
-    const fn new(id: &'static str, kind: Kind, label: &'static str, tip: &'static str, when: Cond) -> Self {
+    pub const fn hotkeys(
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        when: Cond,
+    ) -> Self {
+        Self::new(id, Kind::Hotkeys, label, tip, when)
+    }
+
+    const fn new(
+        id: &'static str,
+        kind: Kind,
+        label: &'static str,
+        tip: &'static str,
+        when: Cond,
+    ) -> Self {
         Self {
             id,
             kind,
@@ -245,15 +280,12 @@ impl Row {
         Self::new(id, Kind::Button { caption }, label, tip, when)
     }
 
-    pub const fn hotkeys(id: &'static str, label: &'static str, tip: &'static str, when: Cond) -> Self {
-        Self::new(id, Kind::Hotkeys, label, tip, when)
-    }
-
-    pub const fn server(id: &'static str, label: &'static str, tip: &'static str, when: Cond) -> Self {
-        Self::new(id, Kind::Server, label, tip, when)
-    }
-
-    pub const fn trace(id: &'static str, label: &'static str, tip: &'static str, when: Cond) -> Self {
+    pub const fn trace(
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        when: Cond,
+    ) -> Self {
         Self::new(id, Kind::Trace, label, tip, when)
     }
 
@@ -297,9 +329,12 @@ pub fn tabs() -> &'static [Tab] {
 
 /// The setting rows (what the totals count) of every tab.
 pub fn setting_rows() -> impl Iterator<Item = (&'static Tab, &'static Row)> {
-    tabs()
-        .iter()
-        .flat_map(|t| t.rows.iter().filter(|r| r.is_setting()).map(move |r| (t, r)))
+    tabs().iter().flat_map(|t| {
+        t.rows
+            .iter()
+            .filter(|r| r.is_setting())
+            .map(move |r| (t, r))
+    })
 }
 
 /// A box being typed into.
@@ -333,6 +368,13 @@ pub struct RynthSettingsPanel {
     pub controls: Vec<(String, Rect)>,
     /// Every line of text the window and its tooltips showed this frame, for tests.
     pub texts: Vec<String>,
+    /// The sizes of the HUD elements the window changes ([`HUD_ELEMENTS`]), told by the
+    /// interface each frame.
+    pub hud_sizes: HashMap<&'static str, f32>,
+    /// What the rows asked of the HUD's layout, for the interface to take.
+    pub hud_asks: Vec<HudAsk>,
+    /// The eight colours Pyreal's Theme draws in the scheme in use, as of the last frame drawn.
+    pub scheme_colours: Option<pyreal_rynthai_panel::theme::Custom>,
 }
 
 impl RynthSettingsPanel {
@@ -358,7 +400,10 @@ impl RynthSettingsPanel {
 
     /// The tab asked for by its name, if there is one.
     pub fn show_tab(&mut self, name: &str) -> bool {
-        match tabs().iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
+        match tabs()
+            .iter()
+            .position(|t| t.name.eq_ignore_ascii_case(name))
+        {
             Some(i) => {
                 self.tab = i;
                 self.scroll = 0.0;
@@ -379,6 +424,13 @@ pub(super) struct Data {
     /// Lists whose items come from the engine.
     pub items: HashMap<&'static str, Vec<String>>,
     pub pinned: Vec<Setting>,
+    /// What isn't ported yet is drawn, greyed, with its counts; otherwise it is left out.
+    pub unported: bool,
+    /// Pyreal's own key bindings, each key with what it does, where they can be read: what the
+    /// hotkeys editor warns a key takes from the game.
+    pub game_keys: Option<Vec<(crate::ui::hotkeys::KeyCombo, String)>>,
+    /// The loaded meta's states, for Set the meta state.
+    pub meta_states: Vec<String>,
 }
 
 impl Data {
@@ -418,37 +470,49 @@ impl Data {
 }
 
 impl Windows {
-    /// The RynthAi Settings window's body.
+    /// The RynthSuite Settings window's body.
     pub(super) fn rynth_settings_window(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
         body: Rect,
+        out: &mut Outcome,
     ) {
+        let pyreal =
+            pyreal_rynthai_panel::theme::Theme::pyreal(ctx.colours.text(), ctx.colours.dim());
+        self.rynth_settings.scheme_colours = Some(pyreal.shown(p.art));
         let data = self.rynth_data(state);
+        let size = self.rynthai.state.prefs.size;
         let panel = &mut self.rynth_settings;
+        let hk = &mut self.hotkeys;
         panel.controls.clear();
         panel.texts.clear();
-        let theme = pyreal_rynthai_panel::theme::Theme::of(p.art.palette(), ctx);
+        let theme =
+            pyreal_rynthai_panel::theme::Theme::of(ctx, self.options_page.rynth_colours.custom());
         let mut pen = draw::Pen {
-            p,
-            ctx,
-            t: theme,
+            ui: pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme),
             s: panel,
+            hk,
             data: &data,
             asks: Vec::new(),
-            tip: None,
         };
         pen.frame(body);
-        let (asks, tip) = (pen.asks, pen.tip);
+        let draw::Pen { ui, s, asks, .. } = pen;
+        let (controls, texts, tip) = ui.finish();
+        s.controls.extend(controls);
+        s.texts.extend(texts);
+        if let Some((title, lines)) = &tip {
+            s.texts.push(title.clone());
+            s.texts.extend(lines.iter().cloned());
+        }
         if self.tip.is_none() {
             self.tip = tip;
         }
         let now = ctx.time;
         for ask in asks {
             match ask {
-                draw::Ask::Set(id, val) => self.rynth_write(state, id, val),
+                draw::Ask::Set(id, val) => self.rynth_write(state, id, &val, now, out),
                 draw::Ask::Open(id) => self.open(id, now),
                 draw::Ask::Pin(setting) => {
                     let pinned = &mut self.rynthai.state.prefs.pinned;
@@ -467,6 +531,12 @@ impl Windows {
     #[must_use]
     pub fn rynth_live(&self, state: &GameState) -> HashMap<&'static str, Val> {
         bind::data(self, state).live
+    }
+
+    /// Why each held row is held, by its id.
+    #[must_use]
+    pub fn rynth_held(&self, state: &GameState) -> HashMap<&'static str, String> {
+        bind::data(self, state).held
     }
 
     /// What the window shows rows from this frame.

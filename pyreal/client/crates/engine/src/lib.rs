@@ -63,6 +63,7 @@ pub mod camera;
 pub mod cells;
 pub mod clouds;
 pub mod cover;
+pub mod diagnose;
 pub mod dlss;
 pub mod drawn;
 pub mod drift;
@@ -91,8 +92,10 @@ pub mod landmarks;
 pub mod later_models;
 pub mod later_rooms;
 pub mod materials;
+pub mod memory;
 pub mod metalfx;
 pub mod model_ground;
+pub mod ooze;
 pub mod overlay;
 pub mod pack;
 pub mod particles;
@@ -112,20 +115,25 @@ pub mod shore;
 pub mod skin;
 pub mod sky;
 pub mod snow;
+pub mod snowed;
 pub mod sparks;
 pub mod spell_acid;
+pub mod spell_armor;
 pub mod spell_blade;
 pub mod spell_fire;
 pub mod spell_force;
 pub mod spell_frost;
 pub mod spell_haze;
 pub mod spell_lightning;
+pub mod spell_marks;
 pub mod spell_ring;
+pub mod spell_sigil;
 pub mod stream;
 pub mod temporal;
 pub mod terrain;
 pub mod vendor_scale;
 pub mod water;
+pub mod wear_patterns;
 pub mod weather;
 pub mod webs;
 pub mod wind;
@@ -190,8 +198,9 @@ pub struct Engine {
     pub clearings: Vec<glam::Vec3>,
     /// The loaded area's land field, when an area is loaded.
     pub land: Option<land::LandField>,
-    /// Where the snowy land's share was last worked out, and what it was.
-    snow_share_at: Option<(glam::Vec3, u32, f32)>,
+    /// Where the snowy land's share was last worked out, what it was, and whether the land held
+    /// any snow.
+    snow_share_at: Option<(glam::Vec3, u32, f32, bool)>,
     /// The scripted objects and their particles.
     pub particles: particles::Particles,
     /// The flames drawn where objects burn.
@@ -284,9 +293,10 @@ impl Engine {
         };
     }
 
-    /// Takes the placed world out (instances, ground, rooms, far terrain, lamps, land, particles'
-    /// hosts), keeping the meshes, pictures and materials loaded and the sky: an area is loaded
-    /// again from nothing, round another centre, and finds its meshes there.
+    /// Takes the placed world out (instances, ground, rooms, far terrain, lamps, land, models'
+    /// water and ground, particles' hosts), keeping the meshes, pictures and materials loaded and
+    /// the sky: an area is loaded again from nothing, round another centre, and finds its meshes
+    /// there.
     pub fn clear_world(&mut self, loader: &mut world::AssetLoader) {
         self.scene.clear_world();
         loader.clear_world();
@@ -300,11 +310,15 @@ impl Engine {
         self.bodies.clear();
         self.umbrae.clear();
         self.clearings.clear();
+        self.model_water.clear();
+        self.model_ground.clear();
+        self.model_ground_grid.0 = None;
         self.land = None;
         self.renderer.trails.clear();
         self.particles.hosts.clear();
         self.particles.external.clear();
         self.snow_share_at = None;
+        self.renderer.shelter_kept = None;
         self.renderer.water.sim = water::Sim::default();
         self.renderer.water.area = None;
         self.renderer.temporal.reset();
@@ -332,6 +346,7 @@ impl Engine {
             p.at += delta;
         }
         self.snow_share_at = None;
+        self.renderer.shelter_kept = None;
         let by = pyreal_primitives::Vec3::new(delta.x, delta.y, delta.z);
         for h in &mut self.particles.hosts {
             h.frame.origin = pyreal_primitives::Vec3::new(
@@ -595,7 +610,8 @@ impl Engine {
             kept.to_mut().extend(fire_lamps);
         }
         // The client lights from the dats' own places, not the flames a light is drawn at; the
-        // physical look does so in rooms, where the flame is on the wall.
+        // physical look does so in rooms, where the flame is on the wall, unless that place is
+        // past the room's walls (a torch's stand-in place behind it): there its flame lights.
         if kept
             .iter()
             .any(|l| l.client.is_some() && (!physical || l.cell != 0))
@@ -606,12 +622,18 @@ impl Engine {
                     continue;
                 }
                 if let Some(at) = l.client.take() {
+                    let room = if physical {
+                        cells.room_near(l.cell, at)
+                    } else {
+                        Some(cells.cell_near(l.cell, at))
+                    };
+                    let Some(room) = room else { continue };
                     // Its flicker's seed stays its flame's.
                     if l.seed == 0 {
                         l.seed = flames::seed_of(l.position);
                     }
                     l.position = at;
-                    l.cell = cells.cell_near(l.cell, at);
+                    l.cell = room;
                 }
             }
         }
@@ -637,24 +659,24 @@ impl Engine {
                 Some((v.min, v.max))
             })
             .collect();
-        let mut frame_lamps = crate::lamps::frame_lamps_reaching(
+        let mut frame_lamps = crate::lamps::merge_copies(crate::lamps::frame_lamps_reaching(
             &kept,
             &camera.frustum(aspect),
             camera.position,
             seen,
             &seen_rooms,
             self.renderer.lamp_reach,
-        );
+        ));
         // The probes' lamps: the same, wherever the eye looks, so turning it does not relight them.
         let mut probe_lamps = crate::lamps::probe_lamps(
-            crate::lamps::frame_lamps_reaching(
+            crate::lamps::merge_copies(crate::lamps::frame_lamps_reaching(
                 &kept,
                 &[],
                 camera.position,
                 seen,
                 &seen_rooms,
                 self.renderer.lamp_reach,
-            ),
+            )),
             camera.position,
         );
         // Flame Flicker off: every flame's light holds steady.
@@ -731,6 +753,9 @@ impl Engine {
         });
         // Room for every piece of every loaded model at once, and the land's own falls.
         let fall_room = crate::falls::fall_room(&self.fall_models);
+        // The falling water reaches as far as the degrade distances, its far curtains' too.
+        self.particles.fall_scale =
+            crate::falls::reach_scale(crate::renderer::lod_scale(camera, self.renderer.lod_bias));
         let mut frame_falls = if self.particles.on {
             crate::falls::frame_falls(
                 &mut self.fall_paths,
@@ -782,7 +807,11 @@ impl Engine {
             }
             let boxes: Vec<_> = rooms
                 .iter()
-                .filter_map(|&r| self.cells.cell(r)?.volume.as_ref().map(|v| (v.min, v.max)))
+                .filter_map(|&r| {
+                    let c = self.cells.cell(r)?;
+                    let v = c.volume.as_ref()?;
+                    Some((v.min, v.max + glam::Vec3::Z * c.lit_above))
+                })
                 .collect();
             let first = u32::try_from(room_boxes.len()).unwrap_or(u32::MAX);
             if boxes.is_empty() || room_boxes.len() + boxes.len() > lamps::MAX_ROOM_BOXES {
@@ -827,11 +856,11 @@ impl Engine {
         }
         // The snowy land round the eye, worked out again as the eye moves; the bodies' prints.
         let w = &mut self.renderer.weather;
-        w.snow_share = match self.land.as_ref() {
+        (w.snow_share, w.snowy_land) = match self.land.as_ref() {
             Some(l) if w.snowy_types != 0 => {
                 weather::share_near(l, camera.position, w.snowy_types, &mut self.snow_share_at)
             }
-            _ => 0.0,
+            _ => (0.0, false),
         };
         let snowfall = w.snowfall;
         let clock = self.renderer.clock;
@@ -905,6 +934,7 @@ impl Engine {
             format: self.renderer.output_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         self.render(camera, light, &view, (width, height))?;

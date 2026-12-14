@@ -11,6 +11,11 @@ use std::path::PathBuf;
 /// The Horizon interface's key map file, beside the others.
 pub const HORIZON_KEYMAP_FILE: &str = "dereth-horizon.keymap";
 
+/// The name the map is saved under. A file so named holds the player's own keys over the layout as
+/// it is now; one with another name, from an earlier layout, is brought up to date as it is read.
+/// A layout change that must move saved keys gives the map a new name.
+pub const HORIZON_KEYMAP_NAME: &str = "Pyreal Horizon Keymap";
+
 /// Shift, as a key's modifier mask: the first of the key map's meta keys, the word's top bit.
 pub const SHIFT: u32 = 0x8000_0000;
 
@@ -30,13 +35,13 @@ const EARLIER_SHIFT: u32 = 1;
 ///
 /// Movement: W forward, S back, A and D turn (camera-based movement makes them step sideways),
 /// Q and E step sideways, Space jumps, R runs on, Shift held walks (either Shift, as in the original
-/// game), X stops. The arrows turn and tilt the camera (Up looks up, and Left and Right turn it as
-/// the Classic layout's keypad 4 and 6 do), the keypad's `.` goes to the character's eyes
+/// game), X stops. The arrows turn and tilt the camera, the keypad's `.` goes to the character's eyes
 /// and back, and the keypad's 0 puts the camera back behind them. Windows: C character, I or B inventory,
 /// M map, J or L journal, K settings, `;` allegiance, P spellbook, and for an administrator
 /// Ctrl+Shift+A the Admin window. Tab and Shift-Tab pick the next
 /// and the previous creature, Ctrl-Tab and Ctrl-Shift-Tab the next and the previous thing on the
-/// radar; `\`, `[` and `]` the closest, the previous and the next item. V held looks
+/// radar; `'` the closest creature, as in the original game; `\`, `[` and `]` the closest, the
+/// previous and the next item. V held looks
 /// at the character's front, G examines, F uses the selection and Shift+F picks it up. Enter opens the chat line, `/` opens it with a `/` in
 /// it. 0, `-` and `=` are the tenth to twelfth shortcuts, and the spell bar's in a spell stance;
 /// with Ctrl they are the shortcuts', as Ctrl with 1 to 9 is. The spell bar's later rows take the
@@ -55,10 +60,10 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x13, 0, "MovementRunLock"),
     (0x2A, 0, "MovementWalkMode"),
     (0x2D, 0, "MovementStop"),
-    (0xCB, 0, "CameraRotateRight"),
-    (0xCD, 0, "CameraRotateLeft"),
-    (0xC8, 0, "CameraRotateDown"),
-    (0xD0, 0, "CameraRotateUp"),
+    (0xCB, 0, "CameraRotateLeft"),
+    (0xCD, 0, "CameraRotateRight"),
+    (0xC8, 0, "CameraRotateUp"),
+    (0xD0, 0, "CameraRotateDown"),
     (0x53, 0, "CameraViewFirstPerson"),
     (0x52, 0, "CameraViewDefault"),
     (0x21, 0, "USE"),
@@ -78,6 +83,7 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x0F, CTRL, "SelectionNextCompassItem"),
     (0x0F, CTRL | SHIFT, "SelectionPreviousCompassItem"),
     (0x2B, 0, "SelectionClosestItem"),
+    (0x28, 0, "SelectionClosestMonster"),
     (0x1A, 0, "SelectionPreviousItem"),
     (0x1B, 0, "SelectionNextItem"),
     (0x2F, 0, "LookAtFront"),
@@ -217,14 +223,8 @@ pub const HORIZON_OWN_KEYS: &[u16] = &[0x14, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40,
 /// The keys the Classic layout lays over the game's own: the original windows' F-keys on the
 /// windows the interface has (F4 the fellowship's Social window, F8 and F9 the Character window,
 /// F10 the map, F7 the journal), Tab for the chat line, and the interface's own actions on keys the
-/// game left free. Ctrl+0, `-` and `=` are the tenth to twelfth shortcuts, as in Modern. The
-/// keypad's 4 and 6 turn the camera, and its 8 and 2 tilt it, the opposite ways to the
-/// original's.
+/// game left free. Ctrl+0, `-` and `=` are the tenth to twelfth shortcuts, as in Modern.
 pub const CLASSIC_KEYS: &[(u16, u32, &str)] = &[
-    (0x4B, 0, "CameraRotateRight"),
-    (0x4D, 0, "CameraRotateLeft"),
-    (0x48, 0, "CameraRotateDown"),
-    (0x50, 0, "CameraRotateUp"),
     (0x3E, 0, "ToggleSocialPanel"),
     (0x41, 0, "ToggleJournalPanel"),
     (0x42, 0, "ToggleCharacterInfoPanel"),
@@ -241,6 +241,45 @@ pub const CLASSIC_KEYS: &[(u16, u32, &str)] = &[
     (0x25, CTRL, "MarkKeep"),
     (0x24, CTRL, "MarkJunk"),
 ];
+
+/// The keys Inverted Camera Keys turns round: Modern's arrows and Classic's keypad 4, 6, 8 and 2.
+const MODERN_CAMERA_KEYS: [u16; 4] = [0xCB, 0xCD, 0xC8, 0xD0];
+const CLASSIC_CAMERA_KEYS: [u16; 4] = [0x4B, 0x4D, 0x48, 0x50];
+
+/// Classic's keypad with Inverted Camera Keys on: 4 and 6 turn the camera, and 8 and 2 tilt it,
+/// the opposite ways to the original game's.
+pub const CLASSIC_INVERTED_KEYS: &[(u16, u32, &str)] = &[
+    (0x4B, 0, "CameraRotateRight"),
+    (0x4D, 0, "CameraRotateLeft"),
+    (0x48, 0, "CameraRotateDown"),
+    (0x50, 0, "CameraRotateUp"),
+];
+
+/// The camera action that turns or tilts the other way; any other action as it is.
+fn inverted(name: &'static str) -> &'static str {
+    match name {
+        "CameraRotateLeft" => "CameraRotateRight",
+        "CameraRotateRight" => "CameraRotateLeft",
+        "CameraRotateUp" => "CameraRotateDown",
+        "CameraRotateDown" => "CameraRotateUp",
+        other => other,
+    }
+}
+
+/// [`HORIZON_KEYS`], with the arrows turned round when `inverted_camera`.
+#[must_use]
+pub fn modern_keys(inverted_camera: bool) -> Vec<(u16, u32, &'static str)> {
+    HORIZON_KEYS
+        .iter()
+        .map(|&(scan, meta, name)| {
+            if inverted_camera && meta == 0 && MODERN_CAMERA_KEYS.contains(&scan) {
+                (scan, meta, inverted(name))
+            } else {
+                (scan, meta, name)
+            }
+        })
+        .collect()
+}
 
 /// The Classic layout's spell keys, bound in the spell stance's own maps beside what the same key
 /// does elsewhere: 0, `-` and `=` are the tenth to twelfth spell slots there and the compass keys
@@ -266,27 +305,30 @@ pub const CLASSIC_OWN_KEYS: &[u16] = &[0x14];
 /// shortcuts, and Alt with the number row is the spell bar's second row here.
 const CLASSIC_DROPPED_KEYS: &[(u16, u32, &str)] = DROPPED_GAME_KEYS;
 
-/// The default key map of `layout`.
+/// The default key map of `layout`, its camera keys turned round when `inverted_camera`.
 #[must_use]
 pub fn layout_map(
     layout: KeyLayout,
+    inverted_camera: bool,
     template: &MasterInputMap,
     action_map: &pyreal_input::ActionMap,
     shipped: &[&MasterInputMap],
 ) -> MasterInputMap {
     match layout {
-        KeyLayout::Modern => default_map(template, action_map, shipped),
-        KeyLayout::Classic => classic_map(template, action_map, shipped),
+        KeyLayout::Modern => default_map(template, action_map, shipped, inverted_camera),
+        KeyLayout::Classic => classic_map(template, action_map, shipped, inverted_camera),
     }
 }
 
 /// The Classic layout's default key map: every key the game gives an action the key page lists,
-/// with [`CLASSIC_KEYS`] and the spell keys laid over them and [`CLASSIC_OWN_KEYS`] taken off.
+/// with [`CLASSIC_KEYS`] (and [`CLASSIC_INVERTED_KEYS`] when `inverted_camera`) and the spell keys
+/// laid over them and [`CLASSIC_OWN_KEYS`] taken off.
 #[must_use]
 pub fn classic_map(
     template: &MasterInputMap,
     action_map: &pyreal_input::ActionMap,
     shipped: &[&MasterInputMap],
+    inverted_camera: bool,
 ) -> MasterInputMap {
     let mut map = pyreal_input::InputManager::load_over_defaults(None, shipped, Some(action_map));
     // The windows and views the interface has no place for keep no key.
@@ -302,7 +344,18 @@ pub fn classic_map(
             unbind_on_pages(&mut map, &key);
         }
     }
-    lay_keys(&mut map, template, action_map, shipped, CLASSIC_KEYS);
+    let inverted_keys: &[_] = if inverted_camera {
+        CLASSIC_INVERTED_KEYS
+    } else {
+        &[]
+    };
+    lay_keys(
+        &mut map,
+        template,
+        action_map,
+        shipped,
+        CLASSIC_KEYS.iter().chain(inverted_keys),
+    );
     for (key, action) in layout_keys(template, classic_spell_keys()) {
         let home = pyreal_input::scheme::home_map(action_map, shipped, action);
         let section = map.create_input_map(home);
@@ -383,12 +436,13 @@ fn lay_keys<'t>(
 }
 
 /// The Horizon interface's default key map: the shipped maps, with [`HORIZON_KEYS`] laid over them and
-/// [`HORIZON_OWN_KEYS`] taken off them.
+/// [`HORIZON_OWN_KEYS`] taken off them, the arrows turned round when `inverted_camera`.
 #[must_use]
 pub fn default_map(
     template: &MasterInputMap,
     action_map: &pyreal_input::ActionMap,
     shipped: &[&MasterInputMap],
+    inverted_camera: bool,
 ) -> MasterInputMap {
     let mut map = pyreal_input::InputManager::load_over_defaults(None, shipped, Some(action_map));
     // Of the maps a key page lists, only the game's keys the interface plays with are kept; the
@@ -407,7 +461,13 @@ pub fn default_map(
             unbind_on_pages(&mut map, &key);
         }
     }
-    lay_keys(&mut map, template, action_map, shipped, HORIZON_KEYS);
+    lay_keys(
+        &mut map,
+        template,
+        action_map,
+        shipped,
+        &modern_keys(inverted_camera),
+    );
     map
 }
 
@@ -415,12 +475,13 @@ pub fn default_map(
 /// attack's height and power, aim), the spells (cast, step, turn the tab: Insert, Page Up, Delete,
 /// Page Down, End), the shortcut and spell slots on the number keys, mouse look, the game's
 /// Escape, which the interface hands on when it has nothing of its own to close or let go of (an
-/// attack charging or repeating, which it stops), and this client's Alt+Z and Shift+F12. The
-/// thirteenth to eighteenth shortcuts keep no key: the bar has twelve.
+/// attack charging or repeating, which it stops), and this client's Alt+Z, Shift+F12 and
+/// Ctrl+R. The thirteenth to eighteenth shortcuts keep no key: the bar has twelve.
 const KEPT_FROM_GAME: &[&str] = &[
     "EscapeKey",
     "HideInterface",
     "ToggleBugReport",
+    "ToggleRynthSuite",
     "CombatToggleCombat",
     "CombatDecreaseAttackPower",
     "CombatIncreaseAttackPower",
@@ -642,6 +703,7 @@ impl InputShell {
             .unwrap_or_default();
         layout_map(
             self.horizon_layout,
+            self.camera_keys_inverted,
             self.modern_map(),
             &self.manager.action_map,
             &shipped,
@@ -684,6 +746,62 @@ impl InputShell {
         true
     }
 
+    /// Turn the layout's camera keys round, or back. Before the map is read this only says which
+    /// defaults its file is read over; once it is read, each camera key still bound as the layout
+    /// bound it takes the new binding, and the map is saved. Returns whether the setting changed.
+    pub fn set_inverted_camera_keys(&mut self, inverted_camera: bool) -> bool {
+        if inverted_camera == self.camera_keys_inverted {
+            return false;
+        }
+        self.camera_keys_inverted = inverted_camera;
+        if self.horizon.is_none() {
+            return true;
+        }
+        let active = self.horizon_active;
+        if active {
+            self.activate_horizon(false);
+        }
+        let defaults = self.horizon_defaults();
+        let scans = match self.horizon_layout {
+            KeyLayout::Modern => MODERN_CAMERA_KEYS,
+            KeyLayout::Classic => CLASSIC_CAMERA_KEYS,
+        };
+        let keys: Vec<_> = scans
+            .iter()
+            .filter_map(|scan| pyreal_input::scheme::keyboard_key(self.modern_map(), *scan, 0))
+            .collect();
+        let horizon = self.horizon.as_mut().expect("read");
+        for key in keys {
+            // A key the player rebound stays theirs.
+            if bound_to(&horizon.map, &key) != bound_to(&horizon.defaults, &key) {
+                continue;
+            }
+            for section in &mut horizon.map.sections {
+                section.unbind_by_key(&key);
+            }
+            for (input_map, action) in bound_to(&defaults, &key) {
+                horizon
+                    .map
+                    .create_input_map(pyreal_input::InputMapId(input_map))
+                    .add_mapping(key, pyreal_input::ActionId(action));
+            }
+        }
+        horizon.defaults = defaults;
+        if active {
+            self.activate_horizon(true);
+        }
+        if let Err(e) = self.save_horizon_keymap() {
+            tracing::warn!("the key map was not saved: {e}");
+        }
+        true
+    }
+
+    /// Whether the layout's camera keys are turned round.
+    #[must_use]
+    pub fn camera_keys_inverted(&self) -> bool {
+        self.camera_keys_inverted
+    }
+
     /// The keys the Horizon layout in use gives `action` in `map`, once its map has been read.
     #[must_use]
     pub fn horizon_layout_keys(
@@ -723,19 +841,26 @@ impl InputShell {
                 &[&defaults],
                 Some(&self.manager.action_map),
             );
+            // A named file holds the player's own keys, the game's among them; an older one may
+            // still hold keys an earlier layout gave.
+            let earlier = file.as_deref().is_some_and(|text| {
+                MasterInputMap::from_keymap_text(text).is_ok_and(|m| m.name != HORIZON_KEYMAP_NAME)
+            });
             // The earlier layouts' mending is Modern's; Classic has had one layout.
             if file.is_some() && self.horizon_layout == KeyLayout::Classic {
                 drop_needless_frees(&mut map, &defaults);
             } else if file.is_some() {
-                mend_shift(&mut map);
-                let shipped: Vec<&MasterInputMap> = self
-                    .manager
-                    .shipped_maps
-                    .as_ref()
-                    .map(|m| vec![&m.0, &m.1])
-                    .unwrap_or_default();
-                bring_up_to_date(&mut map, self.modern_map(), &shipped, &defaults);
-                drop_inherited(&mut map, &shipped, &defaults);
+                if earlier {
+                    let shipped: Vec<&MasterInputMap> = self
+                        .manager
+                        .shipped_maps
+                        .as_ref()
+                        .map(|m| vec![&m.0, &m.1])
+                        .unwrap_or_default();
+                    mend_shift(&mut map);
+                    bring_up_to_date(&mut map, self.modern_map(), &shipped, &defaults);
+                    drop_inherited(&mut map, &shipped, &defaults);
+                }
                 drop_needless_frees(&mut map, &defaults);
             }
             self.horizon = Some(HorizonKeymap {
@@ -809,7 +934,9 @@ impl InputShell {
         let Some(path) = horizon.path.clone() else {
             return Ok(false);
         };
-        pyreal_client_runtime::platform::files::write(&path, horizon.map.to_keymap_text())?;
+        let mut map = horizon.map.clone();
+        map.name = HORIZON_KEYMAP_NAME.to_owned();
+        pyreal_client_runtime::platform::files::write(&path, map.to_keymap_text())?;
         Ok(true)
     }
 
@@ -858,34 +985,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_modern_arrows_turn_and_tilt_the_camera_as_the_classic_keypad_does() {
-        let on = |table: &[(u16, u32, &'static str)], scan| {
-            table
-                .iter()
-                .filter(|(s, m, _)| (*s, *m) == (scan, 0))
-                .map(|(_, _, name)| *name)
-                .collect::<Vec<_>>()
-        };
-        // Left, Right, Up and Down beside the keypad's 4, 6, 8 and 2.
-        for (arrow, keypad) in [(0xCB, 0x4B), (0xCD, 0x4D), (0xC8, 0x48), (0xD0, 0x50)] {
-            assert_eq!(on(HORIZON_KEYS, arrow), on(CLASSIC_KEYS, keypad), "{arrow:#x}");
-        }
+    /// The actions `table` binds to `scan` with no modifier.
+    fn on(table: &[(u16, u32, &'static str)], scan: u16) -> Vec<&'static str> {
+        table
+            .iter()
+            .filter(|(s, m, _)| (*s, *m) == (scan, 0))
+            .map(|(_, _, name)| *name)
+            .collect()
     }
 
     #[test]
-    fn the_classic_keypad_turns_and_tilts_the_camera_the_other_ways() {
-        let on = |scan| {
+    fn the_modern_arrows_turn_and_tilt_the_camera_as_named_until_inverted() {
+        assert_eq!(modern_keys(false), HORIZON_KEYS);
+        assert_eq!(on(HORIZON_KEYS, 0xCB), ["CameraRotateLeft"]);
+        assert_eq!(on(HORIZON_KEYS, 0xC8), ["CameraRotateUp"]);
+        let inverted = modern_keys(true);
+        assert_eq!(on(&inverted, 0xCB), ["CameraRotateRight"]);
+        assert_eq!(on(&inverted, 0xCD), ["CameraRotateLeft"]);
+        assert_eq!(on(&inverted, 0xC8), ["CameraRotateDown"]);
+        assert_eq!(on(&inverted, 0xD0), ["CameraRotateUp"]);
+        // Only the arrows change.
+        let changed = HORIZON_KEYS
+            .iter()
+            .zip(&inverted)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(changed, 4);
+    }
+
+    #[test]
+    fn inverted_the_modern_arrows_turn_and_tilt_the_camera_as_the_classic_keypad_does() {
+        let modern = modern_keys(true);
+        // Left, Right, Up and Down beside the keypad's 4, 6, 8 and 2.
+        for (arrow, keypad) in [(0xCB, 0x4B), (0xCD, 0x4D), (0xC8, 0x48), (0xD0, 0x50)] {
+            assert_eq!(
+                on(&modern, arrow),
+                on(CLASSIC_INVERTED_KEYS, keypad),
+                "{arrow:#x}"
+            );
+        }
+        assert!(
             CLASSIC_KEYS
                 .iter()
-                .filter(|(s, m, _)| (*s, *m) == (scan, 0))
-                .map(|(_, _, name)| *name)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(on(0x4B), ["CameraRotateRight"]);
-        assert_eq!(on(0x4D), ["CameraRotateLeft"]);
-        assert_eq!(on(0x48), ["CameraRotateDown"]);
-        assert_eq!(on(0x50), ["CameraRotateUp"]);
+                .all(|(scan, _, _)| !CLASSIC_CAMERA_KEYS.contains(scan)),
+            "Classic keeps the original game's keypad until inverted"
+        );
     }
 
     #[test]

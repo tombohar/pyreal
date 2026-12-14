@@ -359,6 +359,7 @@ fn pack() -> std::sync::Arc<pyreal_art_pack::ArtPack> {
         laid_palettes: Vec::new(),
         draws_on: Default::default(),
         solid: None,
+        blocks: Vec::new(),
         credit: Default::default(),
     };
     std::sync::Arc::new(pyreal_art_pack::ArtPack {
@@ -423,6 +424,39 @@ fn a_pack_material_sets_its_flags_and_a_missing_map_falls_back() {
 
     let none = hook.maps(DataId(0x0800_0003), Some(DataId(0x0500_0030)));
     assert_eq!(none, PackMaps::default());
+}
+
+/// A local material is never a surface's pack material through the hook, which draws the global
+/// one or the dat's picture; the room path takes its maps by index ([`pyreal_engine::pack::maps_of`]).
+#[test]
+fn a_local_material_is_drawn_only_by_its_index() {
+    use pyreal_engine::asset::material::MaterialOverrides;
+    use pyreal_engine::pack::{maps_of, PackOverrides};
+    let mut pack = (*pack()).clone();
+    let mut hub = pack.materials[1].clone();
+    hub.textures = vec![DataId(0x0500_0010), DataId(0x0500_0030)];
+    hub.blocks = vec![0x8A02];
+    pack.materials.push(hub);
+    let hook = PackOverrides(std::sync::Arc::new(pack.clone()));
+
+    let global = hook.maps(DataId(0x0800_0001), Some(DataId(0x0500_0010)));
+    assert_eq!(global, maps_of(&pack, 0), "the global material");
+    let only_local = hook.maps(DataId(0x0800_0003), Some(DataId(0x0500_0030)));
+    assert_eq!(
+        only_local,
+        PackMaps::default(),
+        "drawn from the dat elsewhere"
+    );
+
+    let at = pack.local_material_for(DataId(0x0500_0030), 0x8A02, || None);
+    assert_eq!(at, Some(2));
+    let local = maps_of(&pack, 2);
+    assert_eq!(
+        local.base,
+        Some(TextureKey::Pack("material:2:albedo".into()))
+    );
+    assert!(local.packed_surface);
+    assert_eq!(maps_of(&pack, 3), PackMaps::default(), "no such material");
 }
 
 /// A pack material's kind comes from its grit (its metal, which its surface map does not hold) or
@@ -547,6 +581,29 @@ fn a_metal_map_makes_a_metal_only_where_it_says() {
     assert_eq!(d.flags & flags::HAS_METAL, 0);
     let r = MaterialRecord::new(&d, |_| Some(7));
     assert_eq!((r.textures[5], r.emissive[3]), (NO_TEXTURE, 1.0));
+}
+
+#[test]
+fn a_mirror_is_a_smooth_metal_of_its_own_kind() {
+    use pyreal_assets::art_pack::{Matter, Mirror, MIRROR_ROUGHNESS};
+    let made = |mirror, gloss| {
+        let pack = PackMaps {
+            matter: Matter {
+                metal: Some(1.0),
+                gloss,
+                mirror: Some(mirror),
+                ..Default::default()
+            },
+            ..PackMaps::default()
+        };
+        describe_surface(&surface(IMAGE), false, None, &KindTable::default(), pack)
+    };
+    let gold = made(Mirror::Tinted, None);
+    assert_eq!((gold.kind, gold.metal), (SurfaceKind::Mirror, 1.0));
+    assert!((gold.roughness - MIRROR_ROUGHNESS).abs() < 1e-6);
+    let brushed = made(Mirror::Plain, Some(0.7));
+    assert_eq!(brushed.kind, SurfaceKind::PlainMirror);
+    assert!((brushed.roughness - 0.3).abs() < 1e-6, "its gloss blurs it");
 }
 
 /// A face whose edge map sits in slot 256 or past it sets the brew's bit in the views word, and

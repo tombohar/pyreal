@@ -58,15 +58,16 @@ fn each_feature_turned_on_is_running_by_its_policy_key_and_off_is_not() {
         assert_eq!(r.auto.server_status(), status(&[], true), "{f:?} before");
         r.on(f).unwrap_or_else(|e| panic!("{f:?}: {e}"));
         r.tick();
-        // Keep Hunting While I Am Away and the ways of hunting run Auto-Combat with them, and
-        // Auto-Combat keeps Auto-Heal and Auto-Buff on.
-        let combat = f == BotFeature::Combat || f.needs() == Some(BotFeature::Combat);
+        // Keep Hunting While I Am Away and hunting an area run Auto-Combat with them, and
+        // Auto-Combat and a route bring Auto-Heal.
+        let combat = f == BotFeature::Combat || f.goes_with() == Some(BotFeature::Combat);
         let with: Vec<BotFeature> = BotFeature::ALL
             .into_iter()
             .filter(|w| {
                 *w == f
+                    || f.brings().contains(w)
                     || (combat
-                        && (*w == BotFeature::Combat || BotFeature::Combat.keeps().contains(w)))
+                        && (*w == BotFeature::Combat || BotFeature::Combat.brings().contains(w)))
             })
             .collect();
         let s = r.auto.server_status();
@@ -103,15 +104,27 @@ fn a_paused_or_stopped_run_has_nothing_running() {
     r.on(BotFeature::SelfBuff).unwrap();
     r.on(BotFeature::Loot).unwrap();
     r.tick();
-    assert_eq!(r.auto.server_status().running.len(), 2);
+    // Auto-Heal came with them.
+    assert_eq!(r.auto.server_status().running.len(), 3);
     r.auto.pause(&mut r.world);
     assert!(r.auto.server_status().running.is_empty(), "paused");
     r.auto.resume();
     r.tick();
-    assert_eq!(r.auto.server_status().running.len(), 2, "resumed");
+    assert_eq!(r.auto.server_status().running.len(), 3, "resumed");
     r.auto.stop_all(&mut r.world);
     r.tick();
     assert!(r.auto.server_status().running.is_empty(), "stopped");
+}
+
+#[test]
+fn stop_all_with_every_switch_off_still_ends_a_pause() {
+    let mut r = rig();
+    r.auto.pause(&mut r.world);
+    r.auto.stop_all(&mut r.world);
+    r.on(BotFeature::Loot).unwrap();
+    r.tick();
+    // Auto-Looting, and Auto-Heal with it.
+    assert_eq!(r.auto.server_status().running.len(), 2, "not still paused");
 }
 
 #[test]
@@ -173,7 +186,7 @@ fn the_server_status_agrees_with_the_window_s_snapshot_through_a_random_run() {
     );
     let attended = r.world.policy.bots.attended_for();
     for _ in 0..3000 {
-        let f = BotFeature::ALL[usize::try_from(next() % 17).unwrap_or(0)];
+        let f = BotFeature::ALL[usize::try_from(next()).unwrap_or(0) % BotFeature::ALL.len()];
         match next() % 10 {
             0 | 1 => {
                 let _ = r.on(f);
@@ -338,7 +351,10 @@ fn the_engine_and_the_outbox_on_a_fake_clock_tell_each_change_and_hold_back_the_
     let told: Vec<Vec<String>> = sent.iter().map(|(_, s)| s.keys()).collect();
     assert_eq!(
         told,
-        [vec!["self_buff"], vec!["self_buff", "vitals", "combat"]]
+        [
+            vec!["self_buff", "vitals"],
+            vec!["self_buff", "vitals", "combat"]
+        ]
     );
     assert!(sent[1].0 - sent[0].0 >= GAP);
     assert!(sent[1].0 - sent[0].0 < GAP + Duration::from_millis(150));

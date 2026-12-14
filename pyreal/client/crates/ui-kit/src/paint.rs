@@ -24,6 +24,8 @@ pub struct TextStyle {
     pub edge: Option<Argb>,
     /// Extra space after every glyph, in layout units.
     pub tracking: f32,
+    /// Drawn in its own colour, not the art's scheme's.
+    pub as_is: bool,
 }
 
 impl TextStyle {
@@ -35,7 +37,15 @@ impl TextStyle {
             colour,
             edge: None,
             tracking: 0.0,
+            as_is: false,
         }
+    }
+
+    /// Drawn in its own colour (`true`), or in the art's scheme's.
+    #[must_use]
+    pub const fn as_is(mut self, as_is: bool) -> Self {
+        self.as_is = as_is;
+        self
     }
 
     #[must_use]
@@ -260,10 +270,22 @@ impl Painter<'_> {
         self.list.fill(dst, c);
     }
 
+    /// A fill over `dst` turned `turn` radians clockwise about its centre.
+    pub fn fill_turned(&mut self, dst: Rect, colour: Argb, turn: f32) {
+        let c = self.a(self.art.fill_colour(colour));
+        self.list.fill_turned(dst, c, turn);
+    }
+
     /// A fill in `colour` itself, not recoloured to the art's scheme: a colour the scheme gave.
     pub fn fill_as_is(&mut self, dst: Rect, colour: Argb) {
         let c = self.a(colour);
         self.list.fill(dst, c);
+    }
+
+    /// [`Self::fill_as_is`] turned `turn` radians clockwise about its centre.
+    pub fn fill_turned_as_is(&mut self, dst: Rect, colour: Argb, turn: f32) {
+        let c = self.a(colour);
+        self.list.fill_turned(dst, c, turn);
     }
 
     /// A frame of `width` around the inside of `dst`.
@@ -347,15 +369,12 @@ impl Painter<'_> {
                 self.glyphs(&face, k, tracking, x + dx, y + dy, text, edge);
             }
         }
-        self.glyphs(
-            &face,
-            k,
-            tracking,
-            x,
-            y,
-            text,
-            self.art.text_colour(style.colour),
-        )
+        let colour = if style.as_is {
+            style.colour
+        } else {
+            self.art.text_colour(style.colour)
+        };
+        self.glyphs(&face, k, tracking, x, y, text, colour)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -453,10 +472,10 @@ impl Painter<'_> {
         self.text(style, x.round(), y, text)
     }
 
-    /// `text` cut with an ellipsis to fit `max_w` screen pixels.
+    /// `text` cut with an ellipsis to fit `max_w` screen pixels; no text stays none.
     #[must_use]
     pub fn fit(&self, style: &TextStyle, text: &str, max_w: f32) -> String {
-        if self.measure(style, text) <= max_w {
+        if text.is_empty() || self.measure(style, text) <= max_w {
             return text.to_owned();
         }
         let mut s: String = text.to_owned();

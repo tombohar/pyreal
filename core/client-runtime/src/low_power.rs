@@ -4,8 +4,8 @@
 //! view back on the next frame.
 //!
 //! On by hand ([`crate::low_power::LowPower::set_by_hand`]) it lasts until the player comes back. On by itself
-//! ([`crate::low_power::LowPower::set_automatic`], which the host sets from the run controller and the Automation
-//! window's switch) it shows only while the window isn't the active one.
+//! ([`crate::low_power::LowPower::set_automatic`], which the host sets from the run controller and RynthSuite's
+//! switch) it shows only while the window isn't the active one.
 
 /// The frame a buff bot or a shop ticks at: about twice a second, enough to answer a tell and
 /// start a cast.
@@ -19,6 +19,11 @@ pub const IDLE_TICK_MS: u32 = 1_000;
 
 /// How often the card is drawn.
 pub const CARD_MS: u32 = 1_000;
+
+/// How long Low-Power shows before the presentation gives back what drawing the world holds
+/// ([`crate::present::Presentation::rest`]): long enough that a look at another window and back
+/// reloads nothing.
+pub const REST_AFTER_SECS: f64 = 60.0;
 
 /// What kind of automation runs, for the frame's rate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,15 +54,11 @@ impl Running {
     }
 }
 
-/// Whether Low-Power turns on by itself: the Automation window's switch is ticked, a buff bot or
-/// unattended combat runs, and the window isn't the active one.
+/// Whether Low-Power turns on by itself: RynthSuite's switch is ticked, automation runs, and the
+/// window isn't the active one.
 #[must_use]
-pub const fn turns_on_by_itself(
-    switch: bool,
-    unattended_running: bool,
-    window_active: bool,
-) -> bool {
-    switch && unattended_running && !window_active
+pub const fn turns_on_by_itself(switch: bool, running: bool, window_active: bool) -> bool {
+    switch && running && !window_active
 }
 
 /// What ended a Low-Power frame's wait.
@@ -114,11 +115,15 @@ pub struct LowPower {
     /// On while the window isn't the active one, whatever runs.
     background: bool,
     tick_ms: Option<u32>,
+    /// Something runs ([`Running::any`]).
+    running: bool,
     showing: bool,
     /// When the card was last drawn, on the frame clock.
     card_at: Option<f64>,
     /// When it began to show, on the frame clock.
     since: Option<f64>,
+    /// The presentation was told to rest in this stretch ([`Self::take_rest`]).
+    rested: bool,
     pub counters: Counters,
 }
 
@@ -146,17 +151,31 @@ impl LowPower {
         self.background
     }
 
+    /// The rate it is held at by `--low-power`, if it is.
+    #[must_use]
+    pub const fn held_ms(&self) -> Option<u32> {
+        self.held
+    }
+
     /// Whether it was turned on by hand.
     #[must_use]
     pub const fn by_hand(&self) -> bool {
         self.by_hand
     }
 
-    /// Whether it turns on by itself while the window isn't the active one, and the frame's rate
-    /// for what runs.
-    pub fn set_automatic(&mut self, on: bool, running: Running) {
-        self.automatic = on;
+    /// Whether it turns on by itself while the window isn't the active one: RynthSuite's `switch`
+    /// with anything running ([`turns_on_by_itself`]). And the frame's rate for what runs.
+    pub fn set_automatic(&mut self, switch: bool, running: Running) {
+        self.automatic = switch && running.any();
         self.tick_ms = Some(running.tick_ms());
+        self.running = running.any();
+    }
+
+    /// The rate of what runs, while something does: a frame slowed in the background is never
+    /// slower.
+    #[must_use]
+    pub fn running_tick_ms(&self) -> Option<u32> {
+        self.tick_ms.filter(|_| self.running)
     }
 
     /// The milliseconds between frames while it shows.
@@ -204,11 +223,21 @@ impl LowPower {
         if showing {
             self.since = Some(now);
             self.card_at = None;
+            self.rested = false;
             Some(Change::Began)
         } else {
             self.since = None;
             Some(Change::Ended)
         }
+    }
+
+    /// Whether the presentation rests now: once a stretch, [`REST_AFTER_SECS`] after it began.
+    pub fn take_rest(&mut self, now: f64) -> bool {
+        let due = !self.rested
+            && self.showing
+            && self.since.is_some_and(|at| now - at >= REST_AFTER_SECS);
+        self.rested |= due;
+        due
     }
 
     /// Whether the card is drawn this frame: on the first frame and once a second after.
@@ -226,6 +255,26 @@ impl LowPower {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The presentation rests once a stretch, a minute in, and again in the next stretch.
+    #[test]
+    fn it_rests_once_a_stretch_a_while_in() {
+        let mut low = LowPower::default();
+        low.set_by_hand(true);
+        assert_eq!(low.follow(true, 10.0), Some(Change::Began));
+        assert!(!low.take_rest(10.0 + REST_AFTER_SECS - 1.0));
+        assert!(low.take_rest(10.0 + REST_AFTER_SECS));
+        assert!(!low.take_rest(10.0 + REST_AFTER_SECS + 5.0), "once");
+        low.player_came_back();
+        assert_eq!(low.follow(true, 200.0), Some(Change::Ended));
+        assert!(!low.take_rest(400.0), "not while it isn't shown");
+        low.set_by_hand(true);
+        assert_eq!(low.follow(true, 500.0), Some(Change::Began));
+        assert!(
+            low.take_rest(500.0 + REST_AFTER_SECS),
+            "again in a new stretch"
+        );
+    }
 
     /// A buff bot ticks twice a second, anything that moves ten times, nothing running once.
     #[test]
@@ -246,10 +295,19 @@ mod tests {
             moves: true,
         };
         assert_eq!(both.tick_ms(), 100);
+        let mut lp = LowPower::default();
+        assert_eq!(lp.running_tick_ms(), None);
+        lp.set_automatic(false, fight);
+        assert_eq!(
+            lp.running_tick_ms(),
+            Some(100),
+            "what runs paces the background"
+        );
+        lp.set_automatic(false, Running::default());
+        assert_eq!(lp.running_tick_ms(), None, "nothing runs");
     }
 
-    /// The switch turns it on only while the window isn't the active one and something unattended
-    /// runs.
+    /// The switch turns it on only while the window isn't the active one and automation runs.
     #[test]
     fn it_turns_on_by_itself_only_when_the_window_is_not_active() {
         for switch in [false, true] {
@@ -299,13 +357,23 @@ mod tests {
         assert_eq!(lp.follow(false, 6.0), Some(Change::Ended));
     }
 
-    /// On by itself it shows while the window is in the background, and comes back with it. On by
-    /// hand it lasts until the player comes back.
+    /// On by itself it shows while the window is in the background and something runs, and comes
+    /// back with it. On by hand it lasts until the player comes back.
     #[test]
     fn it_shows_in_the_background_and_by_hand_until_the_player_comes_back() {
         let mut lp = LowPower::default();
         assert_eq!(lp.follow(false, 0.0), None);
         lp.set_automatic(true, Running::default());
+        assert_eq!(
+            lp.follow(false, 0.5),
+            None,
+            "the switch alone, nothing runs"
+        );
+        let buff = Running {
+            moves: false,
+            waits: true,
+        };
+        lp.set_automatic(true, buff);
         assert_eq!(lp.follow(false, 1.0), Some(Change::Began));
         assert_eq!(lp.since(), Some(1.0));
         assert_eq!(lp.follow(false, 2.0), None);

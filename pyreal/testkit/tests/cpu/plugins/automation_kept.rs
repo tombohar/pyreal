@@ -4,7 +4,6 @@
 //! Mode, each character on each world with its own file, and a named settings profile switched to
 //! while running.
 
-use pyreal_automation::ai::Model;
 use pyreal_automation::{MonsterRule, MonsterRules, Phase};
 use pyreal_plugin_api::{BotFeature, BotRule, WorldPolicy};
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
@@ -168,15 +167,16 @@ fn every_switch_the_rows_toggles_and_the_pause_come_back_after_a_relog() {
         [true, true, false],
         "Hold health and stamina"
     );
-    // Resumed, the fighting off with its ways of hunting, then an area in place of the route.
+    // Resumed, the fighting off, then an area in place of the route.
     ask(&mut run, Ask::Resume);
     ask(&mut run, Ask::Switch(BotFeature::Combat, false));
+    ask(&mut run, Ask::Switch(BotFeature::CombatRoute, false));
     ask(&mut run, Ask::Switch(BotFeature::CombatRoam, true));
     ask(&mut run, Ask::Toggle(BotFeature::Vitals, 0, false));
     relog(&mut run, "Alba");
     let now = on(&mut run);
     assert!(
-        now.contains(&BotFeature::CombatRoam) && now.contains(&BotFeature::Combat),
+        now.contains(&BotFeature::CombatRoam) && !now.contains(&BotFeature::Combat),
         "{now:?}"
     );
     assert!(
@@ -205,18 +205,6 @@ fn the_windows_options_come_back_after_a_relog_with_the_files_own_settings() {
     )
     .expect("the character's file");
     relog(&mut run, "Alba");
-    ask(&mut run, Ask::Switch(BotFeature::BuffBot, true));
-    for (f, k, v) in [
-        (BotFeature::BuffBot, "post", "here"),
-        (BotFeature::BuffBot, "cooldown_minutes", "7"),
-        (BotFeature::BuffBot, "line_max", "4"),
-        (BotFeature::BuffBot, "friends_first", "yes"),
-        (BotFeature::BuffBotAi, "ai_model", Model::Sonnet.id()),
-        (BotFeature::BuffBotAi, "ai_daily_cents", "75"),
-        (BotFeature::BuffBotAi, "ai_per_player_hour", "3"),
-    ] {
-        run.host().set_automation_option(f, k, v);
-    }
     run.advance(0.5);
     let rule = MonsterRule {
         name: "Drudge Skulker".into(),
@@ -235,20 +223,16 @@ fn the_windows_options_come_back_after_a_relog_with_the_files_own_settings() {
     run.host().set_combat_rules(MonsterRules::new(list));
     let safe = StaySafe {
         after_death: AfterDeath::LeaveCorpse,
-        deaths: 2,
-        within_minutes: 60,
-        hours: 3,
         log_out_minutes: 5,
+        ..StaySafe::default()
     };
     run.host().set_stay_safe(safe);
     run.place_player(START_NS + 0.01, START_EW);
     run.host().set_where_to_hunt(WhereToHunt {
         route: Some("Square.nav".into()),
         radius: 90,
-        revisit_minutes: 25,
         ..WhereToHunt::default()
     });
-    run.host().centre_hunt_here();
     run.advance(0.5);
     let set = run
         .host()
@@ -256,31 +240,8 @@ fn the_windows_options_come_back_after_a_relog_with_the_files_own_settings() {
         .expect("an engine")
         .where_to_hunt
         .clone();
-    assert!(set.centre.is_some(), "the area's middle set");
-    let ai = run.host().automation().expect("an engine").ai_settings();
     relog(&mut run, "Alba");
     let n = run.host().automation().expect("an engine");
-    assert!(n.engine.is_on(BotFeature::BuffBot));
-    match n
-        .status()
-        .feature(BotFeature::BuffBot)
-        .and_then(|f| f.report.page.clone())
-    {
-        Some(pyreal_automation::Page::BuffOthers(d)) => {
-            assert_eq!(
-                (d.cooldown_minutes, d.line_max, d.friends_first),
-                (7, 4, true)
-            );
-            assert!(d.post_place.is_some(), "the post");
-        }
-        _ => panic!("Buff Others' page"),
-    }
-    let back = n.ai_settings();
-    assert_eq!(ai.model, Model::Sonnet);
-    assert_eq!(
-        (back.model, back.daily_limit, back.per_player_hour),
-        (ai.model, ai.daily_limit, 3)
-    );
     assert_eq!(n.combat.settings().rules.rules.first(), Some(&rule));
     assert_eq!(n.away_host.stay_safe, safe);
     assert_eq!(n.where_to_hunt, set);
@@ -329,11 +290,7 @@ fn a_feature_the_world_refuses_at_the_next_login_stays_off_and_says_why() {
     run.host().set_world_policy(WorldPolicy::unpublished());
     run.log_on("Alba");
     run.advance(1.0);
-    // Auto-Combat comes back with Auto-Buff, which it keeps on.
-    assert_eq!(
-        on(&mut run),
-        [BotFeature::SelfBuff, BotFeature::Vitals, BotFeature::Combat]
-    );
+    assert_eq!(on(&mut run), [BotFeature::Vitals, BotFeature::Combat]);
     dir.cleanup().expect("cleaned up");
 }
 
@@ -361,6 +318,7 @@ fn an_older_file_without_the_new_keys_loads_as_before() {
     let t = file(&dir, "Conformance", "Bryn");
     assert_eq!(kept_on(&t), ["vitals"]);
     assert_eq!(t["auto_heal"]["health_below"].as_integer(), Some(50));
+    // Buff Others' old switch is left in the file, unread.
     assert_eq!(t["kept"]["buff_others"]["on"].as_bool(), Some(false));
     dir.cleanup().expect("cleaned up");
 }
@@ -386,10 +344,10 @@ fn stop_all_and_panic_leave_everything_off_at_the_next_login() {
     dir.cleanup().expect("cleaned up");
 }
 
-/// The switches on at a watchdog's stop, Buff Others' among them.
-const STOPPED: [BotFeature; 3] = [BotFeature::Vitals, BotFeature::BuffBot, BotFeature::Combat];
+/// The switches on at a watchdog's stop.
+const STOPPED: [BotFeature; 2] = [BotFeature::Vitals, BotFeature::Combat];
 
-/// Auto-Heal, Buff Others and Auto-Combat on, Hold stamina pressed in.
+/// Auto-Heal and Auto-Combat on, Hold stamina pressed in.
 fn running(run: &mut PluginRun) {
     for f in STOPPED {
         ask(run, Ask::Switch(f, true));
@@ -403,17 +361,13 @@ fn kept_paused(run: &mut PluginRun, dir: &pyreal_dat::testing::ScratchDir, line:
     assert!(matches!(phase(run), Phase::Stopped(_)), "{:?}", phase(run));
     let t = file(dir, "Conformance", "Alba");
     assert_eq!(kept_on(&t), ["vitals", "combat"], "{t:#?}");
-    assert_eq!(t["kept"]["buff_others"]["on"].as_bool(), Some(true));
     assert_eq!(t["kept"]["automation"]["paused"].as_bool(), Some(true));
     assert_eq!(t["kept"]["automation"]["paused_why"].as_str(), Some(line));
 }
 
 /// At the login after: the switches on again through the gate, paused, with `line` in the log.
 fn back_paused(run: &mut PluginRun, line: &str) {
-    // Auto-Combat comes back with Auto-Buff, which it keeps on.
-    let mut with: Vec<BotFeature> = STOPPED.to_vec();
-    with.insert(0, BotFeature::SelfBuff);
-    assert_eq!(on(run), with);
+    assert_eq!(on(run), STOPPED.to_vec());
     assert_eq!(phase(run), Phase::Paused { until: None });
     assert_eq!(held(run).get(1), Some(&true));
     let lines = log(run);
@@ -430,17 +384,12 @@ fn back_paused(run: &mut PluginRun, line: &str) {
 #[test]
 fn a_watchdog_stop_keeps_the_switches_and_the_next_login_comes_back_paused_saying_why() {
     let (mut run, mut dir) = rig("kept-deaths");
-    run.host().set_stay_safe(StaySafe {
-        deaths: 2,
-        within_minutes: 60,
-        ..StaySafe::default()
-    });
     running(&mut run);
-    run.die();
-    run.advance(2.0);
-    run.die();
-    run.advance(2.0);
-    let deaths = "Automation is paused because it stopped after 2 deaths in an hour.";
+    for _ in 0..3 {
+        run.die();
+        run.advance(2.0);
+    }
+    let deaths = "Automation is paused because it stopped after 3 deaths in an hour.";
     kept_paused(&mut run, &dir, deaths);
     relog(&mut run, "Alba");
     back_paused(&mut run, deaths);
@@ -475,24 +424,6 @@ fn a_disconnect_keeps_the_switches_and_the_next_login_comes_back_paused() {
     let t = file(&dir, "Conformance", "Alba");
     assert_eq!(kept_on(&t), ["vitals"], "{t:#?}");
     assert_eq!(t["kept"]["automation"]["paused"].as_bool(), Some(false));
-    assert_eq!(t["kept"]["buff_others"]["on"].as_bool(), Some(false));
-    dir.cleanup().expect("cleaned up");
-}
-
-#[test]
-fn test_mode_is_not_kept() {
-    let (mut run, mut dir) = rig("kept-test-mode");
-    ask(&mut run, Ask::Switch(BotFeature::Vitals, true));
-    run.host().set_where_to_hunt(WhereToHunt {
-        route: Some("Square.nav".into()),
-        ..WhereToHunt::default()
-    });
-    run.host().set_hunt_test(true);
-    run.advance(0.5);
-    assert!(on(&mut run).contains(&BotFeature::CombatRoute));
-    assert_eq!(kept_on(&file(&dir, "Conformance", "Alba")), ["vitals"]);
-    relog(&mut run, "Alba");
-    assert_eq!(on(&mut run), [BotFeature::Vitals]);
     dir.cleanup().expect("cleaned up");
 }
 
@@ -520,8 +451,12 @@ fn each_character_on_each_world_keeps_its_own() {
     run.advance(1.0);
     assert_eq!(on(&mut run), [BotFeature::Vitals]);
     relog(&mut run, "Bryn");
-    assert_eq!(on(&mut run), [BotFeature::SelfBuff]);
-    assert_eq!(kept_on(&file(&dir, "Elsewhere", "Alba")), ["combat"]);
+    // Auto-Heal came with Auto-Buff.
+    assert_eq!(on(&mut run), [BotFeature::SelfBuff, BotFeature::Vitals]);
+    assert_eq!(
+        kept_on(&file(&dir, "Elsewhere", "Alba")),
+        ["vitals", "combat"]
+    );
     dir.cleanup().expect("cleaned up");
 }
 

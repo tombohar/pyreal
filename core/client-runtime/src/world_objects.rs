@@ -288,6 +288,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
         // is the only body there is.
         let is_player = stream.player() == Some(id);
         let is_creature = stream.world.weenie(id).is_some_and(|w| w.is_creature());
+        let is_door = stream.world.weenie(id).is_some_and(|w| w.is_door());
         let wcid = stream.world.weenie(id).map_or(0, |w| w.pwd.wcid);
         // Combat use 2 is a missile weapon; the ammunition it fires makes it a launcher.
         let launcher = stream.world.weenie(id).is_some_and(|w| {
@@ -323,6 +324,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
                 },
                 is_player,
                 is_creature,
+                is_door,
                 wcid,
                 launcher,
                 wire_state: PhysicsState::DEFAULT.0,
@@ -637,6 +639,25 @@ pub fn sync_objects<H: ObjectAppearance>(
                 // An int on the wire and an unsigned table key: a negative one names no row.
                 #[allow(clippy::cast_sign_loss)]
                 let script_type = script_type as u32;
+                stream.world.proc_scripts.note(id, script_type);
+                // A look shared by several spells, where the client knows which one landed.
+                if let Some(spell) = stream.world.landed_spell(id, script_type) {
+                    let aura = stream
+                        .world
+                        .spell_description(spell)
+                        .and_then(pyreal_world_data::effect_numbering::aura_of);
+                    if let Some(aura) = aura {
+                        ws.mark_next_script(
+                            id,
+                            pyreal_world_data::effect_numbering::MARK_AURA + aura,
+                        );
+                    } else if stream.world.spell_is_bludgeoning(spell) {
+                        ws.mark_next_script(
+                            id,
+                            pyreal_world_data::effect_numbering::MARK_BLUDGEONING,
+                        );
+                    }
+                }
                 ws.play_script_type(id, script_type, intensity)
             }
             crate::objects::ScriptEvent::Id { id, script } => ws.play_script_id(id, script),
@@ -717,7 +738,8 @@ pub fn apply_object_state(
     }
 }
 
-/// Hiding plays script type 118, unhiding 117, on the object.
+/// Hiding plays script type 118, unhiding 117, on the object, in a cell or not: a teleport's hide
+/// lands while the body waits out of the world for its destination.
 fn play_hidden_script(
     ws: &mut WorldState,
     counters: &mut ObjectCounters,
@@ -725,7 +747,7 @@ fn play_hidden_script(
     hidden: bool,
 ) -> bool {
     let script_type = if hidden { 118 } else { 117 };
-    let played = ws.play_own_script(id, script_type, 1.0);
+    let played = ws.play_hidden_script(id, script_type);
     counters.script(played);
     played
 }

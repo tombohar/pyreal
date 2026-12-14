@@ -84,6 +84,25 @@ pub fn apply_events_at_boundary(
         // operation and therefore the same notice listener. Record it here and act
         // after the match, rather than attaching another consumer only to `0x019A`.
         let mut moved: Option<(ObjectId, ObjectId)> = None;
+        // Each of these four names its item first.
+        if crate::trace::items()
+            && matches!(
+                opcode,
+                Opcode::ITEM_SERVER_SAYS_CONTAIN_ID
+                    | Opcode::ITEM_WEAR_ITEM
+                    | Opcode::ITEM_SERVER_SAYS_MOVE_ITEM
+                    | Opcode::ITEM_SERVER_SAYS_REMOVE
+            )
+        {
+            if let Some(id) = body.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
+                tracing::debug!(
+                    target: crate::trace::ITEMS,
+                    "{opcode:?} {} on {}",
+                    crate::trace::hex(body, 16),
+                    crate::trace::item(game, ObjectId(u32::from_le_bytes(id))),
+                );
+            }
+        }
         match opcode {
             Opcode::ITEM_SERVER_SAYS_CONTAIN_ID => {
                 let Ok(m) = pyreal_protocol::objects::ItemServerSaysContainId::read(&mut r) else {
@@ -197,14 +216,32 @@ pub fn apply_events_at_boundary(
                 let Ok(m) = pyreal_protocol::items::ItemUpdateStackSize::read(&mut r) else {
                     continue;
                 };
-                if game.server_says_set_stack_size(
+                let before = crate::trace::items().then(|| crate::trace::item(game, m.item));
+                let taken = game.server_says_set_stack_size(
                     m.item,
                     m.sequence,
                     m.amount,
                     m.new_value,
                     &mut out,
-                ) {
+                );
+                if taken {
                     inter.stats.stack_sizes_applied += 1;
+                }
+                if let Some(before) = before {
+                    let now = game.weenie(m.item).and_then(|w| w.pwd.stack_size);
+                    let result = match (taken, now) {
+                        (false, None) => "refused: unknown object",
+                        (false, Some(_)) => "refused: stale sequence",
+                        (true, n) if n.map(u32::from) == Some(m.amount) => "applied",
+                        (true, _) => "refused: over the largest stack",
+                    };
+                    tracing::debug!(
+                        target: crate::trace::ITEMS,
+                        "0x0197 seq={} amount={} value={} on {before}: {result}",
+                        m.sequence,
+                        m.amount,
+                        m.new_value,
+                    );
                 }
             }
             // **The id substitution.**
@@ -487,6 +524,11 @@ pub fn apply_events_at_boundary(
             // An error the shard gives refuses whatever the player asked for: while the client
             // repeats attacks itself, the attack that is out.
             Opcode::COMMUNICATION_WEENIE_ERROR | Opcode::COMMUNICATION_WEENIE_ERROR_WITH_STRING => {
+                // The allegiance window's background ask was refused: it refused nothing the
+                // player did.
+                if game.take_swallowed_allegiance_error() {
+                    continue;
+                }
                 game.note_shard_refusal();
                 // Loot All keeps the once-only refusals, which come before the attempt-failed.
                 let code = if opcode == Opcode::COMMUNICATION_WEENIE_ERROR {
@@ -578,9 +620,27 @@ pub fn apply_events_at_boundary(
             // `Allegiance_AllegianceUpdate` — a full replace of the tree.
             Opcode::ALLEGIANCE_ALLEGIANCE_UPDATE => {
                 let Ok(m) = pyreal_protocol::social::AllegianceUpdate::read(&mut r) else {
+                    if crate::allegiance_log::enabled() {
+                        crate::allegiance_log::note([format!(
+                            "0x0020 update did not decode, {} bytes: {}",
+                            body.len(),
+                            crate::trace::hex(body, body.len())
+                        )]);
+                    }
                     continue;
                 };
+                if crate::allegiance_log::enabled() {
+                    crate::allegiance_log::note(crate::allegiance_log::profile_lines(
+                        &format!("0x0020 update rank={}", m.rank),
+                        &m.profile,
+                        game.player,
+                    ));
+                }
                 let n = game.handle_allegiance_update(&m.profile);
+                if crate::allegiance_log::enabled() {
+                    let read = crate::allegiance_view::roster(game, None, None);
+                    crate::allegiance_log::note([crate::allegiance_log::roster_line(&read)]);
+                }
                 inter.stats.allegiance_members = n;
                 inter.stats.allegiance_updates += 1;
             }
@@ -700,9 +760,24 @@ pub fn apply_events_at_boundary(
             // allegiance hierarchy.
             Opcode::ALLEGIANCE_ALLEGIANCE_INFO_RESPONSE_EVENT => {
                 let Ok(m) = pyreal_protocol::social::AllegianceInfoResponse::read(&mut r) else {
+                    if crate::allegiance_log::enabled() {
+                        crate::allegiance_log::note([format!(
+                            "0x027C info did not decode, {} bytes: {}",
+                            body.len(),
+                            crate::trace::hex(body, body.len())
+                        )]);
+                    }
                     continue;
                 };
+                if crate::allegiance_log::enabled() {
+                    crate::allegiance_log::note(crate::allegiance_log::profile_lines(
+                        &format!("0x027C info target={:#010x}", m.target.0),
+                        &m.profile,
+                        game.player,
+                    ));
+                }
                 inter.stats.allegiance_info_responses += 1;
+                game.expire_allegiance_asks(inter.last_use_time.0);
                 if game.allegiance_info_response(m.target, &m.profile) {
                     inter.stats.allegiance_info_reports += 1;
                 }
@@ -864,54 +939,99 @@ pub fn apply_events_at_boundary(
                     .push((m.confirmation_type, m.context_id));
             }
 
-            // ---- Dereth's extensions, from a world that agreed to them --------------------
-            Opcode::DERETH_AI_FELLOWS
-                if inter.has_extension(pyreal_protocol::extensions::AI_FELLOWS) =>
+            // ---- Py messages of an extension the world agreed to, by sub-opcode ----------
+            Opcode::PY => match body
+                .get(..2)
+                .map(|b| pyreal_protocol::PySub(u16::from_le_bytes([b[0], b[1]])))
             {
-                let Ok(m) = pyreal_protocol::extensions::AiFellows::read(&mut r) else {
-                    continue;
-                };
-                game.ai_fellows = m.fellows;
-            }
-            // An Advocate's waypoint, accepted: set as `@way` would set it.
-            Opcode::DERETH_WAYPOINT
-                if inter.has_extension(pyreal_protocol::extensions::ADVOCATE_OFFERS) =>
-            {
-                let Ok(m) = pyreal_protocol::extensions::Waypoint::read(&mut r) else {
-                    continue;
-                };
-                inter.push_waypoint_command(
-                    pyreal_client_model::dereth_extensions::waypoint_command(&m),
-                    pyreal_client_contract::chat::interface::window::MAIN,
-                );
-            }
-            // An Advocate's note, accepted: a page of its own in the journal.
-            Opcode::DERETH_JOURNAL_ENTRY
-                if inter.has_extension(pyreal_protocol::extensions::ADVOCATE_OFFERS) =>
-            {
-                let Ok(m) = pyreal_protocol::extensions::JournalEntry::read(&mut r) else {
-                    continue;
-                };
-                game.journal
-                    .add_page(pyreal_client_model::dereth_extensions::journal_page(&m));
-                game.scroll.add_feedback_to_scroll(
-                    &pyreal_client_model::dereth_extensions::journal_line(&m),
-                    pyreal_client_model::chat::text_type::DEFAULT,
-                    true,
-                    pyreal_client_contract::chat::interface::window::MAIN,
-                    pyreal_client_contract::feedback::Feedback::LOCAL,
-                );
-            }
-
-            // The character's quest timers, from a world that sends them.
-            Opcode::DERETH_QUEST_TIMERS
-                if inter.has_extension(pyreal_protocol::extensions::QUEST_TIMERS) =>
-            {
-                let Ok(m) = pyreal_protocol::extensions::QuestTimers::read(&mut r) else {
-                    continue;
-                };
-                game.journal.set_quest_timers(&m, inter.last_use_time.0);
-            }
+                Some(pyreal_protocol::PySub::AI_FELLOWS)
+                    if inter.has_extension(pyreal_protocol::extensions::AI_FELLOWS) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::AiFellows::read(&mut r) else {
+                        continue;
+                    };
+                    game.ai_fellows = m.fellows;
+                }
+                // An Advocate's waypoint, accepted: set as `@way` would set it.
+                Some(pyreal_protocol::PySub::WAYPOINT)
+                    if inter.has_extension(pyreal_protocol::extensions::ADVOCATE_OFFERS) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::Waypoint::read(&mut r) else {
+                        continue;
+                    };
+                    inter.push_waypoint_command(
+                        pyreal_client_model::dereth_extensions::waypoint_command(&m),
+                        pyreal_client_contract::chat::interface::window::MAIN,
+                    );
+                }
+                // An Advocate's note, accepted: a page of its own in the journal.
+                Some(pyreal_protocol::PySub::JOURNAL_ENTRY)
+                    if inter.has_extension(pyreal_protocol::extensions::ADVOCATE_OFFERS) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::JournalEntry::read(&mut r) else {
+                        continue;
+                    };
+                    game.journal
+                        .add_page(pyreal_client_model::dereth_extensions::journal_page(&m));
+                    game.scroll.add_feedback_to_scroll(
+                        &pyreal_client_model::dereth_extensions::journal_line(&m),
+                        pyreal_client_model::chat::text_type::DEFAULT,
+                        true,
+                        pyreal_client_contract::chat::interface::window::MAIN,
+                        pyreal_client_contract::feedback::Feedback::LOCAL,
+                    );
+                }
+                // The character's quest timers, from a world that sends them.
+                Some(pyreal_protocol::PySub::QUEST_TIMERS)
+                    if inter.has_extension(pyreal_protocol::extensions::QUEST_TIMERS) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::QuestTimers::read(&mut r) else {
+                        continue;
+                    };
+                    game.journal.set_quest_timers(&m, inter.last_use_time.0);
+                }
+                // Every creature's health, for the bars over them.
+                Some(pyreal_protocol::PySub::HEALTHS)
+                    if inter.has_extension(pyreal_protocol::extensions::HEALTH_BARS) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::Healths::read(&mut r) else {
+                        continue;
+                    };
+                    tracing::debug!(target: "pyreal::py", "healths: {} (snapshot {})", m.healths.len(), m.full);
+                    game.healths.receive(&m);
+                }
+                // The hits the player dealt and took, for the combat numbers.
+                Some(pyreal_protocol::PySub::DAMAGE_DEALT)
+                    if inter.has_extension(pyreal_protocol::extensions::DAMAGE_DEALT) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::DamageDealt::read(&mut r) else {
+                        continue;
+                    };
+                    for h in &m.hits {
+                        tracing::debug!(
+                            target: "pyreal::py",
+                            "hit {:#x} on {:#x}: {} of vital {} (source {}, flags {:#x})",
+                            h.attacker, h.target, h.amount, h.vital, h.source, h.flags
+                        );
+                    }
+                    game.damage_feed.receive(&m);
+                }
+                // The answer to the Loot All request that is out.
+                Some(pyreal_protocol::PySub::LOOT_ALL_RESULT)
+                    if inter.has_extension(pyreal_protocol::extensions::LOOT_ALL) =>
+                {
+                    let Ok(m) = pyreal_protocol::extensions::LootAllResult::read(&mut r) else {
+                        continue;
+                    };
+                    tracing::debug!(
+                        target: "pyreal::py",
+                        "loot all {} from {:#x}: end {}, {} taken, {} refused",
+                        m.request_id, m.container, m.end.0, m.taken.len(), m.refused.len()
+                    );
+                    game.receive_loot_all_result(&m, &mut out);
+                }
+                _ => {}
+            },
 
             // Vendor-info handling opens the shop. This is the active vendor id's writer;
             // without it `toolbar::splitter`'s vendor arm and `use_object`'s two vendor guards
@@ -1204,10 +1324,25 @@ pub fn apply_events_at_boundary(
                     continue;
                 };
                 let Some(subject) = u.subject else { continue };
-                if game.apply_stat_update(subject, u.key, u.value, u.sequence, &mut out) {
+                let stack_key = u.key
+                    == pyreal_client_model::qualities::StatKey(
+                        pyreal_protocol::items::ItemUpdateStackSize::STAMPER_KEY,
+                    );
+                let before = (stack_key && crate::trace::items())
+                    .then(|| (crate::trace::item(game, subject), format!("{:?}", u.value)));
+                let taken = game.apply_stat_update(subject, u.key, u.value, u.sequence, &mut out);
+                if taken {
                     inter.stats.object_quality_updates += 1;
                 } else {
                     inter.stats.object_quality_updates_stale += 1;
+                }
+                if let Some((before, value)) = before {
+                    tracing::debug!(
+                        target: crate::trace::ITEMS,
+                        "{op:?} stack size seq={} value={value} on {before}: {}",
+                        u.sequence,
+                        if taken { "applied" } else { "refused: stale sequence" },
+                    );
                 }
             }
             // **The `Remove` half of the arm above, and the same partition.**
@@ -1277,6 +1412,10 @@ pub fn apply_events_at_boundary(
                 };
                 inter.pending_pop_up_strings.push(m.message);
                 inter.stats.pop_up_strings += 1;
+            }
+            // A server's own family the interface reads (DreamWeave's quest tracker).
+            op if pyreal_client_model::server_feed::is_dreamweave(op.0) => {
+                game.server_feed.push(op.0, body);
             }
             // The third wildcard the UI queue can land in. `Hud::ui_event` and this function both
             // see every `SessionEvent::UiEvent`, so an opcode is only *dropped* when it falls

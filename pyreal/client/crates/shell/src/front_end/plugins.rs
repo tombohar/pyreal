@@ -340,7 +340,6 @@ impl<H: Host> ClientShell<H> {
             let _ = ui.take_player_input();
             let _ = ui.take_combat_requests();
             super::loot_editor::refuse(ui);
-            let _ = ui.take_automation_files_requests();
             if ui.items_wanted() {
                 ui.set_items_view(pyreal_horizon::ui::panels::item_rules::ItemsView::default());
             }
@@ -358,9 +357,9 @@ impl<H: Host> ClientShell<H> {
         ui.set_world_policy(host.policy());
         ui.set_policy_origin(host.policy_origin());
         host.set_automations_allowed(ui.automations_allowed());
-        // The automation engine: the player's presses and the window's requests go to it, and
-        // its status comes back to the window and the Automation tab. Presses here only say the
-        // player is at the keyboard; the hold comes from the player's movement, at the frame.
+        // The automation engine: the player's presses and the windows' requests go to it, and
+        // its status comes back to the windows. Presses here only say the player is at the
+        // keyboard; the hold comes from the player's movement, at the frame.
         let input = ui.take_player_input();
         if input.deed {
             host.note_automation_input(pyreal_automation::InputKind::Action);
@@ -376,7 +375,6 @@ impl<H: Host> ClientShell<H> {
                     host.set_automation_option(f, key, &value);
                 }
                 super::automation::ToEngine::Loot(c) => host.set_automation_loot(c),
-                super::automation::ToEngine::Sell(c) => host.set_automation_sell(c),
                 super::automation::ToEngine::Heal(key, value) => {
                     host.set_automation_heal(key, &value);
                 }
@@ -387,6 +385,13 @@ impl<H: Host> ClientShell<H> {
                     let _ = host.meta_ask(a);
                 }
                 super::automation::ToEngine::Items(c) => host.set_item_lists(c),
+                super::automation::ToEngine::Word(words) => host.automation_word(words),
+                super::automation::ToEngine::PluginPanel => host.show_panel(),
+                super::automation::ToEngine::Knob(key, value) => {
+                    host.set_automation_knob(key, &value);
+                    // The window is told what the engine holds now, refused or held in range.
+                    self.automation.forget_knobs();
+                }
                 super::automation::ToEngine::MetasFolder => {
                     if let Some(dir) = host.meta_view().and_then(|v| v.folder) {
                         let _ = std::fs::create_dir_all(&dir);
@@ -413,24 +418,11 @@ impl<H: Host> ClientShell<H> {
             }
         }
         for r in ui.take_combat_requests() {
-            if let Some(report) = super::automation::combat_request(host, r) {
-                ui.show_away_report(report);
-            }
+            super::automation::combat_request(host, r);
         }
         // A run of Keep Hunting While I Am Away that ended without the player shows its report.
         if let Some(r) = host.take_away_report() {
             ui.show_away_report(Some(super::automation::report_view(&r)));
-        }
-        for r in ui.take_connect_requests() {
-            super::automation::connect_request(host, r, &mut self.shared.host_clipboard);
-        }
-        ui.set_connect_view(super::automation::connect_view(host));
-        // The Import Settings and Export Settings windows: their requests, and their views while
-        // open.
-        super::automation_files::carry(host, ui.take_automation_files_requests());
-        let (import, export) = ui.automation_files_shown();
-        if import || export {
-            ui.set_automation_files(super::automation_files::view(host, import, export));
         }
         // The Loot Editor: its file requests and tests, their answers.
         super::loot_editor::carry(host, ui);
@@ -461,8 +453,8 @@ impl<H: Host> ClientShell<H> {
             let words = host.weakness_words(&name);
             ui.set_monster_weakness(&name, words);
         }
-        // The marks of the items carried go to Auto-Loot and Auto-Sell, and a tidy Auto-Loot
-        // asks for comes back to the inventory's own.
+        // The marks of the items carried go to automation, and a tidy Auto-Loot asks for comes
+        // back to the inventory's own.
         let character = host.automation().map(|n| n.character.clone());
         if let Some(character) = character {
             let (serial, marks) = ui.automation_marks();
@@ -477,14 +469,24 @@ impl<H: Host> ClientShell<H> {
         if host.take_automation_tidy() {
             ui.ask_tidy();
         }
+        // RynthAi's /ra pets: the Items window at its Pets section.
+        if let Some(how) = host.take_pets_window() {
+            ui.pets_window(&how);
+        }
+        // RynthAi's /ra ammo show. Its Crafting tab's Ammo part is on the Settings window's
+        // Combat tab.
+        if host.take_ammo_window() {
+            ui.ammo_window();
+        }
+        let moved = host.take_automation_moved_out();
+        if !moved.is_empty() {
+            ui.note_automation_moved(&moved);
+        }
         match host.automation() {
             Some(n) => {
                 if let Some(v) = self.automation.view(n) {
                     ui.set_automation(v);
                 }
-                // The hold changes with each action, and the bar shows it every frame.
-                let (since, left) = self.automation.hold();
-                ui.set_automation_hold(since, left);
             }
             None if self.automation.has_shown() => {
                 self.automation = super::automation::AutomationSurface::default();

@@ -1,0 +1,2100 @@
+//! The Rynth looter over a world that answers as a server would, with RynthAi's own cases for
+//! whose corpses it loots, its own death corpse and what it salvages.
+
+use pyreal_plugin_api::BotFeature;
+
+use super::{LootFrom, RynthSettings};
+use crate::inventory::{Judgement, Mark, NeverSell, Pack, Source, Thing, Verdict};
+use crate::sample_loot::{
+    add_corpse, bag, corpse, inventory, judged, put, thing, Errands, ME, UST,
+};
+use crate::{Command, Inventory, LineKind};
+
+const CORPSE: u32 = 0x8000_2000;
+const SECOND: u32 = 0x8000_2001;
+const THIRD: u32 = 0x8000_2002;
+const SWORD: u32 = 0x8000_0001;
+const RING: u32 = 0x8000_0002;
+const CLOAK: u32 = 0x8000_0003;
+const GOLD: u32 = 64;
+
+fn with(settings: RynthSettings, inv: Inventory) -> Errands {
+    let mut e = Errands::rynth(settings, inv);
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e
+}
+
+fn errands(inv: Inventory) -> Errands {
+    with(RynthSettings::default(), inv)
+}
+
+/// A pack with a salvaging tool in it.
+fn tooled() -> Inventory {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(UST, "Ust", ME));
+    inv.salvage_tool = Some(UST);
+    inv
+}
+
+fn taken(e: &Errands) -> Vec<u32> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Take { item, .. } | Command::Join { item, .. } => Some(*item),
+            _ => None,
+        })
+        .collect()
+}
+
+fn opened(e: &Errands) -> Vec<u32> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Use(id) if (CORPSE..=THIRD).contains(id) => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn salvaged(e: &Errands) -> Vec<Vec<u32>> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Salvage(ids) => Some(ids.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn notes(e: &Errands) -> Vec<String> {
+    e.engine
+        .log()
+        .lines()
+        .filter(|l| l.kind == LineKind::Note)
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+fn keep(id: u32, name: &str, container: u32) -> Thing {
+    judged(thing(id, name, container), Verdict::Keep, "Keep it")
+}
+
+fn salvage(id: u32, name: &str, container: u32) -> Thing {
+    let mut t = judged(thing(id, name, container), Verdict::Salvage, "Salvage it");
+    t.extra.material = GOLD;
+    t.extra.workmanship = 5.0;
+    t
+}
+
+/// A corpse whose description names the character as its killer.
+fn my_kill(id: u32, name: &str, metres: f32) -> crate::Container {
+    crate::Container {
+        described: true,
+        killer: Some("Me".into()),
+        ..corpse(id, name, metres)
+    }
+}
+
+#[test]
+fn an_own_kill_is_opened_looted_by_the_profile_and_left_done() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![keep(SWORD, "Sword", CORPSE), thing(CLOAK, "Cloak", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.run(60);
+    assert_eq!(opened(&e), [CORPSE]);
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(e.inv.items[&CLOAK].container == CORPSE);
+    assert!(
+        notes(&e).iter().any(|n| n.contains("Took 1 item")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn a_walk_to_a_corpse_cut_short_goes_again_and_the_corpse_is_not_given_up() {
+    let mut inv = inventory(20);
+    let mut c = corpse(CORPSE, "Corpse of Drudge", 5.0);
+    c.place = Some(crate::Place {
+        cell: 0xA9B4_0021,
+        x: 65.0,
+        y: 60.0,
+        z: 0.0,
+    });
+    add_corpse(&mut inv, c, vec![keep(SWORD, "Sword", CORPSE)]);
+    let mut e = errands(inv);
+    e.walks_cut = 1;
+    e.run(60);
+    let walks = e
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Walk { .. }))
+        .count();
+    assert_eq!(walks, 2, "{:?}", e.commands());
+    assert_eq!(opened(&e), [CORPSE], "{:?}", e.commands());
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(
+        !notes(&e).iter().any(|n| n.contains("blocked")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn only_the_looted_salvage_is_salvaged_never_what_was_already_carried() {
+    let mut inv = tooled();
+    put(&mut inv, salvage(0x5000_0100, "Old Goblet", ME));
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![
+            salvage(SWORD, "Gold Goblet", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+        ],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(salvaged(&e), [vec![SWORD, RING]], "one batch");
+    assert!(e.inv.items.contains_key(&0x5000_0100));
+}
+
+#[test]
+fn worn_retained_foolproof_and_kept_items_are_not_salvaged() {
+    let mut inv = tooled();
+    let mut retained = salvage(SWORD, "Retained Sword", CORPSE);
+    retained.extra.retained = true;
+    let mut listed = salvage(CORPSE + 100, "Listed Blade", CORPSE);
+    listed.extra.listed = true;
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![
+            retained,
+            salvage(RING, "Foolproof Aquamarine", CORPSE),
+            salvage(CLOAK, "Salvage (20)", CORPSE),
+            listed,
+        ],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(taken(&e).len(), 4);
+    assert!(salvaged(&e).is_empty(), "{:?}", salvaged(&e));
+}
+
+#[test]
+fn without_a_salvaging_tool_salvage_stays_on_the_corpse() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.run(60);
+    assert!(taken(&e).is_empty());
+    assert!(notes(&e).iter().any(|n| n.contains("no salvaging tool")));
+}
+
+#[test]
+fn part_full_bags_of_one_material_are_combined_and_others_left() {
+    let mut inv = tooled();
+    put(&mut inv, bag(0x5000_0201, GOLD, 5.0, 30));
+    put(&mut inv, bag(0x5000_0202, GOLD, 8.0, 40));
+    put(&mut inv, bag(0x5000_0203, 61, 5.0, 40));
+    put(&mut inv, bag(0x5000_0204, GOLD, 5.0, 100));
+    let mut e = errands(inv);
+    e.run(60);
+    // With no ranges in the profile, a material's bags go together whatever their workmanship.
+    assert_eq!(salvaged(&e).first(), Some(&vec![0x5000_0201, 0x5000_0202]));
+    assert!(e.inv.items.contains_key(&0x5000_0203));
+    assert!(e.inv.items.contains_key(&0x5000_0204));
+}
+
+#[test]
+fn bags_are_not_combined_across_the_profiles_workmanship_ranges() {
+    let mut inv = tooled();
+    inv.combine = Some(crate::loot::Combine::default());
+    put(&mut inv, bag(0x5000_0201, GOLD, 5.0, 30));
+    put(&mut inv, bag(0x5000_0202, GOLD, 8.0, 40));
+    let mut e = errands(inv);
+    e.run(60);
+    assert!(salvaged(&e).is_empty());
+}
+
+#[test]
+fn a_part_full_bag_of_the_material_goes_in_with_the_items() {
+    let mut inv = tooled();
+    put(&mut inv, bag(0x5000_0201, GOLD, 5.0, 30));
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.run(100);
+    assert_eq!(
+        salvaged(&e).first(),
+        Some(&vec![SWORD, 0x5000_0201]),
+        "{:?} {:?}",
+        e.commands(),
+        notes(&e)
+    );
+}
+
+fn killed_by(mut c: crate::Container, source: Source, killer: &str) -> crate::Container {
+    c.source = source;
+    c.killer = Some(killer.to_owned());
+    c.described = true;
+    c
+}
+
+#[test]
+fn loot_from_decides_whose_corpses_are_opened() {
+    let inv = || {
+        let mut inv = inventory(20);
+        for (id, source, killer) in [
+            (CORPSE, Source::Other, "Stranger"),
+            (SECOND, Source::Fellow, "Friend"),
+            (THIRD, Source::Own, "Me"),
+        ] {
+            add_corpse(
+                &mut inv,
+                killed_by(corpse(id, "Corpse of Drudge", 5.0), source, killer),
+                Vec::new(),
+            );
+        }
+        inv
+    };
+    for (from, expected) in [
+        (LootFrom::MyKills, vec![THIRD]),
+        (LootFrom::Fellowship, vec![SECOND, THIRD]),
+        (LootFrom::AllCorpses, vec![CORPSE, SECOND, THIRD]),
+    ] {
+        let mut e = with(
+            RynthSettings {
+                loot_from: from,
+                ..RynthSettings::default()
+            },
+            inv(),
+        );
+        e.run(120);
+        assert_eq!(opened(&e), expected, "{from:?}");
+    }
+}
+
+#[test]
+fn a_corpse_whose_killer_is_not_known_is_asked_about_beside_the_turn() {
+    use crate::activity::{Activity, View};
+    let mut inv = inventory(20);
+    let mut c = corpse(CORPSE, "Corpse of Olthoi Slayer", 4.0);
+    c.source = Source::Other;
+    add_corpse(&mut inv, c, Vec::new());
+    let obs = crate::Observation {
+        inventory: Some(std::sync::Arc::new(inv)),
+        ..crate::Observation::default()
+    };
+    let view = View {
+        now: std::time::Duration::from_secs(100),
+        world: &obs,
+    };
+    let mut loot = super::RynthLoot::default();
+    // Not a turn of its own: the route walks on while the description comes.
+    assert!(Activity::<Command>::want(&mut loot, &view).is_none());
+    let asked = Activity::<Command>::aside(&mut loot, &view).expect("asked about");
+    assert!(
+        matches!(
+            asked.body,
+            crate::action::Body::Command(Command::Appraise(CORPSE))
+        ),
+        "{asked:?}"
+    );
+    assert!(
+        Activity::<Command>::aside(&mut loot, &view).is_none(),
+        "asked once"
+    );
+    assert!(Activity::<Command>::want(&mut loot, &view).is_none());
+}
+
+#[test]
+fn a_corpse_out_of_range_is_left_alone() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 12.0),
+        Vec::new(),
+    );
+    let mut e = errands(inv);
+    e.run(40);
+    assert!(opened(&e).is_empty());
+}
+
+#[test]
+fn the_own_death_corpse_is_taken_back_whole_and_nothing_of_it_salvaged() {
+    let mut inv = tooled();
+    let mut mine = corpse(CORPSE, "Corpse of Me", 5.0);
+    mine.source = Source::Mine;
+    // An ordinary corpse nearer: the character's own goes first.
+    add_corpse(
+        &mut inv,
+        corpse(SECOND, "Corpse of Drudge", 2.0),
+        Vec::new(),
+    );
+    add_corpse(
+        &mut inv,
+        mine,
+        vec![
+            thing(SWORD, "Sword", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+        ],
+    );
+    let mut e = errands(inv);
+    e.run(100);
+    assert_eq!(opened(&e).first(), Some(&CORPSE));
+    assert_eq!(taken(&e), [SWORD, RING]);
+    assert!(salvaged(&e).is_empty());
+}
+
+#[test]
+fn a_rare_corpse_goes_first_and_a_rare_is_taken_into_the_kept_slots() {
+    let mut inv = inventory(20);
+    inv.packs = vec![Pack {
+        id: ME,
+        slots: 1,
+        used: 0,
+    }];
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 2.0),
+        vec![keep(SWORD, "Sword", CORPSE)],
+    );
+    let mut rare_corpse = corpse(SECOND, "Corpse of Olthoi", 5.0);
+    rare_corpse.rare = true;
+    rare_corpse.described = true;
+    let mut rare = thing(RING, "Hunter's Crystal", SECOND);
+    rare.extra.rare = true;
+    rare.never_sell = Some(NeverSell::Rare);
+    add_corpse(&mut inv, rare_corpse, vec![rare]);
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(opened(&e), [SECOND], "no room for an ordinary corpse");
+    assert_eq!(taken(&e), [RING]);
+}
+
+#[test]
+fn marks_decide_before_the_profile() {
+    let mut inv = inventory(20);
+    let mut wanted = thing(SWORD, "Sword", CORPSE);
+    wanted.mark = Some(Mark::Keep);
+    let mut junk = keep(RING, "Ring", CORPSE);
+    junk.mark = Some(Mark::Junk);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![wanted, junk],
+    );
+    let mut e = errands(inv);
+    e.run(60);
+    assert_eq!(taken(&e), [SWORD]);
+}
+
+#[test]
+fn keep_up_to_counts_the_items_that_meet_the_rule() {
+    let mut inv = inventory(20);
+    let mut carried = thing(0x5000_0100, "Prismatic Taper", ME);
+    carried.judged = Some(Judgement {
+        counts_for: vec!["Tapers".to_owned()],
+        ..Judgement::new(Verdict::Keep, Some("Something else".to_owned()))
+    });
+    put(&mut inv, carried);
+    let item = |id| {
+        judged(
+            thing(id, "Prismatic Taper", CORPSE),
+            Verdict::KeepUpTo(2),
+            "Tapers",
+        )
+    };
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![item(SWORD), item(RING)],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(taken(&e), [SWORD]);
+}
+
+#[test]
+fn an_item_the_rule_cannot_decide_is_appraised_and_then_left_with_a_line() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![judged(
+            thing(SWORD, "Wand", CORPSE),
+            Verdict::Appraise,
+            "Wands",
+        )],
+    );
+    let mut e = errands(inv);
+    e.run(200);
+    assert!(e.commands().contains(&Command::Appraise(SWORD)));
+    assert!(taken(&e).is_empty());
+    assert!(
+        notes(&e).iter().any(|n| n.contains("appraisal never came")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn a_quest_refusal_drops_the_item_at_once_and_another_refusal_after_three_tries() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![keep(SWORD, "Token", CORPSE), keep(RING, "Ring", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.refuse = vec![
+        (
+            SWORD,
+            "You have solved this quest too recently (0x043E)".into(),
+        ),
+        (RING, "failed".into()),
+    ];
+    e.run(120);
+    let sent = |id| taken(&e).iter().filter(|t| **t == id).count();
+    assert_eq!(sent(SWORD), 1);
+    assert_eq!(sent(RING), 3);
+    assert_eq!(
+        notes(&e).iter().filter(|n| n.contains("Left the")).count(),
+        2
+    );
+}
+
+#[test]
+fn a_scroll_of_a_spell_to_learn_is_taken_once_and_read() {
+    let mut inv = inventory(20);
+    let scroll = |id| {
+        let mut t = thing(id, "Scroll of Strength Self I", CORPSE);
+        t.learn = Some(2);
+        t
+    };
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![scroll(SWORD), scroll(RING)],
+    );
+    let mut e = errands(inv);
+    e.run(100);
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(e.commands().contains(&Command::Use(SWORD)));
+    assert!(!e.inv.items.contains_key(&SWORD));
+}
+
+#[test]
+fn only_an_open_chest_is_looted() {
+    let mut inv = inventory(20);
+    let mut shut = corpse(CORPSE, "Chest", 3.0);
+    shut.source = Source::Chest;
+    add_corpse(&mut inv, shut, vec![keep(SWORD, "Sword", CORPSE)]);
+    let mut open = corpse(SECOND, "Runed Chest", 3.0);
+    open.source = Source::Chest;
+    open.open = true;
+    add_corpse(&mut inv, open, vec![keep(RING, "Ring", SECOND)]);
+    let mut e = errands(inv);
+    e.run(80);
+    assert!(opened(&e).is_empty());
+    assert_eq!(taken(&e), [RING]);
+}
+
+#[test]
+fn a_corpse_that_never_opens_is_given_up_and_the_next_one_looted() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 2.0),
+        Vec::new(),
+    );
+    add_corpse(
+        &mut inv,
+        corpse(SECOND, "Corpse of Banderling", 5.0),
+        vec![keep(SWORD, "Sword", SECOND)],
+    );
+    let mut e = errands(inv);
+    e.refuse = vec![(CORPSE, "You can't open that (0x0036)".into())];
+    e.run(150);
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(
+        notes(&e).iter().any(|n| n.contains("given up")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn the_looter_takes_only_its_own_options_while_it_runs() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![keep(SWORD, "Sword", CORPSE)],
+    );
+    let mut e = errands(inv);
+    let set = |e: &mut Errands, key, value| e.engine.set_option(BotFeature::Loot, key, value);
+    set(&mut e, "rynth_boost", "yes").expect("the looter's own");
+    // There is one looter now: nothing picks another.
+    assert!(set(&mut e, "looter", "pyreal").is_err());
+    assert!(set(&mut e, "tidy", "no").is_err());
+    assert!(set(&mut e, "rynth_nothing", "yes").is_err());
+    e.run(60);
+    assert_eq!(taken(&e), [SWORD]);
+}
+
+#[test]
+fn settings_take_rynthais_ranges() {
+    let mut s = RynthSettings::default();
+    for key in super::KEYS {
+        let value = match key {
+            "rynth_loot_from" => "fellowship",
+            "rynth_loot_mode" => "rares",
+            k if ["_ms", "_yards", "_seconds", "_min", "_keep"]
+                .iter()
+                .any(|end| k.ends_with(end)) =>
+            {
+                "1000000"
+            }
+            _ => "yes",
+        };
+        s.set(key, value).expect(key);
+    }
+    assert_eq!(s.loot_from, LootFrom::Fellowship);
+    assert!(s.range_min() <= s.range_max());
+    assert!(s.set("rynth_open_retry_ms", "soon").is_err());
+}
+
+#[test]
+fn a_filling_pack_keeps_two_slots_for_weapon_swaps() {
+    let mut inv = inventory(20);
+    inv.packs = vec![Pack {
+        id: ME,
+        slots: 3,
+        used: 0,
+    }];
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![keep(SWORD, "Sword", CORPSE), keep(RING, "Ring", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.run(80);
+    assert_eq!(taken(&e), [SWORD, RING]);
+
+    let mut inv = e.inv.clone();
+    add_corpse(
+        &mut inv,
+        corpse(SECOND, "Corpse of Drudge", 5.0),
+        vec![keep(CLOAK, "Cloak", SECOND)],
+    );
+    let mut e = errands(inv);
+    e.run(60);
+    assert!(opened(&e).is_empty(), "one free slot: no corpse is claimed");
+}
+
+// The chest looter with keys.
+
+const CHEST: u32 = 0x8000_4000;
+const KEY: u32 = 0x5000_0200;
+
+fn locked_chest() -> crate::Container {
+    let mut c = corpse(CHEST, "Chest", 2.0);
+    c.source = Source::Chest;
+    c.locked = true;
+    c.described = true;
+    c
+}
+
+/// A chest holding one wanted item, a key carried, both picked.
+fn keyed(relock: u32) -> Errands {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(KEY, "Legendary Key", ME));
+    add_corpse(&mut inv, locked_chest(), vec![keep(SWORD, "Sword", CHEST)]);
+    let settings = RynthSettings {
+        chest_relock_seconds: relock,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    pick(&mut e);
+    e
+}
+
+fn pick(e: &mut Errands) {
+    option(e, "rynth_chest", &format!("{CHEST} Chest"));
+    option(e, "rynth_key", &format!("{KEY} Legendary Key"));
+}
+
+fn option(e: &mut Errands, key: &str, value: &str) {
+    e.engine
+        .set_option(BotFeature::Loot, key, value)
+        .expect("taken");
+}
+
+fn keyings(e: &Errands) -> usize {
+    e.commands()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Command::UseOn {
+                    item: KEY,
+                    target: CHEST
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn a_chest_is_unlocked_opened_looted_shut_and_keyed_again_after_the_wait() {
+    let mut e = keyed(20);
+    e.fits.push((KEY, CHEST));
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(100);
+    assert_eq!(keyings(&e), 1, "{:?}", e.commands());
+    assert_eq!(taken(&e), [SWORD]);
+    assert!(!e.inv.containers[0].open, "{:?}", e.commands());
+    // Read unlocked and now locked: it has reset, and is keyed at once.
+    e.inv.containers[0].locked = true;
+    e.run(40);
+    assert_eq!(keyings(&e), 2, "{:?}", notes(&e));
+    // With nothing read, the next key waits the re-lock wait out.
+    e.run(100);
+    assert_eq!(keyings(&e), 2, "{:?}", notes(&e));
+    e.run(150);
+    assert_eq!(keyings(&e), 3, "{:?}", notes(&e));
+}
+
+#[test]
+fn keys_the_server_keeps_calling_unusable_stop_the_run() {
+    let mut e = keyed(20);
+    put(&mut e.inv, thing(KEY + 1, "Legendary Key", ME));
+    e.keys_unusable = true;
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(300);
+    let used = e
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::UseOn { target: CHEST, .. }))
+        .count();
+    assert_eq!(used, 3, "{:?}", notes(&e));
+    assert!(
+        notes(&e).iter().any(|n| n.contains("can't be used")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn a_key_that_does_not_fit_stops_the_run_with_the_reason() {
+    let mut e = keyed(20);
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(60);
+    assert_eq!(keyings(&e), 1);
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("that key does not fit")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
+fn the_chest_run_needs_a_chest_and_a_key_and_ends_when_the_keys_are_gone() {
+    let mut e = errands(inventory(20));
+    let start = e
+        .engine
+        .set_option(BotFeature::Loot, "rynth_chest_run", "start");
+    assert_eq!(start, Err("Pick a chest first.".to_owned()));
+    let mut e = keyed(20);
+    crate::sample_loot::take_out(&mut e.inv, KEY);
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(10);
+    assert_eq!(keyings(&e), 0);
+    assert!(
+        notes(&e).iter().any(|n| n.contains("out of keys")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+// Loot by name and ground loot.
+
+const LYING: u32 = 0x8000_5000;
+
+fn lies(inv: &mut Inventory, t: Thing, metres: f32, carried: bool) {
+    inv.ground.push(crate::GroundObject {
+        id: t.id,
+        name: t.name.clone(),
+        distance: metres,
+        carried,
+    });
+    if carried {
+        put(inv, t);
+    }
+}
+
+#[test]
+fn a_name_is_the_whole_name_unless_a_star_makes_it_a_part() {
+    use super::byname::{clean_list, matches};
+    assert!(matches("scarab", "Scarab"));
+    assert!(!matches("scarab", "Lead Scarab"));
+    assert!(matches("*scarab", "Lead Scarab"));
+    assert!(matches("lead*", "Lead Scarab"));
+    assert!(matches("*ad sc*", "Lead Scarab"));
+    assert!(!matches("*", "Lead Scarab"));
+    assert_eq!(clean_list(" Chest |chest|| \"Key\" "), "Chest | Key");
+}
+
+#[test]
+fn a_named_thing_is_picked_up_and_a_fixed_one_used_a_few_times_only() {
+    let mut inv = inventory(20);
+    lies(&mut inv, thing(LYING, "Lead Scarab", 0), 3.0, true);
+    lies(&mut inv, thing(LYING + 1, "Old Shrine", 0), 4.0, false);
+    lies(&mut inv, thing(LYING + 2, "Lead Pea", 0), 3.0, true);
+    lies(&mut inv, thing(LYING + 3, "Far Scarab", 0), 90.0, true);
+    let settings = RynthSettings {
+        loot_names: "*scarab | Old Shrine".to_owned(),
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(600);
+    assert_eq!(taken(&e), [LYING]);
+    let uses = e
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Use(id) if *id == LYING + 1))
+        .count();
+    assert_eq!(uses, 4, "{:?}", e.commands());
+}
+
+#[test]
+fn ground_loot_takes_what_the_profile_wants_within_range_and_is_off_by_default() {
+    let ground = || {
+        let mut inv = inventory(20);
+        lies(&mut inv, keep(LYING, "Sword", 0), 3.0, true);
+        lies(&mut inv, thing(LYING + 1, "Rock", 0), 3.0, true);
+        lies(&mut inv, keep(LYING + 2, "Ring", 0), 40.0, true);
+        inv
+    };
+    let mut off = errands(ground());
+    off.run(30);
+    assert!(taken(&off).is_empty());
+    let settings = RynthSettings {
+        ground_loot: true,
+        ..RynthSettings::default()
+    };
+    let mut on = with(settings, ground());
+    on.run(60);
+    assert_eq!(taken(&on), [LYING]);
+}
+
+// Rares mode and mana stones.
+
+const STONE: u32 = 0x5000_0300;
+
+fn magical(id: u32, name: &str, container: u32, mana: u32) -> Thing {
+    let mut t = thing(id, name, container);
+    t.extra.mana = mana;
+    t
+}
+
+fn drains(e: &Errands) -> Vec<(u32, u32)> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::UseOn { item, target } => Some((*item, *target)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rares_mode_takes_rares_and_needed_mana_stones_only() {
+    let mut inv = inventory(20);
+    let mut rare = thing(RING, "Rare Ring", CORPSE);
+    rare.extra.rare = true;
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![
+            keep(SWORD, "Sword", CORPSE),
+            rare,
+            thing(CLOAK, "Greater Mana Stone", CORPSE),
+        ],
+    );
+    let settings = RynthSettings {
+        rares_mode: true,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(80);
+    let mut got = taken(&e);
+    got.sort_unstable();
+    assert_eq!(got, [RING, CLOAK]);
+}
+
+#[test]
+fn rares_mode_still_takes_the_own_death_corpse_back_whole() {
+    let mut inv = inventory(20);
+    let mut mine = corpse(CORPSE, "Corpse of Me", 2.0);
+    mine.source = Source::Mine;
+    add_corpse(
+        &mut inv,
+        mine,
+        vec![thing(SWORD, "Sword", CORPSE), thing(CLOAK, "Cloak", CORPSE)],
+    );
+    let settings = RynthSettings {
+        rares_mode: true,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(80);
+    let mut got = taken(&e);
+    got.sort_unstable();
+    assert_eq!(got, [SWORD, CLOAK]);
+}
+
+#[test]
+fn a_mana_stone_is_left_at_the_keep_count() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![thing(CLOAK, "Greater Mana Stone", CORPSE)],
+    );
+    let settings = RynthSettings {
+        mana_stones_keep: 1,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(60);
+    assert!(taken(&e).is_empty());
+}
+
+#[test]
+fn only_an_item_taken_for_its_mana_is_drained_one_at_a_time() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    // Carried before: never drained, whatever it holds.
+    put(&mut inv, magical(SWORD, "Heirloom", ME, 9000));
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![
+            magical(RING, "Glowing Ring", CORPSE, 3000),
+            magical(CLOAK, "Glowing Cloak", CORPSE, 3000),
+        ],
+    );
+    let mut e = errands(inv);
+    e.run(150);
+    assert_eq!(taken(&e), [RING], "{:?}", e.commands());
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+    assert!(e.inv.items.contains_key(&SWORD));
+}
+
+#[test]
+fn an_item_whose_mana_shows_only_when_appraised_is_appraised_taken_and_drained() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    let mut ring = thing(RING, "Glowing Ring", CORPSE);
+    ring.appraised = false;
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![ring],
+    );
+    let mut e = errands(inv);
+    e.hidden_mana.push((RING, 3000));
+    e.run(150);
+    assert!(
+        e.commands().contains(&Command::Appraise(RING)),
+        "{:?}",
+        e.commands()
+    );
+    assert_eq!(taken(&e), [RING], "{:?}", e.commands());
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn nothing_is_taken_to_drain_from_your_own_corpse_or_one_whose_killer_is_unknown() {
+    for source in [Source::Mine, Source::Other] {
+        let mut inv = inventory(20);
+        put(&mut inv, thing(STONE, "Mana Stone", ME));
+        let mut c = corpse(CORPSE, "Corpse of Drakkon", 2.0);
+        c.source = source;
+        c.described = true;
+        add_corpse(
+            &mut inv,
+            c,
+            vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+        );
+        // Recover Own Corpse off, and every corpse looted: the corpse is judged as any other.
+        let settings = RynthSettings {
+            own_corpse: false,
+            loot_from: LootFrom::AllCorpses,
+            ..RynthSettings::default()
+        };
+        let mut e = with(settings, inv);
+        e.run(150);
+        assert!(taken(&e).is_empty(), "{source:?}: {:?}", e.commands());
+        assert!(drains(&e).is_empty(), "{source:?}: {:?}", e.commands());
+    }
+}
+
+#[test]
+fn something_you_wore_is_never_taken_to_drain_wherever_it_turns_up() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    let mut ring = magical(RING, "Glowing Ring", ME, 3000);
+    ring.worn = true;
+    put(&mut inv, ring);
+    let mut e = errands(inv);
+    e.run(5);
+    // It falls onto a corpse the character's kill left, as gear does at a death.
+    crate::sample_loot::take_out(&mut e.inv, RING);
+    add_corpse(
+        &mut e.inv,
+        corpse(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+    );
+    e.run(150);
+    assert!(taken(&e).is_empty(), "{:?}", e.commands());
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn the_drain_goes_before_the_next_item_on_the_corpse() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![
+            magical(RING, "Glowing Ring", CORPSE, 3000),
+            keep(CLOAK, "Cloak", CORPSE),
+        ],
+    );
+    let mut e = errands(inv);
+    e.run(150);
+    let order: Vec<&str> = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Take { item, .. } if *item == RING => Some("ring"),
+            Command::Take { item, .. } if *item == CLOAK => Some("cloak"),
+            Command::UseOn { .. } => Some("drain"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["ring", "drain", "cloak"], "{:?}", e.commands());
+}
+
+#[test]
+fn a_stone_the_server_calls_full_is_passed_over_for_the_next_at_once() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    put(&mut inv, thing(STONE + 1, "Greater Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+    );
+    let mut e = errands(inv);
+    e.full_stones.push(STONE);
+    for _ in 0..300 {
+        e.run(1);
+        if !drains(&e).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+    // Well inside the 8 s a drain with no answer is given.
+    e.run(30);
+    assert_eq!(
+        drains(&e),
+        [(STONE, RING), (STONE + 1, RING)],
+        "{:?}",
+        e.commands()
+    );
+    assert!(!e.inv.items.contains_key(&RING));
+}
+
+/// The ring is taken to drain, and Auto-Loot goes off before its drain goes out.
+fn ring_taken_then_looting_off(settings: RynthSettings) -> Errands {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+    );
+    let mut e = with(settings, inv);
+    for _ in 0..300 {
+        e.run(1);
+        if taken(&e).contains(&RING) {
+            break;
+        }
+    }
+    assert!(taken(&e).contains(&RING), "{:?}", e.commands());
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e
+}
+
+#[test]
+fn an_item_taken_to_drain_is_drained_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.run(60);
+    assert!(!e.engine.is_on(BotFeature::Loot));
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+    assert!(!e.inv.items.contains_key(&RING));
+}
+
+#[test]
+fn with_macro_off_unticked_the_drain_waits_for_auto_loot() {
+    let settings = RynthSettings {
+        mana_tap_macro_off: false,
+        ..RynthSettings::default()
+    };
+    let mut e = ring_taken_then_looting_off(settings);
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.run(60);
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn a_pause_holds_the_drain_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.engine.pause(&mut e.world);
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn with_rynthsuite_off_the_drain_waits_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.engine.set_allowed(&mut e.world, false);
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.engine.set_allowed(&mut e.world, true);
+    e.run(60);
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn the_players_own_casts_hold_the_drain_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.world.obs.character = Some(std::sync::Arc::new(character(|c| {
+        c.cast_lately = true;
+    })));
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.world.obs.character = None;
+    e.run(60);
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn with_auto_loot_off_nothing_the_looter_did_not_take_is_drained() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    put(&mut inv, magical(RING, "Glowing Ring", ME, 3000));
+    put(
+        &mut inv,
+        judged(
+            magical(RING + 1, "Glowing Amulet", ME, 5000),
+            Verdict::Leave,
+            "no rule",
+        ),
+    );
+    let mut e = crate::sample_loot::Errands::rynth(RynthSettings::default(), inv);
+    e.run(100);
+    // And with a run of Auto-Loot and back off, on items it never took.
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.run(20);
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e.run(100);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+}
+
+// Aetheria.
+
+const GEMSTONE: u32 = 0x5000_0400;
+const PIECE: u32 = 0x5000_0401;
+
+fn boxed() -> Inventory {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(GEMSTONE, "Aetheria Mana Stone", ME));
+    for id in [PIECE, PIECE + 1] {
+        let mut t = thing(id, "Coalesced Aetheria", ME);
+        t.class = 42_635;
+        put(&mut inv, t);
+    }
+    inv
+}
+
+#[test]
+fn aetheria_is_unboxed_one_at_a_time_when_on_or_asked_and_not_otherwise() {
+    let mut off = errands(boxed());
+    off.run(50);
+    assert!(drains(&off).is_empty());
+    option(&mut off, "rynth_unbox_now", "now");
+    off.run(100);
+    assert_eq!(drains(&off), [(GEMSTONE, PIECE), (GEMSTONE, PIECE + 1)]);
+    assert!(
+        notes(&off)
+            .iter()
+            .any(|n| n.ends_with("Aetheria unboxed: 2 revealed.")),
+        "{:?}",
+        notes(&off)
+    );
+}
+
+#[test]
+fn a_piece_refused_waits_longer_each_time_and_is_given_up_after_three() {
+    let mut inv = boxed();
+    crate::sample_loot::take_out(&mut inv, PIECE + 1);
+    let settings = RynthSettings {
+        unbox_aetheria: true,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.refuse
+        .push((PIECE, "You're too busy! (0x001D)".to_owned()));
+    e.run(90);
+    assert_eq!(drains(&e).len(), 1, "10 s before the next try");
+    e.run(1500);
+    assert_eq!(drains(&e).len(), 3);
+}
+
+// Auto Cram and Auto Stack.
+
+const PEA: u32 = 0x5000_0500;
+
+fn part_stack(id: u32, stack: u32) -> Thing {
+    let mut t = thing(id, "Lead Pea", ME);
+    t.class = 77;
+    t.stack = stack;
+    t.max_stack = 100;
+    t
+}
+
+#[test]
+fn the_smallest_part_stack_goes_onto_the_largest_as_far_as_it_fits() {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 30));
+    let mut e = errands(inv);
+    e.run(60);
+    assert_eq!(
+        e.commands(),
+        [Command::JoinSome {
+            item: PEA + 1,
+            target: PEA,
+            count: 10
+        }]
+    );
+}
+
+#[test]
+fn cramming_is_off_until_asked_and_moves_loose_items_to_a_side_pack() {
+    let mut inv = inventory(20);
+    inv.packs.push(Pack {
+        id: ME + 1,
+        slots: 10,
+        used: 0,
+    });
+    put(&mut inv, thing(SWORD, "Sword", ME));
+    put(&mut inv, thing(RING, "Foci of Strife", ME));
+    let mut e = errands(inv);
+    e.run(30);
+    assert!(e.commands().is_empty());
+    option(&mut e, "rynth_cram_now", "now");
+    e.run(60);
+    assert_eq!(
+        e.commands(),
+        [Command::Take {
+            item: SWORD,
+            container: ME + 1
+        }]
+    );
+}
+
+#[test]
+fn stacking_goes_beside_the_turn_and_never_takes_it() {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 5));
+    let mut e = errands(inv);
+    e.run(30);
+    assert_eq!(e.inv.items[&PEA].stack, 95, "{:?}", e.commands());
+    assert!(!e.inv.items.contains_key(&(PEA + 1)));
+    let chose = e
+        .engine
+        .log()
+        .lines()
+        .any(|l| l.text.contains("Chose Auto-Loot"));
+    assert!(!chose, "the stacking took no turn");
+}
+
+/// Part stacks of one kind with Auto-Loot off, as Conquest Coins that the server puts in the pack
+/// one by one while the character only fights.
+fn coins_with_auto_loot_off() -> Errands {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 5));
+    crate::sample_loot::Errands::rynth(RynthSettings::default(), inv)
+}
+
+#[test]
+fn stacks_are_joined_while_the_run_goes_with_auto_loot_off() {
+    let mut e = coins_with_auto_loot_off();
+    e.switch(BotFeature::VendorTrip, true).expect("allowed");
+    e.run(30);
+    assert_eq!(e.inv.items[&PEA].stack, 95, "{:?}", e.commands());
+    assert!(!e.inv.items.contains_key(&(PEA + 1)));
+}
+
+#[test]
+fn with_nothing_on_or_the_run_paused_no_stack_is_joined() {
+    let mut e = coins_with_auto_loot_off();
+    e.run(30);
+    assert!(e.commands().is_empty(), "nothing on: {:?}", e.commands());
+    e.switch(BotFeature::VendorTrip, true).expect("allowed");
+    e.engine.pause(&mut e.world);
+    e.run(30);
+    assert!(e.commands().is_empty(), "paused: {:?}", e.commands());
+    e.engine.resume();
+    e.run(30);
+    assert_eq!(e.inv.items[&PEA].stack, 95, "{:?}", e.commands());
+}
+
+#[test]
+fn with_auto_stack_off_and_auto_loot_off_no_stack_is_joined() {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 5));
+    let settings = RynthSettings {
+        auto_stack: false,
+        auto_cram: false,
+        ..RynthSettings::default()
+    };
+    let mut e = crate::sample_loot::Errands::rynth(settings, inv);
+    e.switch(BotFeature::VendorTrip, true).expect("allowed");
+    e.run(30);
+    assert!(e.commands().is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn nothing_is_stacked_while_the_client_is_busy() {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 5));
+    let mut e = errands(inv);
+    e.world.obs.character = Some(std::sync::Arc::new(crate::character::Character {
+        busy: true,
+        ..Default::default()
+    }));
+    e.run(40);
+    assert!(opened(&e).is_empty(), "{:?}", e.commands());
+    e.world.obs.character = None;
+    e.run(30);
+    assert_eq!(e.commands().len(), 1);
+}
+
+#[test]
+fn a_merge_that_never_lands_waits_and_the_next_pair_goes_meanwhile() {
+    let mut inv = inventory(20);
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 30));
+    put(&mut inv, part_stack(PEA + 2, 20));
+    let mut e = errands(inv);
+    e.silent.push(PEA + 2);
+    e.run(120);
+    let merges: Vec<(u32, u32)> = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::JoinSome { item, target, .. } => Some((*item, *target)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(merges[0], (PEA + 2, PEA), "the smallest onto the largest");
+    assert_eq!(merges[1], (PEA + 1, PEA), "{merges:?}");
+    assert_eq!(
+        merges.iter().filter(|m| **m == (PEA + 2, PEA)).count(),
+        1,
+        "not sent again in its time: {merges:?}"
+    );
+    assert_eq!(e.inv.items[&PEA].stack, 100);
+}
+
+#[test]
+fn cramming_puts_an_item_in_the_side_pack_with_the_most_room() {
+    let mut inv = inventory(20);
+    inv.packs.push(Pack {
+        id: ME + 1,
+        slots: 10,
+        used: 8,
+    });
+    inv.packs.push(Pack {
+        id: ME + 2,
+        slots: 10,
+        used: 1,
+    });
+    put(&mut inv, thing(SWORD, "Sword", ME));
+    let mut e = with(
+        RynthSettings {
+            auto_cram: true,
+            ..RynthSettings::default()
+        },
+        inv,
+    );
+    e.run(30);
+    assert_eq!(
+        e.commands(),
+        [Command::Take {
+            item: SWORD,
+            container: ME + 2
+        }]
+    );
+}
+
+// What a review of the port found.
+
+#[test]
+fn switching_auto_loot_off_ends_a_chest_run() {
+    let mut e = keyed(20);
+    e.fits.push((KEY, CHEST));
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(100);
+    assert_eq!(keyings(&e), 1);
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.inv.containers[0].locked = true;
+    e.run(400);
+    assert_eq!(keyings(&e), 1, "{:?}", notes(&e));
+}
+
+#[test]
+fn switching_looting_off_ends_an_unboxing_asked_for() {
+    let mut e = errands(boxed());
+    option(&mut e, "rynth_unbox_now", "now");
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.run(100);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn an_item_listed_or_wanted_after_it_was_taken_is_not_drained() {
+    for listed in [true, false] {
+        let mut inv = inventory(20);
+        put(&mut inv, thing(STONE, "Mana Stone", ME));
+        add_corpse(
+            &mut inv,
+            my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+            vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+        );
+        let mut e = errands(inv);
+        for _ in 0..200 {
+            e.run(1);
+            if e.inv.items.get(&RING).is_some_and(|t| t.container == ME) {
+                break;
+            }
+        }
+        let ring = e.inv.items.get_mut(&RING).expect("taken");
+        assert_eq!(ring.container, ME);
+        if listed {
+            ring.extra.listed = true;
+        } else {
+            ring.judged = Some(Judgement::new(Verdict::Keep, Some("New".to_owned())));
+        }
+        e.set();
+        e.run(100);
+        assert!(drains(&e).is_empty(), "{listed}: {:?}", e.commands());
+    }
+}
+
+#[test]
+fn a_scroll_waiting_only_to_be_learned_is_dropped_with_learning_off() {
+    let mut inv = inventory(20);
+    for id in [SWORD, RING] {
+        let mut t = thing(id, "Scroll of Strength Self I", ME);
+        t.learn = Some(id);
+        put(&mut inv, t);
+    }
+    let mut scrolls = super::scrolls::Scrolls::default();
+    let now = std::time::Duration::from_secs(100);
+    scrolls.add(SWORD, "Learned", Some(SWORD), false, now);
+    scrolls.add(RING, "By a rule", Some(RING), true, now);
+    scrolls.tick(&inv, now, false, &mut Vec::new());
+    assert_eq!(scrolls.due(&inv, now).map(|t| t.id), Some(RING));
+    // A Keep mark leaves even that one unread.
+    inv.items.get_mut(&RING).expect("carried").mark = Some(Mark::Keep);
+    assert!(scrolls.due(&inv, now).is_none());
+}
+
+#[test]
+fn one_request_takes_one_workmanship_range_of_a_material() {
+    let mut inv = tooled();
+    inv.combine = Some(crate::loot::Combine::default());
+    let mut fine = salvage(RING, "Fine Goblet", CORPSE);
+    fine.extra.workmanship = 8.0;
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE), fine],
+    );
+    let mut e = errands(inv);
+    e.run(200);
+    assert_eq!(salvaged(&e), [vec![SWORD], vec![RING]]);
+}
+
+#[test]
+fn a_named_item_with_no_room_is_not_used() {
+    let mut inv = inventory(20);
+    lies(&mut inv, thing(LYING, "Lead Scarab", 0), 3.0, true);
+    for p in &mut inv.packs {
+        p.slots = p.used;
+    }
+    let settings = RynthSettings {
+        loot_names: "*scarab".to_owned(),
+        stop_when_pack_full: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(100);
+    assert!(e.commands().is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn an_action_dropped_without_an_answer_does_not_stop_the_looter() {
+    use crate::activity::{Activity, Step, View};
+    let clock = crate::FakeClock::new(crate::WallTime {
+        unix_ms: 1_796_040_000_000,
+        utc_offset_secs: 0,
+    });
+    let obs = crate::Observation {
+        inventory: Some(std::sync::Arc::new(inventory(20))),
+        ..crate::Observation::default()
+    };
+    let view = View {
+        now: std::time::Duration::from_secs(100),
+        world: &obs,
+    };
+    let mut loot = super::RynthLoot {
+        sent: Some(super::Sent::Appraise),
+        ..super::RynthLoot::default()
+    };
+    let mut budget = crate::clock::Budget::new(&clock, std::time::Duration::from_secs(1), 100);
+    let step: Step<Command> = loot.next(&view, &mut budget);
+    assert!(matches!(step, Step::Done(_)), "{step:?}");
+}
+
+/// A tooled pack with salvage already carried: `things` in the main pack.
+fn carrying(things: Vec<Thing>) -> Inventory {
+    let mut inv = tooled();
+    for t in things {
+        put(&mut inv, t);
+    }
+    inv
+}
+
+/// The looter with Salvage Carried Items as `on` says.
+fn salvaging(on: bool, inv: Inventory) -> Errands {
+    let settings = RynthSettings {
+        salvage_carried: on,
+        ..RynthSettings::default()
+    };
+    with(settings, inv)
+}
+
+fn said(e: &Errands, part: &str) -> bool {
+    notes(e).iter().any(|n| n.contains(part))
+}
+
+const OLD: u32 = 0x5000_0100;
+
+#[test]
+fn carried_items_are_listed_and_salvaged_only_when_forced_with_the_switch_on() {
+    let goblet = || carrying(vec![salvage(OLD, "Old Goblet", ME)]);
+    for (on, how) in [(false, "list"), (false, "force"), (true, "list")] {
+        let mut e = salvaging(on, goblet());
+        option(&mut e, "rynth_salvage_now", how);
+        e.run(40);
+        assert!(salvaged(&e).is_empty(), "{on} {how}");
+        assert!(said(&e, "Salvage would take 1 item you carry. Old Goblet."));
+        assert_eq!(!on, said(&e, "Salvage Carried Items is off"), "{on} {how}");
+    }
+    let mut e = salvaging(true, goblet());
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(40);
+    assert_eq!(salvaged(&e), [vec![OLD]]);
+}
+
+#[test]
+fn salvage_by_command_keeps_everything_a_protection_covers() {
+    let guarded = |n: u32, name: &str, change: fn(&mut Thing)| {
+        let mut t = salvage(OLD + n, name, ME);
+        change(&mut t);
+        t
+    };
+    let judgement = |t: &mut Thing, change: fn(&mut Judgement)| {
+        change(t.judged.as_mut().expect("judged"));
+    };
+    let mut kept_by = guarded(13, "Also Kept", |_| {});
+    judgement(&mut kept_by, |j| {
+        j.kept_by = Some(crate::inventory::KeptBy {
+            rule: "Keep it".into(),
+            how: crate::inventory::KeepMatch::Unreadable,
+        });
+    });
+    let mut unsure = guarded(14, "Unsure", |_| {});
+    judgement(&mut unsure, |j| j.certain = false);
+    let inv = carrying(vec![
+        guarded(1, "Marked", |t| t.mark = Some(Mark::Keep)),
+        guarded(2, "Listed", |t| t.extra.listed = true),
+        guarded(3, "Retained", |t| t.extra.retained = true),
+        guarded(4, "Tinkered", |t| t.never_sell = Some(NeverSell::Tinkered)),
+        guarded(5, "Imbued", |t| t.never_sell = Some(NeverSell::Imbued)),
+        guarded(6, "Inscribed", |t| {
+            t.never_sell = Some(NeverSell::Inscribed);
+        }),
+        guarded(7, "Rare", |t| t.extra.rare = true),
+        guarded(8, "Attuned", |t| t.attuned = true),
+        guarded(9, "Bonded", |t| t.bonded = true),
+        guarded(10, "Plain", |t| t.extra.material = 0),
+        guarded(11, "Worn", |t| t.worn = true),
+        guarded(12, "Foolproof Opal", |_| {}),
+        kept_by,
+        unsure,
+        keep(OLD + 15, "Wanted", ME),
+        guarded(16, "Gold Goblet", |_| {}),
+    ]);
+    let mut e = salvaging(true, inv);
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(40);
+    assert_eq!(salvaged(&e), [vec![OLD + 16]]);
+    assert!(said(
+        &e,
+        "The Also Kept is not salvaged because the rule Keep it may keep it."
+    ));
+}
+
+#[test]
+fn salvage_by_command_appraises_first_and_leaves_what_no_appraisal_came_for() {
+    let unseen = |id, name| {
+        let mut t = salvage(id, name, ME);
+        t.appraised = false;
+        t
+    };
+    let inv = carrying(vec![
+        unseen(OLD, "Seen Goblet"),
+        unseen(OLD + 1, "Dim Goblet"),
+    ]);
+    let mut e = salvaging(true, inv);
+    e.silent.push(OLD + 1);
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(100);
+    assert!(e.commands().contains(&Command::Appraise(OLD)));
+    assert_eq!(salvaged(&e), [vec![OLD]]);
+    assert!(said(&e, "1 item could not be appraised"));
+}
+
+#[test]
+fn salvage_by_command_can_be_held_to_the_main_pack() {
+    const SIDE: u32 = 0x5000_0900;
+    let mut inv = carrying(vec![salvage(OLD, "Main Goblet", ME)]);
+    inv.packs.push(Pack {
+        id: SIDE,
+        slots: 24,
+        used: 0,
+    });
+    put(&mut inv, salvage(OLD + 1, "Side Goblet", SIDE));
+    let mut e = salvaging(true, inv);
+    option(&mut e, "rynth_salvage_main_only", "yes");
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(40);
+    assert_eq!(salvaged(&e), [vec![OLD]]);
+}
+
+#[test]
+fn stopping_looting_or_the_switch_drops_salvage_asked_for() {
+    for by_switch in [false, true] {
+        let mut e = salvaging(true, carrying(vec![salvage(OLD, "Old Goblet", ME)]));
+        option(&mut e, "rynth_salvage_now", "force");
+        e.run(3);
+        assert!(said(&e, "Salvaging 1 item."), "{:?}", notes(&e));
+        if by_switch {
+            option(&mut e, "rynth_salvage_carried", "no");
+            option(&mut e, "rynth_salvage_carried", "yes");
+        } else {
+            e.switch(BotFeature::Loot, false).expect("allowed");
+            e.switch(BotFeature::Loot, true).expect("allowed");
+        }
+        e.run(60);
+        assert!(salvaged(&e).is_empty(), "{by_switch}");
+    }
+}
+
+#[test]
+fn salvage_by_command_waits_for_nothing_without_a_tool() {
+    let mut inv = carrying(vec![salvage(OLD, "Old Goblet", ME)]);
+    inv.salvage_tool = None;
+    let mut e = salvaging(true, inv);
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(20);
+    assert!(said(&e, "there is no salvaging tool"));
+    e.inv.salvage_tool = Some(UST);
+    e.run(60);
+    assert!(salvaged(&e).is_empty());
+}
+
+/// A corpse with one item to salvage, whose pickup is not answered or is refused.
+fn on_the_way(refuse: Option<&str>) -> Errands {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    match refuse {
+        Some(why) => e.refuse.push((SWORD, why.to_owned())),
+        None => e.silent.push(SWORD),
+    }
+    for _ in 0..100 {
+        e.run(1);
+        if !taken(&e).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(taken(&e), [SWORD]);
+    e.run(1);
+    e
+}
+
+/// The item turns up in the pack with its corpse gone.
+fn turns_up(e: &mut Errands) {
+    let mut t = crate::sample_loot::take_out(&mut e.inv, SWORD).expect("there");
+    t.container = ME;
+    put(&mut e.inv, t);
+    e.inv.containers.clear();
+}
+
+#[test]
+fn salvage_that_arrives_after_its_corpse_is_gone_is_still_salvaged() {
+    let mut e = on_the_way(None);
+    turns_up(&mut e);
+    e.run(400);
+    assert_eq!(salvaged(&e), [vec![SWORD]]);
+}
+
+#[test]
+fn salvage_whose_pickup_was_refused_is_not_salvaged_if_the_player_takes_it() {
+    let mut e = on_the_way(Some("You must complete a quest first (0x043E)"));
+    turns_up(&mut e);
+    e.run(80);
+    assert!(salvaged(&e).is_empty(), "{:?}", salvaged(&e));
+}
+
+#[test]
+fn looted_salvage_put_on_before_it_goes_is_kept_with_a_line() {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    for _ in 0..100 {
+        e.run(1);
+        if e.inv.items[&SWORD].container == ME {
+            break;
+        }
+    }
+    e.inv.items.get_mut(&SWORD).expect("taken").worn = true;
+    e.run(80);
+    assert!(salvaged(&e).is_empty());
+    assert!(said(
+        &e,
+        "The Gold Goblet is not salvaged because you are wearing it."
+    ));
+}
+
+#[test]
+fn a_chest_picked_up_with_looting_off_is_only_taken_from() {
+    use crate::sample_loot::take_out;
+    use std::time::Duration;
+
+    let mut inv = tooled();
+    let mut chest = corpse(CORPSE, "Chest", 2.0);
+    chest.source = Source::Chest;
+    chest.open = true;
+    add_corpse(
+        &mut inv,
+        chest,
+        vec![
+            keep(SWORD, "Sword", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+            thing(CLOAK, "Cloak", CORPSE),
+        ],
+    );
+    let mut pickup = super::ChestPickup::new(&RynthSettings::default(), CORPSE, Duration::ZERO);
+    let (mut sent, mut done) = (Vec::new(), None);
+    for tick in 0..200 {
+        let now = Duration::from_millis(tick * 100);
+        match pickup.step(&inv, now) {
+            super::PickupStep::Wait => {}
+            super::PickupStep::Send(command, _) => {
+                if let Command::Take { item, container } = command {
+                    let mut t = take_out(&mut inv, item).expect("in the chest");
+                    t.container = container;
+                    put(&mut inv, t);
+                    sent.push(item);
+                } else {
+                    panic!("only takes: {command:?}");
+                }
+                pickup.answered(&inv, None, now);
+            }
+            super::PickupStep::Done { took, .. } => {
+                done = Some(took);
+                break;
+            }
+        }
+    }
+    sent.sort_unstable();
+    assert_eq!(sent, [SWORD, RING]);
+    assert_eq!(done, Some(2));
+}
+
+#[test]
+fn an_attuned_item_or_one_from_a_corpse_whose_killer_is_not_known_is_never_drained() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    let mut ring = magical(RING, "Glowing Ring", CORPSE, 3000);
+    ring.attuned = true;
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![ring],
+    );
+    let mut e = errands(inv);
+    e.run(150);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+    );
+    let mut e = errands(inv);
+    e.run(150);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+}
+
+// What the audit of RynthSuite against Pyreal's own item features found.
+
+fn character(set: impl FnOnce(&mut crate::character::Character)) -> crate::character::Character {
+    let mut c = crate::character::Character {
+        stance: crate::character::Stance::Magic,
+        ..Default::default()
+    };
+    set(&mut c);
+    c
+}
+
+fn peace_asked(e: &Errands) -> usize {
+    e.commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Fight(false)))
+        .count()
+}
+
+#[test]
+fn the_switch_to_peace_waits_for_a_cast_under_way() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 1.0),
+        vec![keep(SWORD, "Sword", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.world.obs.character = Some(std::sync::Arc::new(character(|c| c.busy = true)));
+    e.run(40);
+    assert_eq!(peace_asked(&e), 0, "{:?}", e.commands());
+    assert!(opened(&e).is_empty());
+    e.world.obs.character = Some(std::sync::Arc::new(character(|_| {})));
+    e.run(60);
+    assert_eq!(peace_asked(&e), 1, "{:?}", e.commands());
+    assert_eq!(opened(&e), [CORPSE]);
+}
+
+#[test]
+fn the_players_own_casts_count_as_fighting_and_hold_the_corpse_shut() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 1.0),
+        vec![keep(SWORD, "Sword", CORPSE)],
+    );
+    let mut e = errands(inv);
+    e.world.obs.character = Some(std::sync::Arc::new(character(|c| {
+        c.stance = crate::character::Stance::Peace;
+        c.cast_lately = true;
+    })));
+    e.run(40);
+    assert!(opened(&e).is_empty(), "{:?}", e.commands());
+    e.world.obs.character = None;
+    e.run(40);
+    assert_eq!(opened(&e), [CORPSE]);
+}
+
+#[test]
+fn a_container_the_player_opened_is_never_shut_by_the_looters_open() {
+    let mut inv = inventory(20);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 1.0),
+        vec![keep(SWORD, "Sword", CORPSE)],
+    );
+    let mut fellows = killed_by(
+        corpse(SECOND, "Corpse of Mite", 1.0),
+        Source::Fellow,
+        "Friend",
+    );
+    fellows.open = true;
+    add_corpse(&mut inv, fellows, Vec::new());
+    inv.open = Some(SECOND);
+    let mut e = errands(inv);
+    e.run(60);
+    assert!(opened(&e).is_empty(), "{:?}", e.commands());
+    // The player shuts it.
+    e.inv.open = None;
+    e.inv.containers.iter_mut().for_each(|c| c.open = false);
+    e.run(60);
+    assert_eq!(opened(&e), [CORPSE]);
+    assert_eq!(taken(&e), [SWORD]);
+}
+
+#[test]
+fn stacks_marked_differently_are_never_joined() {
+    let mut inv = inventory(20);
+    let marked = |id, stack, mark| {
+        let mut t = part_stack(id, stack);
+        t.mark = mark;
+        t
+    };
+    put(&mut inv, marked(PEA, 90, Some(Mark::Keep)));
+    put(&mut inv, marked(PEA + 1, 30, Some(Mark::Junk)));
+    put(&mut inv, marked(PEA + 2, 5, Some(Mark::Junk)));
+    put(&mut inv, marked(PEA + 3, 20, None));
+    let mut e = errands(inv);
+    e.run(60);
+    assert_eq!(
+        e.commands(),
+        [Command::JoinSome {
+            item: PEA + 2,
+            target: PEA + 1,
+            count: 5
+        }]
+    );
+}
+
+#[test]
+fn items_on_the_sell_list_in_a_trade_or_a_split_are_never_stacked_or_crammed() {
+    let mut inv = inventory(20);
+    inv.packs.push(Pack {
+        id: ME + 1,
+        slots: 10,
+        used: 0,
+    });
+    put(&mut inv, part_stack(PEA, 90));
+    put(&mut inv, part_stack(PEA + 1, 30));
+    put(&mut inv, thing(SWORD, "Sword", ME));
+    inv.held = [PEA + 1, SWORD].into();
+    let mut e = with(
+        RynthSettings {
+            auto_cram: true,
+            ..RynthSettings::default()
+        },
+        inv,
+    );
+    e.run(60);
+    let moved: Vec<u32> = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Take { item, .. } | Command::JoinSome { item, .. } => Some(*item),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved, [PEA], "only the free stack is crammed");
+}
+
+#[test]
+fn nothing_is_stacked_or_crammed_while_a_shop_a_trade_or_any_container_is_open() {
+    let setups: [fn(&mut Inventory); 3] = [
+        |inv| {
+            inv.shop = Some(crate::inventory::Shop {
+                vendor: 0x8000_0950,
+                buys: 0,
+                wares: Vec::new(),
+            });
+        },
+        |inv| inv.trading = true,
+        |inv| inv.open = Some(0x8000_0960),
+    ];
+    for setup in setups {
+        let mut inv = inventory(20);
+        put(&mut inv, part_stack(PEA, 90));
+        put(&mut inv, part_stack(PEA + 1, 5));
+        setup(&mut inv);
+        let mut e = errands(inv);
+        e.run(40);
+        assert!(e.commands().is_empty(), "{:?}", e.commands());
+        e.inv.shop = None;
+        e.inv.trading = false;
+        e.inv.open = None;
+        e.run(30);
+        assert_eq!(e.commands().len(), 1, "{:?}", e.commands());
+    }
+}
+
+#[test]
+fn cramming_never_takes_an_item_back_out_of_a_side_pack() {
+    let mut inv = inventory(20);
+    inv.packs.push(Pack {
+        id: ME + 1,
+        slots: 10,
+        used: 1,
+    });
+    inv.packs.push(Pack {
+        id: ME + 2,
+        slots: 10,
+        used: 0,
+    });
+    put(&mut inv, thing(SWORD, "Sword", ME + 1));
+    let mut e = with(
+        RynthSettings {
+            auto_cram: true,
+            ..RynthSettings::default()
+        },
+        inv,
+    );
+    e.run(60);
+    assert!(e.commands().is_empty(), "{:?}", e.commands());
+}
+
+/// What went to the salvage panel and what went straight to the server, in order.
+fn salvage_route(e: &Errands) -> Vec<String> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::OpenSalvagePanel => Some("open".to_owned()),
+            Command::SalvageInPanel(ids) => Some(format!("panel {}", ids.len())),
+            Command::Salvage(ids) => Some(format!("direct {}", ids.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn two_goblets() -> Inventory {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![
+            salvage(SWORD, "Gold Goblet", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+        ],
+    );
+    inv
+}
+
+#[test]
+fn salvage_without_the_panel_is_on_by_default_and_never_opens_the_panel() {
+    assert!(RynthSettings::default().salvage_without_panel);
+    let mut e = errands(two_goblets());
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["direct 2"]);
+}
+
+#[test]
+fn with_salvage_without_the_panel_off_the_panel_opens_and_the_batch_goes_through_it() {
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, two_goblets());
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["open", "panel 2"]);
+    assert!(!e.inv.items.contains_key(&SWORD));
+    assert!(!e.inv.items.contains_key(&RING));
+}
+
+#[test]
+fn through_the_panel_a_batch_holds_one_material() {
+    let mut inv = two_goblets();
+    inv.items.get_mut(&RING).expect("ring").extra.material = GOLD + 1;
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(120);
+    // The goblet and the ring of another material go in two batches (the second with the bag
+    // the first made, of its own material).
+    let route = salvage_route(&e);
+    assert_eq!(
+        route.iter().filter(|r| r.starts_with("panel")).count(),
+        2,
+        "{route:?}"
+    );
+    assert_eq!(
+        route.iter().filter(|r| *r == "open").count(),
+        1,
+        "{route:?}"
+    );
+    assert!(!route.iter().any(|r| r.starts_with("direct")), "{route:?}");
+}
+
+#[test]
+fn a_salvage_panel_that_does_not_open_sends_the_batch_to_the_server_instead() {
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, two_goblets());
+    e.refuse.push((UST, "You can't do that now".into()));
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["open", "direct 2"]);
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("salvage panel did not open")),
+        "{:?}",
+        notes(&e)
+    );
+}

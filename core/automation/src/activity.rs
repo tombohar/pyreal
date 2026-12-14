@@ -107,6 +107,12 @@ pub const GAVE_WAY: &str = "gave way";
 /// The failure a walk its own activity let go of is answered with.
 pub const LET_GO: &str = "let go";
 
+/// The host's failure for a movement the player or the server cut short.
+pub const INTERRUPTED: &str = "interrupted";
+
+/// The host's failure for a movement refused or cut short by the player's own trip from Travel.
+pub const TRAVELLING: &str = "travelling";
+
 /// The failure an action is answered with when the player takes the controls while it is under
 /// way: it goes again once the hold ends, and counts as no failure of its own.
 pub const PLAYER_TOOK_OVER: &str = "interrupted by the player";
@@ -116,8 +122,8 @@ pub const PLAYER_TOOK_OVER: &str = "interrupted by the player";
 pub struct Want {
     /// One line for the log and the status ("Strength Self runs out in a minute").
     pub why: String,
-    /// A vital is under its line: an action in flight of an activity that gives way to heals
-    /// stops for it.
+    /// A vital is under its line, or the floor is hurting the character: an action in flight of
+    /// an activity that gives way to heals stops for it.
     pub urgent: bool,
     /// A corpse or chest near is to be looted: what [waits for loot](Self::waits_for_loot) goes
     /// after it.
@@ -206,10 +212,11 @@ pub const TOO_BUSY: u32 = 0x001D;
 pub const NO_COMPONENTS: u32 = 0x0400;
 
 impl Answer {
-    /// Whether it gave way to an activity before it or to the player, rather than failing.
+    /// Whether it gave way to an activity before it, to the player or to the player's trip,
+    /// rather than failing.
     #[must_use]
     pub fn gave_way(&self) -> bool {
-        matches!(self, Self::Failed(w) if w == GAVE_WAY || w == PLAYER_TOOK_OVER)
+        matches!(self, Self::Failed(w) if w == GAVE_WAY || w == PLAYER_TOOK_OVER || w == TRAVELLING)
     }
 
     /// The game's refusal code a failure carries ("failed (0x0402)").
@@ -263,15 +270,6 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Buttons on its row the player can press in and out (Auto-Heal's hold on each vital).
     pub toggles: Vec<Toggle>,
-    /// A feature with a page of its own: what the page shows.
-    pub page: Option<Page>,
-}
-
-/// What a feature's own page shows, beyond its row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Page {
-    BuffOthers(Box<crate::buff_others::Desk>),
-    Shop(Box<crate::shop::ShopDesk>),
 }
 
 /// A button on a feature's row that stays pressed in until pressed again.
@@ -349,23 +347,31 @@ pub trait Activity<C> {
     }
     /// The feature the world's policy gates it by; `None` for one that never acts.
     fn feature(&self) -> Option<BotFeature>;
+    /// Told which features are running before each tick, for one that goes with whichever of
+    /// several is on: [`Self::feature`] then answers with that one.
+    fn follow(&mut self, _running: &dyn Fn(BotFeature) -> bool) {}
+    /// A feature besides its own that it also runs under, doing only part of its work while its
+    /// own is off (Auto-Buff's Recharge Items runs with Auto-Heal). [`Self::follow`] tells it
+    /// which of the two runs.
+    fn runs_under(&self) -> Option<BotFeature> {
+        None
+    }
     /// What counts as progress for it; one with none is never escalated.
     fn signals(&self) -> &[Signal] {
         &[]
     }
-    /// Other features whose gate each of its actions must pass too (a restock trip is a vendor
-    /// trip as well).
+    /// Other features whose gate each of its actions must pass too (Keep Hunting's looting is
+    /// Auto-Loot's as well).
     fn also_gated_by(&self) -> &[BotFeature] {
         &[]
+    }
+    /// It is trading with a vendor on a trip of its own: AutoVendor leaves that vendor to it.
+    fn on_vendor_trip(&self) -> bool {
+        false
     }
     /// A feature that does its work while on: this activity waits meanwhile.
     fn yields_to(&self) -> Option<BotFeature> {
         None
-    }
-    /// Each of its actions waits for the player's own click, so its feature counts as attended
-    /// while the player is away (the Shop with Confirm Each Sale on).
-    fn attended_by_clicks(&self) -> bool {
-        false
     }
     /// Its walks stop for any activity before it that wants a turn: the walk is answered
     /// [`GAVE_WAY`] and the other has its turn at once.
@@ -387,10 +393,52 @@ pub trait Activity<C> {
     fn starves_after(&self) -> Option<Duration> {
         None
     }
-    /// Its walks and uses in flight stop for combat when a reachable monster is close or striking
-    /// ([`crate::fight::Threat::pressing`]): the action is answered [`GAVE_WAY`].
+    /// Its walks and uses in flight stop for Auto-Combat when combat wants a turn and
+    /// [`Self::fight_cuts_in`] says so: the action is answered [`GAVE_WAY`].
     fn gives_way_to_fights(&self) -> bool {
         false
+    }
+    /// Whether Auto-Combat wanting a turn stops its walk or use in flight, given the monsters
+    /// about and whether the turn it has was given for starving. RynthAi gives combat the tick
+    /// whenever a monster is within Monster Range, by the arbiter's default order in
+    /// RynthAiPlugin.cs. A starved turn gives way only to a monster close or striking
+    /// (IsLootStarvedTurn).
+    fn fight_cuts_in(&self, threat: &crate::fight::Threat, starved: bool) -> bool {
+        threat.pressing() || !starved
+    }
+    /// Whether health is under a heal line in a fight now: the controller's heal hold counts only
+    /// that. `None` lets an urgent want stand for it.
+    fn heal_due(&self, _view: &View<'_>) -> Option<bool> {
+        None
+    }
+    /// A heal under way that combat's turn would break: a kit in use, or a caster on its way to
+    /// hand for a heal. The heal hold waits for it.
+    fn heal_under_way(&self, _now: Duration) -> bool {
+        false
+    }
+    /// Its next action is for health: while combat has the turn for the heals, only that goes
+    /// after combat.
+    fn heals_next(&self) -> bool {
+        true
+    }
+    /// Its Heal At, for the activity that heals: what buffs and Boost Loot weigh health against.
+    fn heal_at(&self) -> Option<u32> {
+        None
+    }
+    /// Its lines for the vitals, for the activity that heals. The ammunition top-off waits while
+    /// a vital is under one.
+    fn vital_lines(&self) -> Option<crate::heal::VitalLines> {
+        None
+    }
+    /// The health line health is under now and its value, by its name ("Heal At"), for the line
+    /// that says who stopped automation (RynthAi's BuffManager.HealLineNow).
+    fn health_line(&self, _view: &View<'_>) -> Option<(&'static str, u32)> {
+        None
+    }
+    /// Its Monster Range in metres, for Auto-Combat: a reachable monster within it is a fight
+    /// for the item chores and for a loot walk in flight.
+    fn monster_range(&self) -> Option<f32> {
+        None
     }
     /// Its answers take [`GAVE_WAY`] as "choose again": an action of its own held back is dropped
     /// for an activity before it that wants a turn, rather than sent first.
@@ -413,8 +461,50 @@ pub trait Activity<C> {
     fn background(&mut self, _view: &View<'_>) -> Option<Action<C>> {
         None
     }
+    /// Work beside the turn that is not held for the pacing of [`Self::background`], such as a pet
+    /// summon, which RynthAi's heartbeat tries every tick. It is asked every tick with nothing
+    /// beside the turn in flight, ahead of the paced work, and answered the same way.
+    fn background_now(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
     /// The answer to its work beside the turn.
     fn background_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// Work it does while its feature is off, as RynthAi's "with macro off" settings do (a drain
+    /// into a mana stone): asked each tick its feature is off, never while the run is paused or
+    /// after the watchdog's stop, and sent one at a time.
+    fn off_duty(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
+    /// The answer to its work while off.
+    fn off_duty_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// Whether its work while off goes while the run is paused too, as RynthAi's Pets tab keeps
+    /// its healing and cosmetic pets with the macro off.
+    fn off_duty_paused(&self) -> bool {
+        false
+    }
+    /// Whether the player asked it for a pass that goes while the run is paused or its feature
+    /// is off (RynthAi's /ra recharge and one-touch heals): [`Self::off_duty`] gives its steps
+    /// then, never after the watchdog's stop and never while dead.
+    fn asked_pending(&self) -> bool {
+        false
+    }
+    /// Why the run stops now, once, if it does: Auto-Heal's recall went, and the run waits for
+    /// the player as RynthAi's macro stays off after one.
+    fn stops_run(&mut self) -> Option<String> {
+        None
+    }
+    /// Whether it has work while its feature is off, so the client reads what that needs (the
+    /// pack, the chat) though the feature is off.
+    fn off_duty_wanted(&self) -> bool {
+        false
+    }
+    /// A request beside the turn that needs no movement and whose answer nothing waits on (a
+    /// corpse's description, which RynthAi asks for as it scans): sent at once, one out at a
+    /// time across the activities, never held for the pacing of uses and never in the way of
+    /// the turn.
+    fn aside(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
     /// Whether the server said `m` is out of reach of its attacks: no fight for the others.
     fn out_of_reach(&self, _m: &crate::combat::Monster) -> bool {
         false
@@ -425,13 +515,6 @@ pub trait Activity<C> {
     /// Each tick's observation while its feature is on, whatever the controller is doing, so
     /// what comes once (a tell) is never missed.
     fn observe(&mut self, _view: &View<'_>) {}
-    /// Requests for Claude due now, while its feature is on and automation isn't paused. The
-    /// controller gates each by its feature and hands it to the world.
-    fn requests(&mut self, _now: Duration) -> Vec<crate::ai::Outgoing> {
-        Vec::new()
-    }
-    /// A request it made was not sent, and why.
-    fn request_refused(&mut self, _id: u64, _why: &str) {}
     /// How long without progress before the watchdog steps in.
     fn stall_after(&self) -> Duration {
         Duration::from_secs(60)
@@ -439,6 +522,8 @@ pub trait Activity<C> {
     /// Each tick while its feature is on, whether or not it is asked what it wants: the tick's
     /// events are its to read.
     fn see(&mut self, _view: &View<'_>) {}
+    /// Each tick while its feature is off, for what its work while off reads of the tick.
+    fn see_off(&mut self, _view: &View<'_>) {}
     /// What it wants now, if anything.
     fn want(&mut self, view: &View<'_>) -> Option<Want>;
     /// Its turn: what it does next, within `budget` for work spread over ticks.
@@ -447,6 +532,9 @@ pub trait Activity<C> {
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After;
     /// Forget any work in hand: it was stopped, refused or told to try again.
     fn reset(&mut self) {}
+    /// Its feature was switched off, by the player, a stop or the world: whatever it was asked
+    /// to do by hand is over. A pause is not this.
+    fn switched_off(&mut self) {}
     /// Lines for the log since it was last asked (a buff skipped, components short).
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()

@@ -6,6 +6,7 @@ use pyreal_client_contract::chat::entry::{EntryAction, EntryUpdate};
 use pyreal_client_contract::chat::interface::window::MAIN;
 use pyreal_client_contract::chat::mainchat::ChatFocusView;
 use pyreal_client_contract::UiRequest;
+use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::vk;
 
@@ -1292,6 +1293,161 @@ fn a_world_that_turns_the_chat_settings_off_reads_as_before_them() {
     assert_eq!(copy_all(&mut h, &state), "Borin says, \"hello\"");
 }
 
+/// In the world with `options` and `target` selected, a frame of combat and a say line taken.
+fn fighting(
+    options: pyreal_horizon::options::HorizonOptions,
+    target: Option<&str>,
+    lines: &[&str],
+) -> (Harness, GameState) {
+    use pyreal_horizon::ui::game::{ChatLine, Target};
+    let mut state = in_world();
+    state.chat_draft.clear();
+    state.target = target.map(|name| Target {
+        name: name.into(),
+        ..Target::default()
+    });
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    state.new_chat = lines
+        .iter()
+        .map(|text| ChatLine {
+            chat_type: 0,
+            text: (*text).into(),
+            window: 0,
+        })
+        .chain([ChatLine {
+            chat_type: 2,
+            text: "Borin says, \"hello\"".into(),
+            window: 0,
+        }])
+        .collect();
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    (h, state)
+}
+
+/// The text of each line the log draws a rule under.
+fn ruled(h: &Harness) -> Vec<String> {
+    h.ui.hud.log.ruled_lines().map(|l| l.text.clone()).collect()
+}
+
+#[test]
+fn a_line_is_drawn_after_the_selected_target_s_death_and_after_no_other() {
+    use pyreal_horizon::ui::chat::TARGET_DEATH_RULE;
+    let combat = [
+        "Kael has been slain by a Drudge Prowler.",
+        "You killed Mosswart!",
+        "You split Drudge Prowler apart!",
+    ];
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    let (h, _) = fighting(options.clone(), Some("Drudge Prowler"), &combat);
+    assert!(ruled(&h).is_empty(), "off until the player turns it on");
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_none());
+    options.chat_look.target_death_line = true;
+    let (mut h, state) = fighting(options.clone(), Some("Drudge Prowler"), &combat);
+    assert_eq!(ruled(&h), ["You split Drudge Prowler apart!"]);
+    // The kill lines show with combat, so the rule is drawn there and not left in Main.
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_none());
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "Kael has been slain by a Drudge Prowler.\nBorin says, \"hello\""
+    );
+    click_chat_control(&mut h, &state, "Combat");
+    h.frame(&state);
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_some());
+    // The rule is not a line: copying the log gives the lines alone.
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "You killed Mosswart!\nYou split Drudge Prowler apart!"
+    );
+    // A kill with nothing selected is the player's fight too.
+    let (h, _) = fighting(options.clone(), None, &["You killed Mosswart!"]);
+    assert_eq!(ruled(&h), ["You killed Mosswart!"]);
+    // Selected or not, another's death is never the player's kill.
+    let (h, _) = fighting(options.clone(), None, &combat[..1]);
+    assert!(ruled(&h).is_empty());
+    // A target cleared as its kill line came still counts, and only it.
+    let (mut h, mut state) = fighting(options, Some("Mosswart"), &[]);
+    state.target = None;
+    state.new_chat = [
+        "You killed Drudge Prowler!",
+        "You beat the Mosswart to a lifeless pulp!",
+    ]
+    .map(|text| pyreal_horizon::ui::game::ChatLine {
+        chat_type: 0,
+        text: text.into(),
+        window: 0,
+    })
+    .to_vec();
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    assert_eq!(ruled(&h), ["You beat the Mosswart to a lifeless pulp!"]);
+}
+
+/// The lines of the game's deaths, and others it sends as the same chat type, as they arrive.
+const DEATHS: [&str; 7] = [
+    "You split Drudge Prowler apart!",
+    "Drudge Prowler splits Kael apart!",
+    "Kael was killed by Drudge Prowler!",
+    "Drudge Prowler splits you apart!",
+    "You died!",
+    "Borin is logged in.",
+    "Kael died!",
+];
+
+/// The lines the tab captioned `tab` shows, as copying them all gives them.
+fn tab_lines(h: &mut Harness, state: &GameState, tab: &str) -> String {
+    click_chat_control(h, state, tab);
+    h.frame(state);
+    copy_all(h, state)
+}
+
+#[test]
+fn kill_and_death_lines_show_in_the_combat_tab_and_not_in_main_by_default() {
+    let lines: Vec<(u8, &str)> = DEATHS.iter().map(|t| (0, *t)).collect();
+    let (mut h, state) = with_lines(&lines);
+    // The player's own death and the game's other messages stay in Main.
+    assert_eq!(
+        tab_lines(&mut h, &state, "Main"),
+        "Drudge Prowler splits you apart!\nYou died!\nBorin is logged in."
+    );
+    assert_eq!(
+        tab_lines(&mut h, &state, "Combat"),
+        "You split Drudge Prowler apart!\nDrudge Prowler splits Kael apart!\n\
+         Kael was killed by Drudge Prowler!\nKael died!"
+    );
+}
+
+#[test]
+fn a_main_window_the_player_gave_combat_keeps_the_kill_and_death_lines() {
+    use pyreal_client_contract::options::sheet::MAIN_WINDOW_DEFAULT_FILTER;
+    use pyreal_horizon::ui::game::ChatLine;
+    let mut state = in_world();
+    state.chat_draft.clear();
+    // Main as the player set it: the game's starting filter, combat among it, less experience.
+    state.chat_filters = vec![(MAIN, MAIN_WINDOW_DEFAULT_FILTER & !(1 << 13))];
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    state.new_chat = DEATHS[..3]
+        .iter()
+        .map(|text| ChatLine {
+            chat_type: 0,
+            text: (*text).into(),
+            window: 0,
+        })
+        .collect();
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    assert_eq!(
+        tab_lines(&mut h, &state, "Main"),
+        "You split Drudge Prowler apart!\nDrudge Prowler splits Kael apart!\n\
+         Kael was killed by Drudge Prowler!"
+    );
+}
+
 /// In the world with `options`, a salvage line and a say line taken.
 fn salvaging(options: pyreal_horizon::options::HorizonOptions) -> (Harness, GameState) {
     use pyreal_horizon::ui::game::ChatLine;
@@ -1526,6 +1682,149 @@ fn a_world_that_keeps_quiet_replies_off_shows_the_answer_and_one_that_refuses_sa
     );
 }
 
+/// In the world at `address` with a body, the portal of the sign-in still up.
+fn signing_in(address: &str) -> GameState {
+    let mut state = in_world();
+    state.player_id = Some(pyreal_primitives::ObjectId(0x5000_0001));
+    state.address = address.into();
+    state.wall = 1_764_000_000;
+    state.clock = 5_000.0;
+    state.teleporting = true;
+    state.chat_draft.clear();
+    state
+}
+
+/// How many times `frames` frames of `state` sent `/myquests`.
+fn quest_asks(h: &mut Harness, state: &GameState, frames: usize) -> usize {
+    (0..frames)
+        .map(|_| {
+            sent(&h.frame(state))
+                .iter()
+                .filter(|t| *t == "/myquests")
+                .count()
+        })
+        .sum()
+}
+
+/// One frame of the world's `lines`.
+fn world_says(h: &mut Harness, state: &mut GameState, lines: &[(u8, &str)]) {
+    state.new_chat = lines
+        .iter()
+        .map(|(ty, text)| pyreal_horizon::ui::game::ChatLine {
+            chat_type: *ty,
+            text: (*text).into(),
+            window: 0,
+        })
+        .collect();
+    h.frame(state);
+    state.new_chat.clear();
+}
+
+const STIPEND: &str = "stipendtimer_0812 - 4 solves (1763990000)\"Stipend\" -1 604800";
+
+#[test]
+fn signing_in_reads_the_quest_timers_once_quietly_and_again_at_the_next_sign_in() {
+    let mut h = Harness::new(Default::default());
+    let mut state = signing_in("127.0.0.1:9000");
+    assert_eq!(quest_asks(&mut h, &state, 120), 0, "not from the portal");
+    state.teleporting = false;
+    assert_eq!(
+        quest_asks(&mut h, &state, 30),
+        0,
+        "not before the world settles"
+    );
+    assert_eq!(quest_asks(&mut h, &state, 60), 1, "asked once it has");
+    world_says(
+        &mut h,
+        &mut state,
+        &[(2, "Borin says, \"hello\""), (0, STIPEND)],
+    );
+    assert_eq!(quest_asks(&mut h, &state, 600), 0, "once a sign-in");
+    assert_eq!(h.ui.windows.asked_quests.len(), 1);
+    assert_eq!(h.ui.windows.asked_quests[0].title, "Stipend");
+    // The world's lines fill the journal's quests as well: the timer is listed once.
+    let mut read = state.clone();
+    read.journal.quests = h.ui.windows.asked_quests.clone();
+    let rows = pyreal_horizon::ui::panels::timer_rows_with(&read, &h.ui.windows.asked_quests);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "Borin says, \"hello\"",
+        "the answer stayed out of the chat"
+    );
+
+    // A character switch and a log-in again after a lost connection are sign-ins of their own;
+    // the last character's quests are not the next one's. The player's own /myquests while the
+    // ask is open shows the answer.
+    for typed in [true, false] {
+        state.in_world = false;
+        h.frame(&state);
+        assert!(h.ui.windows.asked_quests.is_empty());
+        state.in_world = true;
+        state.teleporting = true;
+        assert_eq!(quest_asks(&mut h, &state, 60), 0);
+        state.teleporting = false;
+        assert_eq!(quest_asks(&mut h, &state, 90), 1);
+        if typed {
+            state.chat_draft = "/myquests".into();
+            open_line(&mut h);
+            h.frame(&state);
+            key(&mut h, vk::ENTER);
+            assert_eq!(sent(&h.frame(&state)), ["/myquests"]);
+            state.chat_draft.clear();
+            world_says(&mut h, &mut state, &[(0, STIPEND)]);
+            assert!(copy_all(&mut h, &state).contains("stipendtimer_0812"));
+        } else {
+            world_says(&mut h, &mut state, &[(0, "Quest list is empty.")]);
+            assert!(!copy_all(&mut h, &state).contains("Quest list is empty."));
+        }
+        assert_eq!(quest_asks(&mut h, &state, 120), 0);
+    }
+}
+
+#[test]
+fn a_world_that_cannot_answer_is_not_asked_at_sign_in_and_one_that_refuses_is_asked_once() {
+    let settled = |h: &mut Harness, state: &mut GameState| {
+        state.teleporting = false;
+        quest_asks(h, state, 120)
+    };
+    // A 1999 world, a world that sends the timers itself, and one that keeps quiet replies off.
+    let mut wire_1999 = signing_in("127.0.0.1:9030");
+    wire_1999.wire_1999 = true;
+    let mut sent_itself = signing_in("127.0.0.1:9000");
+    sent_itself.journal.quests_sent = true;
+    let mut loud = signing_in("127.0.0.1:9000");
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy.features.insert(
+        "quiet_replies".to_owned(),
+        pyreal_plugin_api::FeatureRule::Deny,
+    );
+    loud.world_policy = std::sync::Arc::new(policy);
+    for mut state in [wire_1999, sent_itself, loud] {
+        let mut h = Harness::new(Default::default());
+        assert_eq!(settled(&mut h, &mut state), 0, "{}", state.address);
+    }
+
+    // A world without the command refuses it out of the chat, and is not asked again this run.
+    let mut h = Harness::new(Default::default());
+    let mut state = signing_in("127.0.0.1:9100");
+    assert_eq!(settled(&mut h, &mut state), 1);
+    world_says(&mut h, &mut state, &[(1, "Unknown command!")]);
+    assert!(
+        copy_all(&mut h, &state).is_empty(),
+        "the refusal stayed out"
+    );
+    state.in_world = false;
+    h.frame(&state);
+    state.in_world = true;
+    assert_eq!(settled(&mut h, &mut state), 0, "refused before");
+    // Another world is.
+    state.in_world = false;
+    h.frame(&state);
+    let mut other = signing_in("127.0.0.1:9000");
+    assert_eq!(settled(&mut h, &mut other), 1);
+}
+
 /// How many chimes the lines `lines` called for this frame.
 fn alerts(h: &mut Harness, state: &mut GameState, lines: &[(u8, &str)]) -> usize {
     state.new_chat = lines
@@ -1674,4 +1973,177 @@ fn an_npc_s_tell_gives_no_alert_and_a_player_s_does() {
     // The NPC's tell still shows, highlighted where it names the player.
     let line = h.ui.hud.log.lines().iter().find(|l| l.text == golem);
     assert!(line.is_some(), "the NPC's tell is in the log");
+}
+
+/// A click on the control captioned `label` in the chat log, the open menu's row of that caption
+/// first, and the requests of the frame it lands in and the next.
+fn click_chat_control(h: &mut Harness, state: &GameState, label: &str) -> Vec<UiRequest> {
+    let log = &h.ui.hud.log;
+    let r = log
+        .menu_control(label)
+        .or_else(|| log.control(label))
+        .unwrap_or_else(|| panic!("{label} is drawn"));
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.press();
+    let mut requests = h.frame(state).requests;
+    h.release();
+    requests.extend(h.frame(state).requests);
+    requests
+}
+
+/// The line open, `typed` typed into it, then the Fellowship chosen from the destination menu:
+/// whether the line is still open, the last draft told the game, and every request.
+fn fellowship_chosen_after_typing(typed: &str) -> (bool, Option<String>, Vec<UiRequest>) {
+    let mut state = in_world();
+    let mut h = opened(&mut state);
+    type_text(&mut h, typed);
+    h.frame(&state);
+    click_chat_control(&mut h, &state, "Chat Destination");
+    let requests = click_chat_control(&mut h, &state, "Fellowship");
+    let last_draft = requests.iter().rev().find_map(|r| match r {
+        UiRequest::ChatEntry {
+            text,
+            action: EntryAction::Draft,
+            ..
+        } => Some(text.clone()),
+        _ => None,
+    });
+    (h.ui.hud.log.typing(), last_draft, requests)
+}
+
+#[test]
+fn choosing_a_destination_empties_a_tell_s_command_typed_alone_and_keeps_the_line_open() {
+    let (open, last_draft, requests) = fellowship_chosen_after_typing("/tell");
+    assert!(
+        requests.contains(&UiRequest::SetTalkFocus { focus: 3 }),
+        "{requests:?}"
+    );
+    assert!(open, "a row chosen from the menu keeps the line open");
+    assert_eq!(last_draft.as_deref(), Some(""), "the line is emptied");
+}
+
+#[test]
+fn choosing_a_destination_keeps_a_tell_that_names_someone() {
+    let (open, last_draft, _) = fellowship_chosen_after_typing("/tell Bob, hi");
+    assert!(open);
+    assert_ne!(last_draft.as_deref(), Some(""), "the tell is kept");
+}
+
+/// The destinations' menu opened with `name` selected in `style`: the menu, the selected
+/// creature's row, and the scale.
+fn menu_with_selected(
+    style: pyreal_horizon::ui::chat::ChatStyle,
+    name: &str,
+) -> (Harness, GameState, Rect, Rect, f32) {
+    use pyreal_client_contract::chat::mainchat::SpeakableTarget;
+    let mut state = in_world();
+    state.chat_draft.clear();
+    state.chat_focus.enabled[2] = true;
+    state.chat_focus.selectable[2] = true;
+    state.chat_focus.target = Some(SpeakableTarget {
+        id: 0x8000_0123,
+        name: name.into(),
+        talkable: true,
+        squelched: false,
+    });
+    let mut h = styled_with_fonts(style);
+    h.frame(&state);
+    click_chat_control(&mut h, &state, "Chat Destination");
+    let log = &h.ui.hud.log;
+    let menu = log.menu_rect().expect("the menu is open");
+    let row = log
+        .menu_control(&format!("Selected: {name}"))
+        .or_else(|| log.menu_control(&format!("Tell: {name}")))
+        .expect("the selected creature's row");
+    let k = h.ui.layout_scale(h.screen);
+    (h, state, menu, row, k)
+}
+
+/// The text quads drawn in `colour` across `row`.
+fn glyphs_in(h: &Harness, row: Rect, colour: u32) -> Vec<Rect> {
+    h.list
+        .quads
+        .iter()
+        .filter(|q| q.tex.is_some() && q.colour == colour)
+        .map(|q| q.dst)
+        .filter(|d| d.y + d.h / 2.0 > row.y && d.y + d.h / 2.0 < row.bottom())
+        .collect()
+}
+
+#[test]
+fn a_long_selected_name_widens_the_destinations_menu_and_stays_inside_its_frame() {
+    use pyreal_horizon::ui::chat::{focus_colour, ChatStyle};
+    for style in [ChatStyle::Modern, ChatStyle::Classic] {
+        let (mut h, state, menu, row, k) = menu_with_selected(style, "Professor of Creature Magic");
+        assert!(
+            menu.w > 200.0 * k && menu.w <= 320.0 * k + 0.5,
+            "{style:?}: the menu grew to the name, {}",
+            menu.w
+        );
+        // The pointer on the row: its highlight and its text stay inside the frame.
+        h.move_to(row.x + 30.0 * k, row.y + row.h / 2.0);
+        h.frame(&state);
+        let glyphs = glyphs_in(&h, row, focus_colour(2));
+        assert!(!glyphs.is_empty(), "{style:?}: the name is drawn");
+        for g in &glyphs {
+            assert!(
+                g.right() <= menu.right() - 8.0 * k,
+                "{style:?}: a letter at {g:?} runs past the menu {menu:?}"
+            );
+        }
+        let lit: Vec<Rect> = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_none() && q.colour == 0x40FF_FFFF)
+            .map(|q| q.dst)
+            .filter(|d| (d.y - row.y).abs() < 0.5)
+            .collect();
+        assert!(
+            !lit.is_empty(),
+            "{style:?}: the row under the pointer is lit"
+        );
+        for l in &lit {
+            // The frame's gold bar reaches 8 in from each side.
+            assert!(
+                l.x >= menu.x + 8.0 * k - 0.5 && l.right() <= menu.right() - 8.0 * k + 0.5,
+                "{style:?}: the highlight {l:?} lies over the frame of {menu:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_selected_name_too_long_for_the_destinations_menu_is_cut_and_shown_whole_on_hover() {
+    use pyreal_horizon::ui::chat::{focus_colour, ChatStyle};
+    const NAME: &str = "Archmage Ulgrim the Unnamed, Keeper of the Lost Tomes of Fenmalain";
+    for style in [ChatStyle::Modern, ChatStyle::Classic] {
+        let (mut h, state, menu, row, k) = menu_with_selected(style, NAME);
+        assert!(
+            (menu.w - 320.0 * k).abs() < 0.5,
+            "{style:?}: the menu stops at its widest, {}",
+            menu.w
+        );
+        for g in glyphs_in(&h, row, focus_colour(2)) {
+            assert!(g.right() <= menu.right() - 8.0 * k, "{style:?}: {g:?}");
+        }
+        // The pointer on the cut row shows the whole name, running past the menu; on Chat, not.
+        let past = |h: &Harness| {
+            h.list
+                .quads
+                .iter()
+                .filter(|q| q.tex.is_some() && q.dst.x > menu.right())
+                .count()
+        };
+        let chat = h.ui.hud.log.menu_control("Chat").expect("the Chat row");
+        h.move_to(chat.x + 30.0 * k, chat.y + chat.h / 2.0);
+        h.frame(&state);
+        let without = past(&h);
+        h.move_to(row.x + 30.0 * k, row.y + row.h / 2.0);
+        h.frame(&state);
+        assert!(
+            past(&h) > without + 10,
+            "{style:?}: the whole name is shown beside the pointer"
+        );
+    }
 }

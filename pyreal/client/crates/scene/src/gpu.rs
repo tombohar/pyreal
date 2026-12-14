@@ -75,6 +75,8 @@ const ABOVE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How soon the world from above is drawn again while the world about it is still loading.
 const ABOVE_RELOAD: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often the world is drawn unseen behind portal space once the landing is placed.
+const WARM_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The key of the first-pixel picture in the overlay.
 const FIRST_PIXEL_KEY: u64 = u64::MAX - 1;
@@ -151,6 +153,19 @@ const SLOW_GPU_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether the loss was logged and kept ([`SceneRenderer::end_frame`]).
 static LOSS_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the world is drawn unseen this frame behind portal space: once the landing is in and
+/// all of it placed, every [`WARM_GAP`].
+fn draws_unseen(
+    state: Option<pyreal_client_contract::teleport::TeleportAnimState>,
+    pending: usize,
+    since_last: Option<std::time::Duration>,
+) -> bool {
+    use pyreal_client_contract::teleport::TeleportAnimState as S;
+    matches!(state, Some(S::TunnelContinue | S::TunnelFadeOut))
+        && pending == 0
+        && since_last.is_none_or(|t| t >= WARM_GAP)
+}
 
 /// Why the graphics device was lost, when it was: the run ends at the frame that sees it.
 #[must_use]
@@ -231,6 +246,9 @@ pub fn nav_mark_draw(
         heading: mark.heading,
         next: mark.next,
         joined: mark.joined,
+        draped: mark.draped,
+        ring_weight: mark.ring_weight,
+        trail_weight: mark.trail_weight,
     }
 }
 
@@ -420,6 +438,9 @@ macro_rules! view_reads {
             fn drawn_distance(&self, at: (f32, f32)) -> Option<f32> {
                 self.look.answer_at(at).and_then(|a| a.1)
             }
+            fn picture_coming(&self) -> bool {
+                true
+            }
         }
     };
 }
@@ -543,6 +564,8 @@ pub struct SceneRenderer {
     /// Bumped whenever the engine is made again (another set of dats), which the preview spaces'
     /// meshes are made in.
     generation: u64,
+    /// The engine is the least one, kept while Low-Power draws nothing of the world.
+    resting: bool,
     preview_pass: pyreal_engine::preview::PreviewPass,
     /// The world, built and stepped by the runtime.
     pub sim: SimPresentation,
@@ -551,6 +574,10 @@ pub struct SceneRenderer {
     pack: Option<Arc<EnginePack>>,
     /// The base pack built into the client, drawn alone when no pack is chosen.
     base: Option<Arc<EnginePack>>,
+    /// The pack chosen to draw over the base, kept while Enhanced Assets is off.
+    chosen: Option<Arc<EnginePack>>,
+    /// Enhanced Assets: whether any pack is drawn, and the loader's polish.
+    assets: bool,
     /// Surface capabilities a headless renderer stands in for a window's, for tests.
     offered_caps: Option<wgpu::SurfaceCapabilities>,
     /// The start-up packs opening on their own thread, joined before anything reads a pack.
@@ -587,6 +614,12 @@ pub struct SceneRenderer {
     /// The world was on screen as the teleport began.
     portal_from_world: bool,
     world_drawn_last: bool,
+    /// When the world was last drawn unseen behind portal space.
+    warmed: Option<std::time::Instant>,
+    warm_frames: u32,
+    /// This frame's world is drawn to `unseen_target`, not the screen.
+    unseen: bool,
+    unseen_target: Option<wgpu::Texture>,
     /// The portal lights behind the screens before the world, while they ask for it, and its clock.
     backdrop: bool,
     drift: Option<pyreal_engine::drift::Drift>,
@@ -599,6 +632,8 @@ pub struct SceneRenderer {
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     /// The navigation marks asked for, laid on the ground each frame.
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
+    /// The land's passability asked for, coloured on the ground each frame.
+    land_shade: crate::land_shade::LandShadeState,
     pub look: Look,
     /// Thunder on its way: when it is heard (the engine's clock), which peal and how loud.
     thunder_due: Vec<(f64, u32, f32)>,
@@ -655,6 +690,9 @@ pub struct SceneRenderer {
     /// `PYREAL_FLY=vx,vy,lift`: the eye carried at a steady speed (metres a second of the
     /// engine's clock) and lifted, for a run's traversal measured offline.
     fly: Option<glam::Vec3>,
+    /// `PYREAL_UNSETTLED=1`: with no window, each frame streams and dresses as the windowed
+    /// client's do, for a played run measured offline.
+    unsettled: bool,
     /// The ray-tracing builders' warm-up ([`pyreal_engine::rt::warm_up`]), run on a thread of its
     /// own from the start: when it began, and whether it is done.
     warm_up: Option<(std::time::Instant, Arc<std::sync::atomic::AtomicBool>)>,
@@ -749,28 +787,23 @@ pub fn keep_pipeline_cache_in(dir: impl Into<std::path::PathBuf>, version: &str)
     pyreal_engine::pipeline_cache::set_dir(dir, version);
 }
 
-/// Reads a device loss the last run kept in the settings folder `dir` and plays this run safe
-/// after one ([`pyreal_engine::gpu_reset`]). Set before the renderer is made.
+/// Reads a device loss the last run kept in the settings folder `dir`
+/// ([`pyreal_engine::gpu_reset`]). Set before the renderer is made.
 pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine::gpu_reset::Start {
     let s = pyreal_engine::gpu_reset::start(dir);
-    if s.rays_off {
-        tracing::warn!(
-            "the last run's graphics device was reset: ray queries are off for this run \
-             (no Global Illumination and no lamp shadows)"
-        );
+    if s.last_lost {
+        tracing::warn!("the last run's graphics device was reset");
     }
     if s.watching {
         tracing::info!(
             "a graphics device was reset this week: Direct3D 12 keeps its removal record"
         );
     }
+    let asked = pyreal_engine::diagnose::get().words();
+    if !asked.is_empty() {
+        tracing::warn!("diagnose.txt asks for: {}", asked.join(" "));
+    }
     s
-}
-
-/// Whether this run's device loss was kept, so the next start plays it safe.
-#[must_use]
-pub fn reset_kept() -> bool {
-    pyreal_engine::gpu_reset::recorded()
 }
 
 /// What start-up made on this thread or is making on another.
@@ -797,12 +830,12 @@ impl<T> Made<'_, T> {
     }
 }
 
-fn engine_on(gpu: &Gpu, format: wgpu::TextureFormat) -> Result<Engine, DeviceError> {
-    let kind = gpu.adapter.get_info().device_type;
-    if kind == wgpu::DeviceType::IntegratedGpu {
-        tracing::info!("integrated GPU: smaller geometry pools and a 512 MiB picture budget");
-    }
-    let mut engine = Engine::new(gpu.clone(), PoolSizes::for_device(kind), format)?;
+fn engine_on(
+    gpu: &Gpu,
+    format: wgpu::TextureFormat,
+    sizes: PoolSizes,
+) -> Result<Engine, DeviceError> {
+    let mut engine = Engine::new(gpu.clone(), sizes, format)?;
     // Only server objects are picked on their translucent surfaces; a static's leaves the pick
     // to what is behind it, as retail's ray never tests one.
     engine.renderer.pick_from = crate::bridge::SERVER_NUMBERS;
@@ -810,6 +843,15 @@ fn engine_on(gpu: &Gpu, format: wgpu::TextureFormat) -> Result<Engine, DeviceErr
         engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(e);
     }
     Ok(engine)
+}
+
+/// The pools for `gpu`'s kind of adapter ([`PoolSizes::for_device`]).
+fn device_pools(gpu: &Gpu) -> PoolSizes {
+    let kind = gpu.adapter.get_info().device_type;
+    if kind == wgpu::DeviceType::IntegratedGpu {
+        tracing::info!("integrated GPU: a 512 MiB picture budget");
+    }
+    PoolSizes::for_device(kind)
 }
 
 /// `PYREAL_EXPOSURE`: a fixed exposure in place of the eye's adaptation, for screenshots.
@@ -834,7 +876,7 @@ pub(crate) fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu
     caps.formats
         .iter()
         .copied()
-        .find(wgpu::TextureFormat::is_srgb)
+        .find(wgpu::TextureFormat::has_srgb_suffix)
         .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)
 }
 
@@ -1033,7 +1075,7 @@ impl SceneRenderer {
                 portal
             });
             let make = || {
-                engine_on(&gpu, format).map(|engine| {
+                engine_on(&gpu, format, device_pools(&gpu)).map(|engine| {
                     let preview = pyreal_engine::preview::PreviewPass::new(&gpu, &engine.materials);
                     (engine, preview)
                 })
@@ -1110,12 +1152,15 @@ impl SceneRenderer {
             format,
             engine,
             generation: 0,
+            resting: false,
             preview_pass,
             sim: SimPresentation::new(width, height),
             store: None,
             loader: AssetLoader::default(),
             pack: None,
             base: None,
+            chosen: None,
+            assets: true,
             offered_caps: None,
             opening: None,
             bridge: None,
@@ -1137,6 +1182,10 @@ impl SceneRenderer {
             portal,
             portal_from_world: false,
             world_drawn_last: false,
+            warmed: None,
+            warm_frames: 0,
+            unseen: false,
+            unseen_target: None,
             backdrop: false,
             drift: None,
             drift_clock: 0.0,
@@ -1147,6 +1196,7 @@ impl SceneRenderer {
             ground_markers: Vec::new(),
             waypoint_ring: None,
             nav_marks: Vec::new(),
+            land_shade: crate::land_shade::LandShadeState::default(),
             look: Look::default(),
             thunder_due: Vec::new(),
             last_flash: 0.0,
@@ -1181,6 +1231,7 @@ impl SceneRenderer {
                 let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 (p.len() == 3).then(|| glam::Vec3::new(p[0], p[1], p[2]))
             }),
+            unsettled: std::env::var_os("PYREAL_UNSETTLED").is_some_and(|v| v == "1"),
             warm_up,
         };
         r.configure();
@@ -1287,9 +1338,15 @@ impl SceneRenderer {
 
     /// The engine made anew: nothing it holds is drawn again.
     fn remake_engine(&mut self) {
-        match engine_on(&self.gpu, self.format) {
+        self.remake_engine_with(device_pools(&self.gpu));
+    }
+
+    /// [`Self::remake_engine`] with pools of `sizes`.
+    fn remake_engine_with(&mut self, sizes: PoolSizes) {
+        match engine_on(&self.gpu, self.format, sizes) {
             Ok(e) => {
                 self.engine = e;
+                self.resting = false;
                 if self.surface.is_none() {
                     self.engine.renderer.frame_seconds = Some(1.0 / 60.0);
                 }
@@ -1308,6 +1365,10 @@ impl SceneRenderer {
             Some(p) => AssetLoader::with_shared_pack(Arc::clone(p)),
             None => AssetLoader::default(),
         };
+        // Without Enhanced Assets the dats' models are drawn as they are.
+        self.loader.polish = self.assets;
+        self.loader.round_rings = self.assets;
+        self.loader.lit_hearths = self.assets;
         // The pack's dated stand-ins go by the computer's own calendar.
         self.loader.today = pyreal_client_runtime::platform::clock::local_date();
         // The pack's bare-land looks go by the region's snowy ground.
@@ -1320,6 +1381,12 @@ impl SceneRenderer {
             self.pack
                 .as_ref()
                 .map(|p| Arc::new(pyreal_engine::pack::drawn_trunks(&p.pack))),
+        );
+        // The camera stops at the caps the pack draws.
+        pyreal_world_data::camera_caps::set_drawn_pieces(
+            self.pack
+                .as_ref()
+                .map(|p| Arc::new(pyreal_engine::pack::drawn_pieces(&p.pack))),
         );
         if let Some(store) = self.store.as_ref() {
             self.engine.particles.assets = Some(Arc::new(
@@ -1363,6 +1430,14 @@ impl SceneRenderer {
             self.generation += 1;
         }
         let settings = crate::settings::Settings::from_preferences(&prefs);
+        // Enhanced Assets: the packs drawn or not, the engine made again and the world reloaded.
+        if settings.assets != self.assets {
+            self.assets = settings.assets;
+            self.finish_opening();
+            if self.draw_wanted_pack() {
+                return;
+            }
+        }
         if self.applied.as_ref() == Some(&settings) {
             return;
         }
@@ -1394,9 +1469,10 @@ impl SceneRenderer {
         if want == self.format {
             return;
         }
-        match engine_on(&self.gpu, want) {
+        match engine_on(&self.gpu, want, device_pools(&self.gpu)) {
             Ok(e) => {
                 self.engine = e;
+                self.resting = false;
                 if self.surface.is_none() {
                     self.engine.renderer.frame_seconds = Some(1.0 / 60.0);
                 }
@@ -1471,6 +1547,12 @@ impl SceneRenderer {
         });
     }
 
+    /// Whether the start-up packs are still opening on their thread.
+    #[must_use]
+    pub fn packs_opening(&self) -> bool {
+        self.opening.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
     /// The base pack built into the client, which a pack chosen is drawn over.
     pub fn base_pack(&mut self) -> Option<Arc<pyreal_engine::pack::ArtPack>> {
         self.finish_opening();
@@ -1536,7 +1618,10 @@ impl SceneRenderer {
         if let Some(base) = opened.base {
             self.base = Some(base);
         }
-        let pack = opened.chosen.or_else(|| self.base.clone());
+        if opened.chosen.is_some() {
+            self.chosen = opened.chosen;
+        }
+        let pack = self.wanted_pack();
         if self.pack.is_none() && pack.is_some() {
             self.pack = pack;
             self.fresh_loader();
@@ -1549,14 +1634,29 @@ impl SceneRenderer {
     /// nothing of the last pack stays.
     pub fn use_art_pack(&mut self, pack: Option<Arc<EnginePack>>) {
         self.finish_opening();
-        let pack = pack.or_else(|| self.base.clone());
+        self.chosen = pack;
+        self.draw_wanted_pack();
+    }
+
+    /// The pack to draw: the one chosen, else the base; none without Enhanced Assets.
+    fn wanted_pack(&self) -> Option<Arc<EnginePack>> {
+        if !self.assets {
+            return None;
+        }
+        self.chosen.clone().or_else(|| self.base.clone())
+    }
+
+    /// Draws [`Self::wanted_pack`] from now on, the world loaded again round the eye; whether it
+    /// changed.
+    fn draw_wanted_pack(&mut self) -> bool {
+        let pack = self.wanted_pack();
         let same = match (&self.pack, &pack) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        if same {
-            return;
+        if same && self.loader.polish == self.assets {
+            return false;
         }
         self.pack = pack;
         if self.store.is_some() {
@@ -1567,6 +1667,7 @@ impl SceneRenderer {
             self.bridge = Some(b.again());
         }
         self.apply_settings();
+        true
     }
 
     /// The art pack drawn: its name and hash.
@@ -1611,7 +1712,46 @@ impl SceneRenderer {
     }
 
     /// The engine's scene made to say what `ws` says, and the frame's camera and light taken.
+    /// Low-Power's rest: the engine made again at its least ([`PoolSizes::resting`], no world
+    /// and no screen targets) and the loader's caches let go, so the world's pools, pictures and
+    /// frames are given back while nothing of it is drawn. The next world drawn wakes it
+    /// ([`Self::wake`]), loading the land again round the viewer.
+    pub fn rest(&mut self) {
+        if self.resting || self.store.is_none() {
+            return;
+        }
+        self.remake_engine_with(PoolSizes::resting());
+        self.resting = true;
+        self.fresh_loader();
+        if let Some(b) = self.bridge.as_ref() {
+            self.bridge = Some(b.again());
+        }
+        self.gpu.wait();
+        tracing::info!("Low-Power: the engine rests");
+    }
+
+    /// The engine made in full again after [`Self::rest`], its settings applied.
+    fn wake(&mut self) {
+        if !self.resting {
+            return;
+        }
+        self.remake_engine();
+        self.fresh_loader();
+        if let Some(b) = self.bridge.as_ref() {
+            self.bridge = Some(b.again());
+        }
+        self.apply_settings();
+        tracing::info!("Low-Power: the engine woke");
+    }
+
+    /// Whether the engine rests ([`Self::rest`]).
+    #[must_use]
+    pub fn resting(&self) -> bool {
+        self.resting
+    }
+
     pub fn draw_scene(&mut self, ws: Option<&WorldState>) {
+        self.wake();
         self.frame = None;
         self.look.frame.set(self.look.frame.get() + 1);
         // What DLSS and FSR said last frame: which one runs, or why one cannot.
@@ -1652,6 +1792,14 @@ impl SceneRenderer {
             }
             return;
         };
+        // Once the landing is in, the world is drawn now and then where no one sees it, so its
+        // first frame in sight builds nothing.
+        let warm = behind_portal
+            && draws_unseen(
+                self.portal_look.map(|l| l.state),
+                bridge.stream_stats().pending,
+                self.warmed.map(|t| t.elapsed()),
+            );
         let fallback = self.sim.config().map_or((0, 0), |c| {
             pyreal_world_data::landblock::block_xy(c.landblock)
         });
@@ -1659,6 +1807,16 @@ impl SceneRenderer {
         let mut fov = self.look.fov_y(w, h);
         if let Some(d) = self.view_distance {
             fov = pyreal_client_contract::camera::set_vdst(d).0;
+        }
+        // The fade back in opens from the collapsed view to the game's: both are drawn unseen.
+        if warm {
+            self.warm_frames = self.warm_frames.wrapping_add(1);
+            if self.warm_frames % 2 == 1 {
+                let d = pyreal_client_contract::teleport::timing::COLLAPSED_VIEW_DISTANCE;
+                fov = pyreal_client_contract::camera::set_vdst(d).0;
+            } else {
+                fov = self.look.fov_y(w, h);
+            }
         }
         let mut eye = ws.camera.frame();
         if let Some(v) = self.fly {
@@ -1710,30 +1868,40 @@ impl SceneRenderer {
         bridge.sync(&mut self.engine, &mut self.loader, ws, camera.position);
         self.work.sync_ms += pyreal_engine::frame_work::ms_since(t);
         let light = crate::bridge::light(&bridge.region, ws);
-        let (fall, storm) = crate::bridge::fall(ws);
+        let downfall = crate::bridge::fall(ws);
         hear_weather(
             &self.engine.renderer.weather,
             self.engine.renderer.clock,
-            camera.cell.is_some(),
-            self.engine
-                .land
-                .as_ref()
-                .map_or_else(Default::default, |l| {
+            pyreal_client_runtime::world_build::BlockResidency::sound_room(ws),
+            [
+                self.engine
+                    .land
+                    .as_ref()
+                    .map_or_else(Default::default, |l| {
+                        let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
+                        let right = glam::Vec2::new(cos, sin);
+                        pyreal_engine::falls::heard(
+                            &l.brinks,
+                            &self.engine.loud_falls,
+                            camera.position,
+                            right,
+                        )
+                    }),
+                {
                     let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
-                    let right = glam::Vec2::new(cos, sin);
-                    pyreal_engine::falls::heard(
-                        &l.brinks,
-                        &self.engine.loud_falls,
+                    pyreal_engine::fountains::heard(
+                        &self.engine.particles,
                         camera.position,
-                        right,
+                        glam::Vec2::new(cos, sin),
                     )
-                }),
+                },
+            ],
             &mut self.thunder_due,
             &mut self.last_flash,
             &self.look,
         );
         let weather = &mut self.engine.renderer.weather;
-        weather.falls(fall, storm);
+        weather.sends(downfall);
         weather.snowy_types = pyreal_engine::weather::snowy_types(&bridge.region);
         self.loader.snowy_types = Some(weather.snowy_types);
         weather.soft_types = pyreal_engine::weather::soft_types(&bridge.region);
@@ -1836,6 +2004,8 @@ impl SceneRenderer {
                 around,
             })
         });
+        // The land's passability round the character, from the original land.
+        self.engine.renderer.land_shade = self.land_shade.frame(ws.character.as_ref(), offset);
         // The navigation marks, where the character's own frame puts their places.
         self.engine.renderer.nav.clear();
         for m in &self.nav_marks {
@@ -1887,8 +2057,14 @@ impl SceneRenderer {
                 s.blocks_removed,
             );
         }
-        if behind_portal {
+        if behind_portal && !warm {
+            // The sync's particles are for a frame that isn't drawn.
+            self.engine.particles.forget_gathered();
             return;
+        }
+        if warm {
+            self.warmed = Some(std::time::Instant::now());
+            self.unseen = true;
         }
         // A new ask, or the same once more of the world has loaded since it was drawn.
         let world = self.bridge.as_ref().map_or((0, 0), |b| {
@@ -2069,6 +2245,10 @@ impl SceneRenderer {
     }
 
     fn draw_preview(&mut self, space: PreviewId, rect: Viewport) {
+        // Drawn once the start-up packs have opened: the frame does not wait for them.
+        if self.packs_opening() {
+            return;
+        }
         self.finish_opening();
         let Some(store) = self.store.clone() else {
             return;
@@ -2093,6 +2273,57 @@ impl SceneRenderer {
         lay_preview(&mut self.overlay, space, view, rect, self.size);
     }
 
+    /// The world drawn where it isn't shown, behind portal space.
+    fn draw_unseen(
+        &mut self,
+        camera: &Camera,
+        light: &SkyLight,
+        size: (u32, u32),
+    ) -> Result<(), DeviceError> {
+        let target = match self.unseen_target.as_ref() {
+            Some(t) if (t.width(), t.height()) == size => t.clone(),
+            _ => {
+                let t = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("unseen world"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                self.unseen_target = Some(t.clone());
+                t
+            }
+        };
+        let step = self
+            .last_render
+            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.25));
+        self.last_render = Some(std::time::Instant::now());
+        self.engine.renderer.clock += self.engine.renderer.frame_seconds.map_or(step, f64::from);
+        self.engine.renderer.ui = None;
+        let t = std::time::Instant::now();
+        let view = target.create_view(&Default::default());
+        self.engine.render_with(camera, light, &view, size, None)?;
+        self.work.render_ms += pyreal_engine::frame_work::ms_since(t);
+        if self.surface.is_none() {
+            let t = std::time::Instant::now();
+            self.gpu.wait();
+            self.work.gpu_wait_ms += pyreal_engine::frame_work::ms_since(t);
+        }
+        let _ = self
+            .engine
+            .renderer
+            .collect_timings(&self.gpu, self.surface.is_none());
+        Ok(())
+    }
+
     fn back_buffer(&mut self) -> wgpu::Texture {
         let size = self.size;
         if let Some(t) = self.back.as_ref() {
@@ -2115,6 +2346,7 @@ impl SceneRenderer {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.back = Some(t.clone());
         t
@@ -2139,8 +2371,16 @@ impl SceneRenderer {
         let back = self.back_buffer();
         let view = back.create_view(&Default::default());
         let portal = self.portal_frame();
-        self.world_drawn_last = self.frame.is_some();
-        match self.frame.take() {
+        let mut frame = self.frame.take();
+        if std::mem::take(&mut self.unseen) {
+            if let Some((camera, light)) = frame.take() {
+                self.draw_unseen(&camera, &light, size)?;
+            }
+        } else if frame.is_some() {
+            self.unseen_target = None;
+        }
+        self.world_drawn_last = frame.is_some();
+        match frame {
             Some((camera, light)) => {
                 // The engine's clock (wind, water, clouds, the dats' own emitters): a sixtieth of
                 // a second a frame with no window, as a headless run's frames are; the wall clock's
@@ -2256,6 +2496,11 @@ impl SceneRenderer {
                         self.format,
                         size,
                     );
+                    drop(space);
+                    // Headless frames wait for the device, the portal's as the world's.
+                    if self.surface.is_none() {
+                        self.gpu.wait();
+                    }
                 }
             }
         }
@@ -2324,12 +2569,24 @@ impl SceneRenderer {
         if let Some(t) = self.frame_started.take() {
             self.times.cpu_ms = t.elapsed().as_secs_f64() * 1e3;
         }
+        let w = pyreal_engine::frame_work::take();
+        let work = &mut self.work;
+        work.textures = w.textures;
+        work.texture_kb = u32::try_from(w.texture_bytes >> 10).unwrap_or(u32::MAX);
+        work.meshes = w.meshes;
+        work.pipelines = w.pipelines + w.shaders;
+        work.pipeline_ms = w.pipeline_ms;
+        work.blas = w.blas;
+        work.tlas = w.tlas;
+        work.rays_ms = w.rays_ms;
+        work.bind_groups = w.bind_groups;
+        work.upload_ms = w.upload_ms;
         if let Some(log) = self.frame_log.as_mut() {
             use std::io::Write;
             let s = self.engine.scene.counts();
             let _ = writeln!(
                 log,
-                "{} period {:.2} cpu {:.2} gpu {:.2} ui_blur {:.3} composite {:.3} {} instances {} meshes {} vertices {} indices {} textures {} materials {} texture_mb {} largest_vertex_run {}",
+                "{} period {:.2} cpu {:.2} gpu {:.2} ui_blur {:.3} composite {:.3} {} instances {} meshes {} vertices {} indices {} textures {} materials {} texture_mb {} largest_vertex_run {} work render {:.1} wait {:.1} pipelines {} ({:.1} ms) blas {} rays {:.1} ms pictures {} meshes {} bind_groups {} upload {:.1} ms",
                 self.times.frames,
                 self.times.history.last().map_or(0.0, |h| h.0),
                 self.times.cpu_ms,
@@ -2345,21 +2602,19 @@ impl SceneRenderer {
                 self.engine.materials.live_materials(),
                 self.engine.materials.texture_bytes() >> 20,
                 self.engine.scene.vertices.largest_free(),
+                self.work.render_ms,
+                self.work.gpu_wait_ms,
+                self.work.pipelines,
+                self.work.pipeline_ms,
+                self.work.blas,
+                self.work.rays_ms,
+                self.work.textures,
+                self.work.meshes,
+                self.work.bind_groups,
+                self.work.upload_ms,
             );
         }
         self.times.frames += 1;
-        let w = pyreal_engine::frame_work::take();
-        let work = &mut self.work;
-        work.textures = w.textures;
-        work.texture_kb = u32::try_from(w.texture_bytes >> 10).unwrap_or(u32::MAX);
-        work.meshes = w.meshes;
-        work.pipelines = w.pipelines + w.shaders;
-        work.pipeline_ms = w.pipeline_ms;
-        work.blas = w.blas;
-        work.tlas = w.tlas;
-        work.rays_ms = w.rays_ms;
-        work.bind_groups = w.bind_groups;
-        work.upload_ms = w.upload_ms;
         Ok(())
     }
 
@@ -2428,6 +2683,37 @@ impl SceneRenderer {
             w.textures,
             w.meshes,
         );
+        let r = &self.engine.renderer;
+        report.push_str(&format!(
+            "\n  the world was drawn at {}x{} and rebuilt by {}; ray queries {}",
+            r.internal.0,
+            r.internal.1,
+            r.temporal
+                .used
+                .map_or_else(|| "nothing yet".to_owned(), |u| format!("{u:?}")),
+            if pyreal_engine::gpu::ray_queries_turned_off() {
+                "off"
+            } else {
+                "on"
+            },
+        ));
+        let bodies = self.engine.particles.recent_vapour_bodies();
+        if !bodies.is_empty() {
+            let list: Vec<String> = bodies
+                .iter()
+                .take(12)
+                .map(|(kind, sprite, n)| format!("{kind} {sprite:#010X} x{n}"))
+                .collect();
+            report.push_str(&format!(
+                "\n  marched vapour balls drawn in the last {} frames: {}",
+                self.engine.particles.recent_vapour.len(),
+                list.join(", ")
+            ));
+        }
+        let asked = pyreal_engine::diagnose::get().words();
+        if !asked.is_empty() {
+            report.push_str(&format!("\n  diagnose.txt: {}", asked.join(" ")));
+        }
         if let Some(r) = pyreal_engine::gpu::removal_report(&self.gpu.device) {
             report.push('\n');
             report.push_str(&r);
@@ -2686,8 +2972,9 @@ impl SceneRenderer {
             pyreal_client_contract::options::landscape_smoothing::DEFAULT_STRENGTH,
             |s| s.smoothing,
         );
-        // With no window (a capture), each frame waits for its land; a measured flight does not.
-        bridge.settle = self.surface.is_none() && self.fly.is_none();
+        // With no window (a capture), each frame waits for its land; a measured flight or played
+        // run does not.
+        bridge.settle = self.surface.is_none() && self.fly.is_none() && !self.unsettled;
         // The first land placed takes the bare-land looks too, before a frame's weather sets them.
         self.loader.snowy_types = Some(pyreal_engine::weather::snowy_types(&bridge.region));
         self.bridge = Some(bridge);
@@ -2963,6 +3250,7 @@ impl SceneRenderer {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = to.create_view(&Default::default());
         crate::popout::draw_picture(
@@ -2995,6 +3283,12 @@ impl SceneRenderer {
     pub fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
         self.nav_marks.clear();
         self.nav_marks.extend_from_slice(marks);
+    }
+
+    /// The land's passability coloured on the ground round the character for the frames until
+    /// the next call; `None` takes it away.
+    pub fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+        self.land_shade.set(shade);
     }
 
     /// Aim an administrator's teleport at window pixel `at` for the frames until the next call;
@@ -3257,6 +3551,23 @@ impl SceneRenderer {
         })
     }
 
+    /// The video memory the game holds: the device's figure where it gives one, and the
+    /// engine's count of its big owners.
+    #[must_use]
+    pub fn video_memory(&self) -> Option<pyreal_client_runtime::perf::VideoMemory> {
+        let device = pyreal_engine::memory::device_memory(&self.gpu).map(|d| {
+            pyreal_client_runtime::perf::DeviceFigure {
+                api: d.api,
+                used: d.used,
+                budget: d.budget,
+            }
+        });
+        Some(pyreal_client_runtime::perf::VideoMemory {
+            device,
+            parts: self.engine.memory_use(&self.loader).parts().to_vec(),
+        })
+    }
+
     /// The share of the frame's pixels the world is drawn at, percent.
     #[must_use]
     pub fn render_scale_in_use(&self) -> Option<u32> {
@@ -3378,24 +3689,67 @@ pub(crate) fn rgba_levels(data: &pyreal_primitives::TextureData) -> Option<Vec<V
     Some(out)
 }
 
-/// The weather's sound from the weather the engine drew last: its rain (none of its snow), the
-/// storm and its gusts, whether the eye is indoors, and the waterfalls as heard from it (`falls`). A strike of lightning is heard as thunder
-/// one to five seconds later, a peal and a loudness of its own.
+/// The weather's sound from the weather the engine drew last, as heard from `room` ([`weather_heard`]).
 fn hear_weather(
     w: &pyreal_engine::weather::Weather,
     clock: f64,
-    indoors: bool,
-    falls: pyreal_engine::falls::Heard,
+    room: pyreal_audio::Room,
+    falls: [pyreal_engine::falls::Heard; 2],
     due: &mut Vec<(f64, u32, f32)>,
     last_flash: &mut f32,
     look: &Look,
 ) {
-    let storm = w.storminess();
-    look.weather_sound.set(pyreal_audio::WeatherSound {
+    let sky = Sky {
         rain: if w.on { w.rain.clamp(0.0, 1.0) } else { 0.0 },
-        storm,
-        gust: (w.gust() * 0.5 + 0.5) * storm,
-        indoors: if indoors { 1.0 } else { 0.0 },
+        storm: w.storminess(),
+        gust: w.gust(),
+        flash: w.flash,
+    };
+    let (sound, peals) = weather_heard(sky, clock, room, falls, due, last_flash);
+    look.weather_sound.set(sound);
+    let mut heard = look.thunder.borrow_mut();
+    heard.extend(peals.into_iter().map(|(peal, volume)| {
+        pyreal_client_runtime::audio::SoundTrigger::Thunder { peal, volume }
+    }));
+}
+
+/// The weather this frame as the sound takes it: the rain falling, the storm, its gust (-1 to 1)
+/// and the lightning.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sky {
+    rain: f32,
+    storm: f32,
+    gust: f32,
+    flash: f32,
+}
+
+/// How loud the weather is heard through a building's walls, rain and thunder alike.
+const WALLED: f32 = 0.6;
+
+/// The weather's sound from `sky` as heard from `room`, with the waterfalls and fountains, and the
+/// peals of thunder due now. A strike of lightning is heard as thunder one to five seconds later,
+/// a peal and a loudness of its own. Rain and thunder share one rule: heard outdoors, muffled in a
+/// building, and not at all in a dungeon, where a peal due is dropped.
+fn weather_heard(
+    sky: Sky,
+    clock: f64,
+    room: pyreal_audio::Room,
+    [falls, fountains]: [pyreal_engine::falls::Heard; 2],
+    due: &mut Vec<(f64, u32, f32)>,
+    last_flash: &mut f32,
+) -> (pyreal_audio::WeatherSound, Vec<(u32, f32)>) {
+    use pyreal_audio::Room;
+    let (open, walled) = match room {
+        Room::Outdoors => (1.0, 0.0),
+        Room::Building => (1.0, 1.0),
+        Room::Dungeon => (0.0, 1.0),
+    };
+    let storm = sky.storm;
+    let sound = pyreal_audio::WeatherSound {
+        rain: sky.rain * open,
+        storm: storm * open,
+        gust: (sky.gust * 0.5 + 0.5) * storm * open,
+        indoors: walled,
         gain: 0.0,
         falls: pyreal_audio::FallSound {
             level: falls.level,
@@ -3403,8 +3757,14 @@ fn hear_weather(
             near: falls.near,
             gain: 0.0,
         },
-    });
-    if w.flash > 0.3 && *last_flash <= 0.3 {
+        fountains: pyreal_audio::FountainSound {
+            level: fountains.level,
+            pan: fountains.pan,
+            near: fountains.near,
+            gain: 0.0,
+        },
+    };
+    if sky.flash > 0.3 && *last_flash <= 0.3 {
         let h = clock.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
         #[allow(clippy::cast_precision_loss)] // under a thousand
         let delay = 1.0 + (h % 1000) as f64 / 250.0;
@@ -3412,16 +3772,19 @@ fn hear_weather(
         let peal = ((h / 1000) % 6) as u32;
         due.push((clock + delay, peal, (0.6 + 0.4 * storm).min(1.0)));
     }
-    *last_flash = w.flash;
-    let mut heard = look.thunder.borrow_mut();
+    *last_flash = sky.flash;
+    let through = open * (1.0 + (WALLED - 1.0) * walled);
+    let mut peals = Vec::new();
     due.retain(|&(at, peal, volume)| {
-        if at <= clock {
-            heard.push(pyreal_client_runtime::audio::SoundTrigger::Thunder { peal, volume });
-            false
-        } else {
-            true
+        if at > clock {
+            return true;
         }
+        if through > 0.0 {
+            peals.push((peal, volume * through));
+        }
+        false
     });
+    (sound, peals)
 }
 
 /// The land's streaming as `bridge` has it after this frame's prepare, into `work`.
@@ -3466,11 +3829,41 @@ fn note_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::{alpha_mode, output_format, tele_aim_at, FrameTimes};
+    use super::{alpha_mode, draws_unseen, output_format, tele_aim_at, FrameTimes, WARM_GAP};
     use wgpu::{
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// The world is drawn unseen only once the landing is in and placed, and only now and then.
+    #[test]
+    fn the_world_is_drawn_unseen_behind_portal_space_only_once_the_landing_is_in() {
+        use pyreal_client_contract::teleport::TeleportAnimState as S;
+        let gap = Some(WARM_GAP);
+        for state in [
+            S::TunnelFadeIn,
+            S::Tunnel,
+            S::WorldFadeIn,
+            S::WorldFadeOut,
+            S::Off,
+        ] {
+            assert!(!draws_unseen(Some(state), 0, gap), "{state:?}");
+        }
+        assert!(!draws_unseen(None, 0, gap));
+        for state in [S::TunnelContinue, S::TunnelFadeOut] {
+            assert!(draws_unseen(Some(state), 0, gap), "{state:?}");
+            assert!(draws_unseen(Some(state), 0, None), "{state:?}");
+            assert!(
+                !draws_unseen(Some(state), 3, gap),
+                "{state:?} with blocks to place"
+            );
+            let soon = Some(WARM_GAP / 2);
+            assert!(
+                !draws_unseen(Some(state), 0, soon),
+                "{state:?} drawn just now"
+            );
+        }
+    }
 
     /// A navigation mark reaches the engine in its colour packed as the selection's, with its
     /// picture's code and its flags.
@@ -3489,13 +3882,16 @@ mod tests {
             heading: 0.5,
             next: true,
             joined: true,
+            draped: true,
+            ring_weight: 1.5,
+            trail_weight: 0.5,
         };
         let at = glam::Vec3::new(1.0, 2.0, 3.0);
         let d = super::nav_mark_draw(&mark, at);
         assert_eq!(d.at, at);
         assert_eq!(d.colour, 0xFF33_2211);
         assert_eq!(d.glyph, nav_glyph::JUMP);
-        assert!(d.next && d.joined && (d.radius - 1.1).abs() < 1e-6);
+        assert!(d.next && d.joined && d.draped && (d.radius - 1.1).abs() < 1e-6);
         assert_eq!(super::packed_rgba(0x8040_2010), 0x8010_2040);
         for (g, code) in [
             (NavGlyph::Point, nav_glyph::POINT),
@@ -3542,6 +3938,71 @@ mod tests {
                 255, 255, 255, 0, 255, 255, 255, 128, 255, 255, 255, 255
             ]])
         );
+    }
+
+    /// A storm's thunder is heard only where its rain is: outdoors as it always was, through a
+    /// building's walls with the rain muffled, and not at all in a dungeon, where the rain is
+    /// silent too and a peal already on its way is dropped.
+    #[test]
+    fn thunder_is_heard_only_where_the_rain_is() {
+        use pyreal_audio::Room;
+        let storm = super::Sky {
+            rain: 1.0,
+            storm: 1.0,
+            gust: 0.0,
+            flash: 0.0,
+        };
+        let strike = super::Sky {
+            flash: 1.0,
+            ..storm
+        };
+        let hear = |room| {
+            let (mut due, mut last) = (Vec::new(), 0.0);
+            let heard = |sky, clock, due: &mut _, last: &mut _| {
+                super::weather_heard(sky, clock, room, Default::default(), due, last)
+            };
+            heard(strike, 100.0, &mut due, &mut last);
+            let (sound, peals) = heard(storm, 106.0, &mut due, &mut last);
+            assert!(due.is_empty(), "{room:?}: the peal is no longer due");
+            (sound, peals)
+        };
+        let (out, out_peals) = hear(Room::Outdoors);
+        assert_eq!((out.rain, out.storm, out.indoors), (1.0, 1.0, 0.0));
+        assert_eq!(out_peals.len(), 1, "a strike outdoors is heard");
+        assert!((out_peals[0].1 - 1.0).abs() < 1e-6, "at its full loudness");
+
+        let (inside, inside_peals) = hear(Room::Building);
+        assert_eq!(
+            (inside.rain, inside.indoors),
+            (1.0, 1.0),
+            "the rain muffled"
+        );
+        assert_eq!(inside_peals.len(), 1, "a strike is heard from a building");
+        assert!(inside_peals[0].1 < out_peals[0].1, "through the walls");
+
+        let (below, below_peals) = hear(Room::Dungeon);
+        assert_eq!((below.rain, below.storm, below.gust), (0.0, 0.0, 0.0));
+        assert!(below_peals.is_empty(), "no thunder in a dungeon");
+
+        // A peal due as the eye goes below is not heard there.
+        let (mut due, mut last) = (Vec::new(), 0.0);
+        super::weather_heard(
+            strike,
+            100.0,
+            Room::Outdoors,
+            Default::default(),
+            &mut due,
+            &mut last,
+        );
+        let (_, late) = super::weather_heard(
+            storm,
+            106.0,
+            Room::Dungeon,
+            Default::default(),
+            &mut due,
+            &mut last,
+        );
+        assert!(late.is_empty() && due.is_empty());
     }
 
     #[test]

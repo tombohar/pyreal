@@ -137,6 +137,11 @@ pub struct HookFrame<'a> {
     /// walk it to something used or attacked, or through a stance change or a teleport): a hook's
     /// movement gives way to it.
     pub server_moving: bool,
+    /// Whether the server is walking the character to something the client asked to use, pick
+    /// up, use an item on or give to (the player's request or automation's): a hook neither moves
+    /// nor turns it meanwhile, as its keys would cancel the walk and the use. The server's chase
+    /// of a monster attacked, its turn toward a target and a stance change are not this.
+    pub server_control: bool,
     /// The objects whose use the server answered as locked (a locked door, a locked chest) since
     /// the hook last ran.
     pub locked: &'a [pyreal_primitives::ObjectId],
@@ -236,6 +241,13 @@ pub trait Places {
     fn moving(&self, _id: pyreal_primitives::ObjectId) -> Option<bool> {
         None
     }
+    /// Whether an object the server placed in the world is out of it now: it stands in no cell
+    /// (its cell was let go and it waits for it to come back, or its block is not whole yet), so
+    /// it is not drawn, and neither is what it holds. `false` for one in a container, for the
+    /// player and what the player holds, and where it cannot tell.
+    fn out_of_world(&self, _id: pyreal_primitives::ObjectId) -> bool {
+        false
+    }
     /// Whether the run lock (autorun) is on.
     fn autorun(&self) -> bool;
     /// Whether a straight line from `from` to `to` is clear of the world (its walls, the ground,
@@ -265,6 +277,11 @@ pub trait Places {
         _from: &pyreal_primitives::Position,
         _to: &pyreal_primitives::Position,
     ) -> Option<bool> {
+        None
+    }
+    /// Whether `cell` is an interior with no view of the sky, as a dungeon's are and a
+    /// building's are not; `None` where it cannot tell.
+    fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
         None
     }
 }
@@ -315,6 +332,10 @@ impl Places for StreamPlaces<'_> {
         self.objects.presence(id).and_then(|p| p.moving)
     }
 
+    fn out_of_world(&self, id: pyreal_primitives::ObjectId) -> bool {
+        self.objects.out_of_world(id)
+    }
+
     fn autorun(&self) -> bool {
         self.autorun
     }
@@ -342,6 +363,10 @@ impl Places for StreamPlaces<'_> {
         to: &pyreal_primitives::Position,
     ) -> Option<bool> {
         self.sight?.walkable(from, to)
+    }
+
+    fn sealed(&self, cell: pyreal_primitives::CellId) -> Option<bool> {
+        self.sight?.sealed(cell)
     }
 }
 
@@ -620,6 +645,7 @@ impl<'a> HookFrame<'a> {
             player_moving: false,
             player_control: None,
             server_moving: false,
+            server_control: false,
             locked: &[],
             messages: &[],
             travel: &NO_TRAVEL,
@@ -671,6 +697,13 @@ impl<'a> HookFrame<'a> {
     pub fn with_control(mut self, player_input: bool, server_moving: bool) -> Self {
         self.player_input = player_input;
         self.server_moving = server_moving;
+        self
+    }
+
+    /// The same frame, saying whether the server has control of the character's movement now.
+    #[must_use]
+    pub const fn with_server_control(mut self, on: bool) -> Self {
+        self.server_control = on;
         self
     }
 

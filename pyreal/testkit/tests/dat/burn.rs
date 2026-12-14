@@ -13,12 +13,29 @@ use std::time::Duration;
 use pyreal_assets::tables::{SpellComponentTable, SpellTable};
 use pyreal_automation::buff::{self, Standing};
 use pyreal_automation::heal::{plans, Method};
-use pyreal_automation::{components, BuffSettings, Character, HealSettings, Vital};
+use pyreal_automation::{components, BuffSettings, Catalogue, Character, HealSettings, Vital};
 
-use crate::automation::{knowing_all, Era};
-use crate::buff_others::burning;
+use crate::automation::{knowing_all, read, store, Era};
 
 const ERAS: [Era; 3] = [Era::Launch, Era::Classic, Era::Retail];
+
+/// The era's catalogue with each component's destruction modifier, as the client builds it.
+fn burning(era: Era) -> (Catalogue, SpellTable, SpellComponentTable) {
+    let s = store(era);
+    let table: SpellTable = read(&s, 0x0E00_000E);
+    let comps: SpellComponentTable = read(&s, 0x0E00_000F);
+    let cat = pyreal_plugin_host::automation::catalogue_with_burn(
+        &table,
+        &|scid| comps.components.get(&scid).map(|c| c.name.clone()),
+        &|scid| {
+            comps
+                .components
+                .get(&scid)
+                .map(|c| pyreal_rules::magic::ten_thousandths(c.cdm))
+        },
+    );
+    (cat, table, comps)
+}
 
 fn comp(comps: &SpellComponentTable, name: &str) -> u32 {
     comps
@@ -245,25 +262,28 @@ fn auto_buffs_rounds_on_the_standard_profile_last_far_longer_than_whole_formulas
             "{era:?}: {} casts a round, the old count {old} rounds, the burn model {new}, {first} first",
             spells.len()
         );
+        // Magic Resistance, Invulnerability and Impregnability are cast in every era whether or
+        // not the skill is trained, as RynthAi's Standard list.
         let want = match era {
-            // 23 casts at level VI (Rejuvenation V): every one takes a Pyreal Scarab but one, so
-            // the old count said 100 / 22 = 4. Twelve take a Hyssop, burning 0.3 x 250/400 =
-            // 0.1875 each: 100 / 2.25 = 44.
-            Era::Launch => (23, 4, 44, "Hyssop"),
-            // 20 level VII casts and 3 at VI, four Prismatic Tapers each, 92 a round: the old count
-            // said 400 / 92 = 4. They burn 20 x 4 x 0.1125 + 3 x 4 x 0.1875 = 11.25 a round, the
-            // last cast's four in hand: 397 / 11.25 = 35.
-            Era::Classic => (23, 4, 35, "Prismatic Taper"),
-            // 19 at level VII, 7 at VI, Kukuur Hide and three auras at power 350 (0.15 x 350/400
-            // = 0.13125): 120 tapers a round said 3. They burn 8.55 + 5.25 + 0.525 + 1.575 = 15.9:
-            // 397 / 15.9 = 24.
-            Era::Retail => (30, 3, 24, "Prismatic Taper"),
+            // 25 casts at level VI (Rejuvenation V): every one takes a Pyreal Scarab but one, so
+            // the old count said 100 / 24 = 4. Fourteen take a Hyssop, burning 0.3 x 250/400 =
+            // 0.1875 each: 100 / 2.625 = 38.
+            Era::Launch => (25, 4, 38, "Hyssop"),
+            // 22 level VII casts and 3 at VI, four Prismatic Tapers each, 100 a round: the old
+            // count said 400 / 100 = 4. They burn 22 x 4 x 0.1125 + 3 x 4 x 0.1875 = 12.15 a round,
+            // the last cast's four in hand: 397 / 12.15 = 32.
+            Era::Classic => (25, 4, 32, "Prismatic Taper"),
+            // 19 at level VII, 7 at VI, Kukuur Hide, and five level VII spells of difficulty 420
+            // that Spell Difficulty's 335 lets in (0.6 each, Brighteyes' Favor 0.8). The level VIII
+            // auras wait for 435. 128 tapers a round said 3. They burn 8.55 + 5.25 + 0.525 + 3.2 =
+            // 17.525: 397 / 17.525 = 22.
+            Era::Retail => (32, 3, 22, "Prismatic Taper"),
         };
         assert_eq!((spells.len(), old, new, first.as_str()), want, "{era:?}");
         if let Some(t) = taper {
             let hand = match era {
-                Era::Classic => 11.25,
-                _ => 15.9,
+                Era::Classic => 12.15,
+                _ => 17.525,
             };
             assert!(close(burn[&t].mean, hand), "{era:?}: {}", burn[&t].mean);
         }

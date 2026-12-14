@@ -219,3 +219,70 @@ fn every_row_the_interface_does_not_use_has_no_default_key() {
         }
     }
 }
+
+/// **Closest Monster is the apostrophe**, as the original game shipped it: keymap `0x14000000`
+/// binds `DIK_APOSTROPHE` with no modifier in the item-selection map, and nothing else; DefaultMap
+/// binds it nowhere.
+#[test]
+fn the_game_selects_the_closest_monster_with_the_apostrophe() {
+    let f = shipped();
+    let gm = MasterInputMap::read(&f.keymap_gm).expect("keymap 0x14000000 must decode");
+    let dm = MasterInputMap::read(&f.keymap_default).expect("DefaultMap must decode");
+    let action =
+        pyreal_client_contract::actions::names::action_for_enum_name("SelectionClosestMonster")
+            .expect("a known action");
+    let keys: Vec<_> = gm
+        .sections
+        .iter()
+        .flat_map(|s| {
+            s.keys_for_action(action)
+                .into_iter()
+                .map(|k| (s.input_map_id, k))
+        })
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    let (map, key) = keys[0];
+    assert_eq!(map, InputMapId(0x1000_0007));
+    assert_eq!(
+        key.control,
+        ControlCode::new(0, SubControlIndex::None, 0x28)
+    );
+    assert_eq!(key.meta_mode, 0);
+    assert!(dm
+        .sections
+        .iter()
+        .all(|s| s.keys_for_action(action).is_empty()));
+}
+
+/// No shipped map binds a chord this client's default keys take, so a default never takes a key
+/// from the game: Ctrl+R, for one, is bound to nothing with Ctrl in either map.
+#[test]
+fn the_shipped_maps_bind_none_of_this_client_s_default_chords() {
+    let f = shipped();
+    for bytes in [&f.keymap_gm, &f.keymap_default] {
+        let map = MasterInputMap::read(bytes).expect("the map must decode");
+        let control = map.meta_mode_from_key(ControlCode::new(0, SubControlIndex::None, 0x1D));
+        assert_eq!(
+            control, 0x4000_0000,
+            "{}: Ctrl is the second meta key",
+            map.name
+        );
+        for (scan, meta, action) in pyreal_input::pyreal::DEFAULT_KEYS {
+            for section in &map.sections {
+                for (chord, bound) in section.bindings() {
+                    assert!(
+                        !(chord.control.offset() == *scan && chord.meta_mode == *meta),
+                        "{} binds {chord:?} to {bound:?}, which {action:?} takes",
+                        map.name
+                    );
+                }
+            }
+        }
+    }
+    let rynthsuite = (
+        0x13,
+        0x4000_0000,
+        pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE,
+    );
+    assert!(pyreal_input::pyreal::DEFAULT_KEYS.contains(&rynthsuite));
+}

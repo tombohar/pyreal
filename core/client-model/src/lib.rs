@@ -66,6 +66,8 @@ pub mod range;
 pub mod scroll;
 /// the radar range as a selection gate.
 pub mod selection;
+/// Messages of a server's own families, kept for the interface (DreamWeave's).
+pub mod server_feed;
 pub mod skills;
 pub mod trade;
 pub mod turbine;
@@ -736,9 +738,18 @@ pub enum Request {
     /// `0xF7F0` on queue 5, not a retail message: what the character's items make used on one
     /// another, asked of a server that offered recipe answers ([`crate::crafting`]).
     RecipeQuery(pyreal_protocol::admin::RecipeQuery),
-    /// `0xF7FD` on queue 5, not a retail message: the automation features running and whether
+    /// One of DreamWeave's own messages (`0x4457xxxx`, its opcode first) on the UI queue, not a
+    /// retail message: sent only to DreamWeave ([`crate::server_feed`]).
+    DreamWeave(Vec<u8>),
+    /// `Py_AutomationStatus` on queue 5, not a retail message: the automation features running and whether
     /// the player is at the keyboard, for a world that agreed to the automation status extension.
     AutomationStatus(pyreal_protocol::extensions::AutomationStatus),
+    /// `Py_HealthWatch` on queue 5, not a retail message: whether the world sends every creature's
+    /// health, for a world that agreed to the health bars extension.
+    HealthWatch(pyreal_protocol::extensions::HealthWatch),
+    /// `Py_LootAll` on queue 5, not a retail message: take everything from the open container in
+    /// one request, for a world that agreed to the Loot All extension.
+    LootAll(pyreal_protocol::extensions::LootAll),
 
     // ---------------------------------------------------------------------------------------
     // The twenty requests whose only producer in the retail client is a

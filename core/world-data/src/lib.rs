@@ -21,6 +21,9 @@ pub mod command_numbering;
 /// The data files' physics script and sound numbers against the later files'.
 pub mod effect_numbering;
 
+/// Shapes only the camera meets, such as a giant mushroom's cap, which has no collision.
+pub mod camera_caps;
+
 /// The interior cells of a landblock, converted for physics, and the static objects baked into them.
 pub mod env_cells;
 
@@ -35,6 +38,9 @@ pub mod landblock;
 
 /// Part-array initialization's answer for a setup id: whether it succeeds, and the holding locations.
 pub mod physics_setup;
+
+/// What a day group's sky drops: snow from a sky object whose setup spawns falling particles.
+pub mod sky_fall;
 
 /// A setup record's collision half: spheres and heights, and the parts with their BSPs and bounds.
 pub mod setup;

@@ -211,6 +211,10 @@ pub use crate::stats::InteractionStats;
 pub use crate::flags::StartsTrue;
 
 /// Viewport selection, combat input and shared UI targeting state used by this router.
+/// How many of the things the server was last asked to walk the player to
+/// [`Interaction::approached`] keeps.
+pub const APPROACHED_KEPT: usize = 16;
+
 #[derive(Debug, Default)]
 pub struct Interaction {
     /// How many `@loadfile`s are running inside one another.
@@ -273,6 +277,11 @@ pub struct Interaction {
     /// What the mouse and the screens asked for this frame, queued by [`Self::queue`].
     mouse: Vec<UiMouseEvent>,
     ui_requests: Vec<UiRequest>,
+    /// Objects a plugin or automation selected this frame: selecting them is not the player
+    /// looking at them, so they are not assessed for it.
+    behalf_selects: Vec<ObjectId>,
+    /// Objects a plugin or automation used this frame ([`pyreal_client_model::World::used_on_behalf`]).
+    behalf_uses: Vec<ObjectId>,
     /// The command verbs an installed frame hook claims (see [`crate::frame_hook`]).
     extension_verbs: Vec<String>,
     /// Typed lines whose verb is claimed, waiting for the frame hook's next step.
@@ -382,6 +391,10 @@ pub struct Interaction {
 
     /// The Dereth extensions the world agreed to on this connection.
     extensions: Vec<String>,
+    /// The interface has its health bars off, and the world was told so on this connection: it
+    /// sends every creature's health until told otherwise.
+    health_bars_off: bool,
+    health_watch_off_sent: bool,
 
     /// The report commands typed this frame, each the chat window it came from. App has the
     /// world, the camera and the presentation the report describes, and answers in that window.
@@ -542,6 +555,12 @@ pub struct Interaction {
     /// Uses of things in the world made while [`Self::arrival_pending`], in order. They go out
     /// with the first send pass after the arrival is reported, which the final client did not do.
     held_uses: Vec<Request>,
+    /// Requests sent that the server answers by walking the player to a thing in the world first.
+    pub approach_requests_sent: u64,
+    /// The things in the world that requests sent asked the server to walk the player to (a use,
+    /// a pickup, a use of an item on something, a give), the player's or automation's, newest
+    /// last, at most [`APPROACHED_KEPT`].
+    pub approached: Vec<ObjectId>,
     /// Ordered notices for the current gameplay subscriber; App drains even without a UI.
     pending_external_container: Vec<ExternalContainerNotice>,
     /// The open-salvage-panel notice and the two item notices, in
@@ -1034,9 +1053,13 @@ impl Interaction {
         let chat_pose_table = self.chat_pose_table.take();
         let extension_verbs = std::mem::take(&mut self.extension_verbs);
         let extensions = std::mem::take(&mut self.extensions);
+        let (health_bars_off, health_watch_off_sent) =
+            (self.health_bars_off, self.health_watch_off_sent);
         *self = Self {
             extension_verbs,
             extensions,
+            health_bars_off,
+            health_watch_off_sent,
             chat,
             stats,
             cursor,
@@ -1055,6 +1078,30 @@ impl Interaction {
     pub fn queue(&mut self, mouse: Vec<UiMouseEvent>, requests: Vec<UiRequest>) {
         self.mouse.extend(mouse);
         self.ui_requests.extend(requests);
+    }
+
+    /// [`Self::queue`] for requests a plugin or automation made on the player's behalf.
+    pub fn queue_on_behalf(&mut self, requests: Vec<UiRequest>) {
+        self.behalf_selects
+            .extend(requests.iter().filter_map(|r| match r {
+                UiRequest::Select(id) => Some(*id),
+                _ => None,
+            }));
+        self.behalf_uses
+            .extend(requests.iter().filter_map(|r| match r {
+                UiRequest::Use(id) => Some(*id),
+                _ => None,
+            }));
+        self.ui_requests.extend(requests);
+    }
+
+    /// Whether the client asked the server to walk the player to one of `ids` (a server walk's
+    /// sought object and its top-level object): a use, a pickup, a use of an item on it or a
+    /// give, see [`Self::approached`]. A monster attacked is none of these.
+    #[must_use]
+    pub fn asked_to_approach(&self, ids: [ObjectId; 2]) -> bool {
+        ids.iter()
+            .any(|id| id.0 != 0 && self.approached.contains(id))
     }
 
     /// Radar visibility from the UI action state, for the tests.
@@ -1216,6 +1263,28 @@ impl Interaction {
     /// The Dereth extensions the world agreed to; none for a new connection.
     pub fn set_extensions(&mut self, names: Vec<String>) {
         self.extensions = names;
+        self.health_watch_off_sent = false;
+    }
+
+    /// Tell a world with the health bars extension whether the interface shows the bars, once the
+    /// player is in the world and whenever that changes.
+    pub(crate) fn follow_health_watch(
+        &mut self,
+        game: &pyreal_client_model::World,
+        req: &mut dyn pyreal_client_model::RequestSink,
+    ) {
+        if self.health_bars_off == self.health_watch_off_sent
+            || game.player.is_none()
+            || !self.has_extension(pyreal_protocol::extensions::HEALTH_BARS)
+        {
+            return;
+        }
+        self.health_watch_off_sent = self.health_bars_off;
+        req.send(pyreal_client_model::Request::HealthWatch(
+            pyreal_protocol::extensions::HealthWatch {
+                on: u32::from(!self.health_bars_off),
+            },
+        ));
     }
 
     /// Whether the world agreed to Dereth extension `name`.

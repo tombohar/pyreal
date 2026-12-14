@@ -19,7 +19,9 @@ mod view;
 use chat::{failure_line, fellowship_ui_line, speech, utc_offset_secs, wall_clock_unix};
 pub use chat::{pk_death_filter, PkDeathLine, PK_DEATH_TAG};
 pub use placement::{decode_chat_filters, decode_chat_opacity, decode_placements};
-use tables::{component_categories, component_row, contract_location, contract_of, level_xp};
+use tables::{
+    component_categories, component_row, contract_coords, contract_location, contract_of, level_xp,
+};
 
 use pyreal_assets::tables::{Attribute2ndTable, SkillTable, SpellTable};
 use pyreal_client_contract::chat::interface::ChatMessage;
@@ -27,7 +29,7 @@ use pyreal_client_contract::floaty::{WindowPlacement, WindowPlacements};
 use pyreal_client_contract::panels::characterinfo as charinfo;
 use pyreal_client_contract::panels::external_container::ExternalContainerNotice;
 use pyreal_client_contract::{
-    GameView, RadarEntry, SelectionQueryFacts, SkillEntry, SpellEntry, Vital,
+    GameView, RadarEntry, SelectionQueryFacts, SkillBaseFormula, SkillEntry, SpellEntry, Vital,
 };
 use pyreal_client_net::client_session::SessionEvent;
 use pyreal_primitives::{DataId, ObjectId};

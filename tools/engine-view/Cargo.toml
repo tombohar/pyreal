@@ -20,6 +20,8 @@ pyreal-engine.workspace = true
 pyreal-dat.workspace = true
 pyreal-primitives.workspace = true
 pyreal-world-data.workspace = true
+# The land's passability for --land-shade.
+pyreal-navigation.workspace = true
 # Motion commands for the bodies it places.
 pyreal-animation.workspace = true
 # A character dressed as creation dresses one: the creation tables and their palette sets.
@@ -27,10 +29,14 @@ pyreal-chargen.workspace = true
 pyreal-assets.workspace = true
 # A headless run takes a heavy hold on the machine lock.
 pyreal-machine-lock.workspace = true
-wgpu = "30"
+wgpu = "31"
 glam.workspace = true
 png.workspace = true
 winit = { workspace = true, features = ["rwh_06"] }
+
+[dev-dependencies]
+# The landscape's retail heights for the ground_join_survey example.
+pyreal-terrain.workspace = true
 
 [lints]
 workspace = true

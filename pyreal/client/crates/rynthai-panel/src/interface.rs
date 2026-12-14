@@ -2,9 +2,7 @@
 //! keeps between frames ([`State`], held by the interface), and what it asks for ([`Request`],
 //! in [`Output`]).
 //!
-//! These types, and the kit's, are the panel's whole contract with its host. A panel built apart
-//! (the hot reload's library) is loaded only when they are the same as the host's: the stamp
-//! ([`crate::stamp`]) covers this file's text and the kit's.
+//! These types, and the kit's, are the panel's whole contract with its host.
 
 use pyreal_ui_kit::vector::Picture;
 
@@ -125,7 +123,16 @@ pub enum Window {
     ReportProblem,
     CommandButtons,
     TradeShop,
-    Automation,
+    /// Pyreal's Experience Tracker on the HUD: open while it shows.
+    ExperienceTracker,
+    /// The Journal on its Timers tab.
+    QuestTimers,
+    /// The Settings window on its Combat tab, where the Dirty Fighting rows are.
+    DirtyFighting,
+    /// The Items window at its Pets section, RynthAi's Pets tab.
+    Pets,
+    /// RynthSuite's DreamWeave window, which the host has only on DreamWeave.
+    DreamWeave,
 }
 
 /// A setting a drawer has a row for, by what it is.
@@ -153,14 +160,20 @@ pub enum Setting {
     TopHp,
     TopStam,
     TopMana,
-    NoHealthRecharge,
-    NoStaminaRecharge,
-    NoManaRecharge,
+    ReplenishHealth,
+    ReplenishStamina,
+    ReplenishMana,
     HealOthers,
     RestamOthers,
     InfuseOthers,
     RecoveryRetry,
     FailsafeRecall,
+    /// The Options menu's Fight Selected Monster First: 1 on, 0 off. Not in a drawer.
+    FightSelected,
+    /// The Options menu's Debuff Monsters First: 1 on, 0 off. Not in a drawer.
+    DebuffAll,
+    /// The Options menu's Low-Power Background Mode: 1 on, 0 off. Not in a drawer.
+    LowPowerBackground,
 }
 
 /// The Loaded files drawer's rows.
@@ -265,8 +278,25 @@ pub struct Remote {
     pub can_reset: bool,
     /// The selected creature: its name and how far it is.
     pub target: Option<(String, Option<f32>)>,
-    /// The character's pet, by name.
+    /// The character's pet out by name, else the next combat essence's.
     pub pet: Option<String>,
+    /// Beside it: the time the pet has left, or how the next essence stands, and its colour.
+    pub pet_note: Option<(String, PetTone)>,
+    /// Auto-Combat summons combat pets: the row's Pet switch. None hides it.
+    pub pet_summon: Option<bool>,
+}
+
+/// The colour of the Mini Remote's pet note, as RynthAi colours it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetTone {
+    /// Out with time to spare, or ready to summon.
+    Good,
+    /// Healing, or under a minute and a half left.
+    Busy,
+    /// Empty, or under half a minute left.
+    Low,
+    /// Its time is not known yet.
+    Quiet,
 }
 
 /// The Patrol drawer's dungeon and routes.
@@ -318,6 +348,8 @@ pub enum HuntSet {
 pub struct View {
     /// A character is in the world.
     pub in_world: bool,
+    /// The player's own colours, while the Theme is Custom.
+    pub colours: Option<crate::theme::Custom>,
     pub run: Run,
     /// Why Run can't be pressed, or `None` when it can.
     pub run_not: Option<String>,
@@ -353,6 +385,8 @@ pub struct View {
     pub run_since: Option<f64>,
     pub client_since: f64,
     pub files: Vec<(FileKind, FileRow)>,
+    /// Loot Mode's rares, the star by the loot profile; `None` where the host has none.
+    pub loot_rares: Option<Switch>,
     /// Each setting the host has, and its value; the rows of the others are greyed.
     pub settings: Vec<(Setting, f32)>,
     pub remote: Remote,
@@ -361,6 +395,10 @@ pub struct View {
     pub selected: Option<String>,
     /// The Outdoor Hunt window's status and settings.
     pub hunt_window: HuntWindow,
+    /// The dashboard is out in a window of its own (`on`), or why it can't be (`not`).
+    pub pop_out: Switch,
+    /// What isn't ported yet is shown, greyed ([`crate::Unported`]); otherwise it is left out.
+    pub unported: bool,
 }
 
 impl View {
@@ -394,6 +432,8 @@ pub enum Request {
     Switch(Key, bool),
     /// Open or close a window.
     Toggle(Window),
+    /// Open a window, or bring it up on the tab asked for when it is open.
+    Open(Window),
     /// Say why the bot is doing what it does.
     Why,
     /// Choose a file of a Loaded files row, by its place in the row's list.
@@ -404,14 +444,22 @@ pub enum Request {
     File(FileKind, FileAct),
     /// A drawer's setting set to a value.
     Set(Setting, f32),
-    /// No recharge for now, for health, stamina and mana together, or recharge again.
-    NoRecharge(bool),
+    /// Replenish health, stamina and mana (true), or stop restoring all three.
+    Replenish(bool),
     /// Cast every buff again now (true), or stop doing so.
     ForceRebuff(bool),
     /// The Mini Remote's Reset: the session's numbers start again.
     ResetRates,
     /// A setting of the Outdoor Hunt window changed.
     Hunt(HuntSet),
+    /// Loot only rares (`true`), or what the loot profile keeps.
+    LootRares(bool),
+    /// Mark (`true`) or unmark the cell the character stands in as a hazard.
+    Hazard(bool),
+    /// Pop the dashboard out into a window of its own (`true`), or put it back in the game's.
+    PopOut(bool),
+    /// Summon combat pets (`true`), or no more.
+    SummonPets(bool),
 }
 
 /// A side of the panel: where a drawer's tab stands.
@@ -512,6 +560,7 @@ impl Default for Prefs {
 }
 
 impl Setting {
+    /// The drawers' settings, which My settings can pin.
     pub const ALL: [Self; 30] = [
         Self::MonsterRange,
         Self::NavReach,
@@ -535,9 +584,9 @@ impl Setting {
         Self::TopHp,
         Self::TopStam,
         Self::TopMana,
-        Self::NoHealthRecharge,
-        Self::NoStaminaRecharge,
-        Self::NoManaRecharge,
+        Self::ReplenishHealth,
+        Self::ReplenishStamina,
+        Self::ReplenishMana,
         Self::HealOthers,
         Self::RestamOthers,
         Self::InfuseOthers,
@@ -571,14 +620,17 @@ impl Setting {
             Self::TopHp => "top-hp",
             Self::TopStam => "top-stam",
             Self::TopMana => "top-mana",
-            Self::NoHealthRecharge => "no-health-recharge",
-            Self::NoStaminaRecharge => "no-stamina-recharge",
-            Self::NoManaRecharge => "no-mana-recharge",
+            Self::ReplenishHealth => "no-health-recharge",
+            Self::ReplenishStamina => "no-stamina-recharge",
+            Self::ReplenishMana => "no-mana-recharge",
             Self::HealOthers => "heal-others",
             Self::RestamOthers => "restam-others",
             Self::InfuseOthers => "infuse-others",
             Self::RecoveryRetry => "recovery-retry",
             Self::FailsafeRecall => "hp-failsafe-recall",
+            Self::FightSelected => "fight-selected",
+            Self::DebuffAll => "debuff-all",
+            Self::LowPowerBackground => "low-power-background",
         }
     }
 }
@@ -737,9 +789,11 @@ pub struct State {
     /// The name being typed for a file menu, and its box's focus.
     pub file_name: String,
     pub file_focus: u32,
-    /// The panel's controls this frame by name, and its texts, for tests.
+    /// The panel's controls this frame by name, its texts, and each text's width along its band,
+    /// for tests.
     pub controls: Vec<(String, pyreal_ui_kit::draw::Rect)>,
     pub texts: Vec<String>,
+    pub text_spans: Vec<(String, pyreal_ui_kit::draw::Rect)>,
 }
 
 /// What a frame of the panel gives back.

@@ -306,6 +306,46 @@ fn three_silent_bolts_leave_a_monster_for_half_a_minute() {
 }
 
 #[test]
+fn an_attack_the_server_never_answers_is_cancelled_and_sent_again_after_six_seconds() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut f);
+    let attacks = |f: &Fight| {
+        f.commands()
+            .iter()
+            .filter(|c| matches!(c, Command::Attack { .. }))
+            .count()
+    };
+    let mut ticks = 0;
+    while attacks(&f) == 0 {
+        f.run(1);
+        ticks += 1;
+        assert!(ticks < 100, "an attack went out: {:?}", f.commands());
+    }
+    // From here the server answers nothing and the monster keeps hitting.
+    f.serving = false;
+    let sent = f.commands().len();
+    let mut cancelled = None;
+    for tick in 0..120 {
+        if tick % 5 == 0 {
+            f.hit_by(1);
+        }
+        f.run(1);
+        if f.commands()[sent..].contains(&Command::CancelAttack) {
+            cancelled = Some(tick);
+            break;
+        }
+    }
+    let at = cancelled.unwrap_or_else(|| panic!("{:?}", f.commands()));
+    assert!((55..=75).contains(&at), "cancelled after {at} ticks");
+    // One attack went out unanswered, and the cancel came six seconds on, not 21.
+    let unanswered = f.commands()[sent..]
+        .iter()
+        .filter(|c| matches!(c, Command::Attack { .. }))
+        .count();
+    assert_eq!(unanswered, 1, "{:?}", f.commands());
+}
+
+#[test]
 fn the_stall_ladder_sends_again_chooses_again_goes_to_peace_and_takes_the_weapon_up_again_then_rests(
 ) {
     // It hurts the character, so it is never left; nothing the character sends lands.
@@ -1041,10 +1081,19 @@ fn the_items_lists_caster_and_shield_are_taken_first_and_leave_the_weapons_to_pi
     let mut g = fight(listed(&["Bone Wand", "Sword Sold Long Ago"]));
     on(&mut g);
     g.run(20);
-    assert_eq!(g.commands().first(), Some(&Command::Wield(BONE)), "{:?}", g.commands());
+    assert_eq!(
+        g.commands().first(),
+        Some(&Command::Wield(BONE)),
+        "{:?}",
+        g.commands()
+    );
     // A list of only casters and items gone leaves every weapon to fight with: the sword comes
     // back.
-    assert!(g.commands().contains(&Command::Wield(SWORD)), "{:?}", g.commands());
+    assert!(
+        g.commands().contains(&Command::Wield(SWORD)),
+        "{:?}",
+        g.commands()
+    );
     // The Shield off hand puts on the list's shield before the first carried.
     let mut k = Fight::new(
         CombatSettings {
@@ -1061,6 +1110,257 @@ fn the_items_lists_caster_and_shield_are_taken_first_and_leave_the_weapons_to_pi
     k.tough(1, 100_000);
     on(&mut k);
     k.run(20);
-    assert!(k.commands().contains(&Command::Wield(KITE)), "{:?}", k.commands());
+    assert!(
+        k.commands().contains(&Command::Wield(KITE)),
+        "{:?}",
+        k.commands()
+    );
     assert!(!k.commands().contains(&Command::Wield(BUCKLER)));
+}
+
+#[test]
+fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
+    use crate::combat::{Shape, SpellKind};
+    use crate::sample_combat::spell;
+    const FROST: u32 = 0x5000_2101;
+    const NETHER: u32 = 0x5000_2102;
+    const FROST_BOLT: u32 = 0x1201;
+    const KIND: u32 = 7;
+    // A mage listing a fire wand, held, then a frost wand and a nether one, without Void Magic.
+    let mage = |slayer_element: bool| {
+        let mut auto = rule("Drudge Skulker", 1);
+        auto.weapon = WeaponChoice::Auto;
+        let mut f = Fight::new(
+            CombatSettings {
+                weapons: vec![
+                    "Ivory Wand".into(),
+                    "Frost Wand".into(),
+                    "Nether Wand".into(),
+                ],
+                slayer_element,
+                ..rules(vec![auto])
+            },
+            vec![monster(1, "Drudge Skulker", 12.0)],
+        );
+        for w in &mut f.field.weapons {
+            w.held = w.id == WAND;
+            if w.id == WAND {
+                w.damage = DamageType::Fire.mask();
+            }
+        }
+        f.field.weapons.push(weapon(
+            FROST,
+            "Frost Wand",
+            Arm::Caster,
+            DamageType::Cold,
+            false,
+        ));
+        f.field.weapons.push(weapon(
+            NETHER,
+            "Nether Wand",
+            Arm::Caster,
+            DamageType::Nether,
+            false,
+        ));
+        f.field.spells.push(spell(
+            FROST_BOLT,
+            "Frost Bolt V",
+            SpellKind::Attack(Shape::Bolt, DamageType::Cold),
+            5,
+        ));
+        // Weakest to Nether, then Cold.
+        let shares = Shares::default();
+        shares.set(&[
+            (DamageType::Fire, 1.0),
+            (DamageType::Cold, 2.0),
+            (DamageType::Nether, 3.0),
+        ]);
+        f.handle.set_weaknesses(Box::new(shares));
+        f.tough(1, 100_000);
+        f.character.mana = (100_000, 100_000);
+        f
+    };
+    let frost_bolts = |f: &Fight| {
+        f.commands()
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Command::Cast {
+                        spell: FROST_BOLT,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    // The frost wand comes out and frost bolts go: the nether wand needs Void Magic.
+    let mut f = mage(false);
+    on(&mut f);
+    f.run(20);
+    let cmds = f.commands();
+    assert!(cmds.contains(&Command::Wield(FROST)), "{cmds:?}");
+    assert!(!cmds.contains(&Command::Wield(NETHER)), "{cmds:?}");
+    assert!(frost_bolts(&f) > 0, "{cmds:?}");
+    // The fire wand slays its kind: it is kept, weakness or not.
+    let slays = |f: &mut Fight| {
+        f.field.monsters[0].species = Some(KIND);
+        f.field
+            .weapons
+            .iter_mut()
+            .find(|w| w.id == WAND)
+            .expect("wand")
+            .slayer = Some((KIND, Some(1.5)));
+    };
+    let mut g = mage(false);
+    slays(&mut g);
+    on(&mut g);
+    g.run(20);
+    assert!(
+        !g.commands().contains(&Command::Wield(FROST)),
+        "{:?}",
+        g.commands()
+    );
+    assert_eq!(frost_bolts(&g), 0);
+    // Slayer Must Match Element: the element wanted is Cold, which the frost wand has.
+    let mut h = mage(true);
+    slays(&mut h);
+    on(&mut h);
+    h.run(20);
+    assert!(
+        h.commands().contains(&Command::Wield(FROST)),
+        "{:?}",
+        h.commands()
+    );
+}
+
+// ---- Missile ammunition crafting ----
+
+const HEADS: u32 = 0x5000_3101;
+const SHAFTS: u32 = 0x5000_3102;
+
+/// An archer with the bow in hand, nothing in the ammunition slot and bundles for plain arrows.
+fn fletcher(monsters: Vec<Monster>, bundles: u32) -> Fight {
+    use crate::combat::fletching::Bundle;
+    let mut f = Fight::new(rules(vec![]), monsters);
+    archer(&mut f, true);
+    f.field.fletching = vec![
+        Bundle {
+            id: HEADS,
+            name: "Bundle of Arrowheads".into(),
+            count: bundles,
+        },
+        Bundle {
+            id: SHAFTS,
+            name: "Bundle of Arrowshafts".into(),
+            count: bundles,
+        },
+    ];
+    f
+}
+
+fn combines(f: &Fight) -> usize {
+    f.commands()
+        .iter()
+        .filter(|c| {
+            **c == Command::UseOn {
+                item: HEADS,
+                target: SHAFTS,
+            }
+        })
+        .count()
+}
+
+#[test]
+fn a_bow_with_nothing_to_shoot_crafts_from_the_bundles_wields_them_and_shoots() {
+    use crate::sample_combat::FLETCHED;
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 5);
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(120);
+    let cmds = f.commands();
+    let first = position(
+        &cmds,
+        0,
+        &Command::UseOn {
+            item: HEADS,
+            target: SHAFTS,
+        },
+    )
+    .expect("crafted");
+    let wield = position(&cmds, first, &Command::Wield(FLETCHED)).expect("wielded");
+    assert!(
+        cmds[wield..]
+            .iter()
+            .any(|c| matches!(c, Command::Attack { target: 1, .. })),
+        "{cmds:?}"
+    );
+    assert!(
+        (1..=2).contains(&combines(&f)),
+        "the empty slot makes two combines at most: {cmds:?}"
+    );
+    assert!(f.field.ammo.iter().any(|a| a.id == FLETCHED && a.held));
+}
+
+#[test]
+fn the_line_for_a_bow_with_nothing_to_shoot_says_crafting_will_try() {
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 12.0)], 0);
+    f.field.fletching.clear();
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(20);
+    assert!(logged(
+        &f,
+        "There is no ammunition for the Longbow. Missile crafting will try to make some."
+    ));
+}
+
+#[test]
+fn make_ammo_now_with_auto_combat_off_tops_off_once_nothing_is_near() {
+    use crate::sample_combat::FLETCHED;
+    use crate::Clock;
+    let mut f = fletcher(Vec::new(), 20);
+    f.field.ammo = vec![ammo(ARROWS, "Arrow", ARROW, 40, true)];
+    f.set();
+    let (line, ok) = f.handle.ammo_make_now(&f.world.obs, f.clock.now());
+    assert!(ok, "{line}");
+    f.run(80);
+    assert_eq!(
+        combines(&f),
+        5,
+        "460 to go at about 100 a combine: {:?}",
+        f.commands()
+    );
+    let view = f.handle.ammo_view(&f.world.obs, f.clock.now(), false);
+    assert_eq!(
+        view.last,
+        "Make ammo when low made 5 combines of Arrow, about 500 arrows, and stopped because it \
+         made the 5 combines planned."
+    );
+    assert!(!view.running);
+    assert!(
+        !f.commands().contains(&Command::Wield(FLETCHED)),
+        "the arrows in the slot stay there"
+    );
+}
+
+#[test]
+fn make_ammo_now_waits_while_a_monster_is_within_thirty_five_metres() {
+    use crate::Clock;
+    let mut f = fletcher(vec![monster(1, "Drudge Skulker", 20.0)], 20);
+    f.field.ammo = vec![ammo(ARROWS, "Arrow", ARROW, 40, true)];
+    f.set();
+    assert!(f.handle.ammo_make_now(&f.world.obs, f.clock.now()).1);
+    f.run(50);
+    assert_eq!(combines(&f), 0);
+    let view = f.handle.ammo_view(&f.world.obs, f.clock.now(), false);
+    assert!(view.running, "Make ammo now still waits");
+    assert!(
+        view.status.contains("a monster is 20 m away"),
+        "{}",
+        view.status
+    );
+    f.field.monsters.clear();
+    f.run(100);
+    assert_eq!(combines(&f), 5, "{:?}", f.commands());
 }

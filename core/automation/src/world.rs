@@ -7,13 +7,11 @@ use pyreal_plugin_api::{PolicyOrigin, WorldPolicy};
 
 use crate::action::{Action, ActionId};
 use crate::activity::{BuffRun, Fight, Signal};
-use crate::buff_others::{People, Tell};
 use crate::character::Character;
 use crate::clock::WallTime;
 use crate::combat::Field;
 use crate::follow::Party;
 use crate::inventory::Inventory;
-use crate::shop::deal::TradeSeen;
 
 /// A place in the world: a cell and a point in it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -129,6 +127,9 @@ pub struct Observation {
     pub signals: Vec<Signal>,
     /// The server's answers to actions since the last tick: done, or failed and why.
     pub answers: Vec<(ActionId, Result<(), String>)>,
+    /// The route leg the host's navigation is still walking. It has no timeout while it does,
+    /// since RynthAi's route walk gets itself unstuck for as long as it takes.
+    pub working: Option<ActionId>,
     /// What the client knows of the character, for the activities that cast and use items.
     pub character: Option<Arc<Character>>,
     /// What the client knows of the character's things, for the activities that loot and sell.
@@ -142,20 +143,19 @@ pub struct Observation {
     /// Lines of the server's since the last tick that tell of the character's blows and come as
     /// no event of the fights': Dirty Fighting's.
     pub fight_lines: Vec<String>,
-    /// Tells to the character since the last tick.
-    pub tells: Vec<Tell>,
+    /// The game's chat lines, for the Rynth looter: what a key or a stone did.
+    pub loot_lines: Vec<String>,
     /// What lava, acid and the like did to the character since the last tick, as the server said.
     pub hazard_hits: Vec<crate::hazard::HazardHit>,
     /// What the game said of healing kits used on the character since the last tick.
     pub kit_results: Vec<crate::heal::KitResult>,
+    /// What the server said of pet summons and essence refills since the last tick.
+    pub pet_lines: Vec<crate::combat::PetLine>,
+    /// Every chat line since the last tick, for the ammunition crafter, which reads the server's
+    /// line for each combine from the chat as RynthAi's does.
+    pub craft_lines: Vec<String>,
     /// Journeys the world finished since the last tick, with the answer to their action.
     pub journeys: Vec<Journey>,
-    /// The players in sight and the friends list, for Buff Others and the Shop.
-    pub people: Option<Arc<People>>,
-    /// Answers from Claude to requests sent since the last tick.
-    pub claude: Vec<crate::ai::Delivery>,
-    /// The trade window, for the Shop.
-    pub trade: Option<Arc<TradeSeen>>,
     /// The rooms of the dungeon the character is in, once the world has found them.
     pub rooms: Option<Arc<crate::hunt::Rooms>>,
     /// The character is in portal space: from the server's teleport until the client has placed
@@ -163,21 +163,40 @@ pub struct Observation {
     pub portal_space: bool,
     /// The client is recalling the character after a death: nothing new starts until it lands.
     pub recalling: bool,
+    /// The player's own trip from the interface's Travel is under way: automation waits until a
+    /// moment after it ends.
+    pub travelling: bool,
     /// Whether the character is in a fight, filled by the controller each tick.
     pub fight: Fight,
     /// Auto-Buff's round of buffs under way, filled by the controller each tick.
     pub buff_run: Option<BuffRun>,
+    /// A route is under way with Boost Nav Priority, so it only follows the route, filled by the
+    /// controller each tick.
+    pub route_boosted: bool,
+    /// The run is going: a feature is on and the run is not paused (RynthAi's macro running),
+    /// filled by the controller each tick.
+    pub run_going: bool,
     /// The reachable monsters about and whether the fight is engaged, filled by the controller
     /// each tick.
     pub threat: crate::fight::Threat,
     /// Combat has the turn because no heal has landed for a while: a heal changes no stance or
     /// wield meanwhile. Filled by the controller each tick.
     pub heal_hold: bool,
+    /// A corpse or chest near is to be looted, as an activity said last tick: a stance change
+    /// now would cancel the server's walk or turn to it. Filled by the controller each tick.
+    pub looting: bool,
+    /// Auto-Heal's Heal At, in percent of health, filled by the controller each tick from the
+    /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
+    /// where nothing heals, and nothing counts as under it then.
+    pub heal_at: Option<u32>,
+    /// Auto-Heal's lines, filled by the controller each tick from the activity that heals, for
+    /// the ammunition top-off's wait for the vitals. None where nothing heals.
+    pub vital_lines: Option<crate::heal::VitalLines>,
+    /// The id of the activity that had the turn at the last decision, filled by the controller
+    /// each tick. The ammunition top-off waits while buffing, healing or a vendor has it.
+    pub turn: Option<String>,
     /// The time of day, filled by the controller each tick.
     pub wall: Option<WallTime>,
-    /// The world's own least time between adverts, in minutes (0: none), filled by the
-    /// controller each tick.
-    pub server_advertise_minutes: u32,
 }
 
 impl Default for Observation {
@@ -196,28 +215,34 @@ impl Default for Observation {
             components_out: false,
             signals: Vec::new(),
             answers: Vec::new(),
+            working: None,
             character: None,
             inventory: None,
             party: None,
             field: None,
             combat: Vec::new(),
             fight_lines: Vec::new(),
-            tells: Vec::new(),
+            loot_lines: Vec::new(),
             hazard_hits: Vec::new(),
             kit_results: Vec::new(),
+            pet_lines: Vec::new(),
+            craft_lines: Vec::new(),
             journeys: Vec::new(),
-            people: None,
-            claude: Vec::new(),
-            trade: None,
             rooms: None,
             portal_space: false,
             recalling: false,
+            travelling: false,
             fight: Fight::None,
             buff_run: None,
+            route_boosted: false,
+            run_going: false,
             threat: crate::fight::Threat::default(),
             heal_hold: false,
+            looting: false,
+            heal_at: None,
+            vital_lines: None,
+            turn: None,
             wall: None,
-            server_advertise_minutes: 0,
         }
     }
 }
@@ -245,6 +270,9 @@ pub trait World {
     fn cancel(&mut self, _id: ActionId) {
         self.halt();
     }
+    /// The engine stopped waiting for the action `id`, which had no answer in its time: the world
+    /// lets go of it if it still holds it, as RynthAi's pacer does, and leaves the rest alone.
+    fn timed_out(&mut self, _id: ActionId) {}
     /// Ask for peace mode.
     fn peace(&mut self);
     /// Get unstuck: back up, turn and jump.
@@ -265,12 +293,4 @@ pub trait World {
     fn log_out(&mut self);
     /// Show the player a line in chat, sent to no one.
     fn tell(&mut self, line: &str);
-    /// Send a request to Claude on the owner's key; its answer comes back in a later
-    /// [`Observation::claude`].
-    ///
-    /// # Errors
-    /// Why it was not sent (no way to reach Claude in this client).
-    fn ask_claude(&mut self, _request: &crate::ai::Outgoing) -> Result<(), String> {
-        Err("This client can't reach Claude.".into())
-    }
 }

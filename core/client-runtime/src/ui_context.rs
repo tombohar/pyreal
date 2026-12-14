@@ -50,13 +50,8 @@ impl<'a, S: Shell> UiContext<'a, S> {
 
     /// Follow what automation runs this frame: the keep-awake hold, the Low-Power frame's rate,
     /// and Low-Power on by itself ([`crate::app::App::follow_automation`]).
-    pub fn follow_automation(
-        &mut self,
-        running: crate::low_power::Running,
-        unattended: bool,
-        switch: bool,
-    ) {
-        self.app.follow_automation(running, unattended, switch);
+    pub fn follow_automation(&mut self, running: crate::low_power::Running, switch: bool) {
+        self.app.follow_automation(running, switch);
     }
 
     /// The Client Monitor's figures, once it has a sample.
@@ -165,6 +160,22 @@ impl<'a, S: Shell> UiContext<'a, S> {
     /// change has rested and when it leaves.
     pub fn service_kept_appraisals(&mut self) {
         self.app.service_kept_appraisals(false);
+    }
+
+    /// The character's backups: kept when `on`, the log-in record once the character has
+    /// settled in the world. The log-out record is made as the world is cleared.
+    pub fn service_character_backup(&mut self, on: bool) {
+        self.app.service_character_backup(on);
+    }
+
+    /// The hits a world with the damage dealt extension sent since the last call, oldest first.
+    pub fn take_damage_hits(&mut self) -> Vec<pyreal_protocol::extensions::DamageHit> {
+        self.app.objects.world.damage_feed.take()
+    }
+
+    /// The Dirty Fighting looks the world played on bodies since the last call, oldest first.
+    pub fn take_proc_scripts(&mut self) -> Vec<(pyreal_primitives::ObjectId, u32)> {
+        self.app.objects.world.proc_scripts.take()
     }
 
     pub fn take_journal_io(&mut self) -> Vec<pyreal_client_contract::journal::JournalIo> {
@@ -885,5 +896,43 @@ pub fn offer_talk_focus_notices(
 ) {
     for notice in notices {
         let _ = answer(chat.talk_focus, notice);
+    }
+}
+
+/// What selecting something asks the server about it, followed from frame to frame for one front
+/// end: a creature it would attack, another player and somebody's pet are asked for their health,
+/// something of the player's own for its mana, and the last asked is told to stop when the
+/// selection moves on. Every front end that reads out the selection asks through this, so each
+/// asks the same, whoever made the selection.
+#[derive(Debug, Default)]
+pub struct SelectionAsks {
+    queries: pyreal_client_contract::selection::SelectionQueries,
+    in_world: bool,
+}
+
+impl SelectionAsks {
+    /// The queries this frame's selection raises, queued for the interaction step. Entering or
+    /// leaving the world starts afresh, with nothing asked.
+    pub fn frame<S: Shell>(&mut self, cx: &mut UiContext<'_, S>) {
+        use pyreal_client_contract::view::GameView as _;
+        let in_world = cx.pregame().in_world;
+        if in_world != self.in_world {
+            self.queries = Default::default();
+            self.in_world = in_world;
+        }
+        let (selected, facts, meters) = {
+            let view = cx.hud().view(cx.objects());
+            let selected = view.selection();
+            (
+                selected,
+                selected.and_then(|id| view.selection_query_facts(id)),
+                view.selected_meters(),
+            )
+        };
+        self.queries.any_mana = cx.model().world_rules.selection_asks_any_mana;
+        let asked = self.queries.update(selected, facts, meters);
+        if !asked.is_empty() {
+            cx.queue(Vec::new(), asked);
+        }
     }
 }

@@ -90,6 +90,8 @@ pub enum ConnectPhase {
     Connecting,
     /// The server is checking or updating the data files.
     Updating,
+    /// The client is making the world's art packs ready.
+    Loading,
     /// Character select can be used: log in, create, delete.
     Ready,
 }
@@ -202,8 +204,11 @@ pub struct Examined {
     pub allegiance: Option<String>,
     /// Another player's name, for the Tell button; `None` for anything else and for oneself.
     pub tell: Option<String>,
-    /// The first line under the rule, and its colour: a spell scroll's known spell.
-    pub note: Option<(String, u8)>,
+    /// The first lines under the rule, and their colours: a spell scroll's known spell and its
+    /// untrained school.
+    pub notes: Vec<(String, u8)>,
+    /// What is examined, for the administrator's commands on it.
+    pub examinee: pyreal_client_model::cmd::admin::Examinee,
 }
 
 /// A chat line, as the log window shows it.
@@ -371,6 +376,10 @@ pub struct Skill {
     pub cost_10: u32,
     /// How many levels the raise by ten buys: ten, or what is left below the cap.
     pub count_10: u32,
+    /// How its base comes from attributes, in words; `None` when no attribute adds to it.
+    pub formula: Option<String>,
+    /// What that formula gives with the unenchanted attributes now.
+    pub from_attributes: u32,
 }
 
 /// An attribute or vital the player can raise with experience, for the character window.
@@ -460,6 +469,11 @@ pub struct GameState {
     pub account: String,
     /// The server's world name, once it has said.
     pub world: Option<String>,
+    /// The known community server the session is on, by its id (`dreamweave`): matched by host,
+    /// then by world name ([`pyreal_client_runtime::known_servers`]).
+    pub server_id: Option<String>,
+    /// DreamWeave's own messages the client kept, newest last, each numbered: its quest tracker.
+    pub dreamweave_feed: Vec<pyreal_client_model::server_feed::FeedMessage>,
     /// What the world says to the players choosing a character, when it says anything.
     pub world_message: Option<String>,
     /// The characters whose look is remembered from their last time in the world, so character
@@ -580,6 +594,11 @@ pub struct GameState {
     pub heights: std::collections::HashMap<ObjectId, f32>,
     /// What the game's assess told of the creatures with a name over them.
     pub assessed: std::collections::HashMap<ObjectId, crate::ui::plates::Assessed>,
+    /// The health share of each body with a name over it, live, from a world that sends every
+    /// creature's health (the health bars extension); empty from any other.
+    pub healths: std::collections::HashMap<ObjectId, f32>,
+    /// The world sends every creature's health.
+    pub health_feed: bool,
     /// The last spell cast at something: a count of such casts, what it was cast at and its
     /// name, so the health bars put a debuff on the one creature it went on.
     pub cast_at: Option<(u64, ObjectId, String)>,
@@ -594,6 +613,9 @@ pub struct GameState {
     pub main_pack: Option<Item>,
     /// The chest or corpse open on the ground: its id, its name and its contents.
     pub loot: Option<(ObjectId, String, Vec<Item>)>,
+    /// The open chest or corpse was opened on the player's behalf (Auto-Loot or a plugin), not by
+    /// the player.
+    pub loot_on_behalf: bool,
     /// The open chest or corpse as its tile in the loot window's pack column shows it.
     pub loot_look: Option<Item>,
     /// The packs in the open chest or corpse, each with what it holds.
@@ -679,6 +701,8 @@ pub struct GameState {
     pub targeting: bool,
     /// The item whose use waits for what it is used on, while it does.
     pub armed: Option<ObjectId>,
+    /// How many combines (a use of one item on another) the client has sent.
+    pub combines: u32,
     /// How far the radar reaches, in metres: further outdoors than in.
     pub radar_range: f32,
     /// The boxes the game has put up, messages first and then the question on screen.
@@ -753,6 +777,15 @@ pub struct GameState {
     /// This frame's melee and missile combat lines, as the game composes them from its combat
     /// notifications, whether or not combat text is squelched in chat.
     pub combat_lines: Vec<ChatLine>,
+    /// This frame's hits the player and their pet dealt and took, from a world with the damage
+    /// dealt extension.
+    pub damage_hits: Vec<pyreal_client_model::combat::DamageHit>,
+    /// The world sends those hits, so combat numbers come from them rather than from chat.
+    pub damage_feed: bool,
+    /// The player's own pets among this frame's hits.
+    pub own_pets: std::collections::BTreeSet<ObjectId>,
+    /// This frame's Dirty Fighting looks the world played: on which body, and the script type.
+    pub proc_scripts: Vec<(ObjectId, u32)>,
     /// The player's own deaths the game reported by object id this frame: the killer's name,
     /// `Some(None)` for no killer (a fall, `@die`), `None` for a killer the client does not know.
     pub own_deaths: Vec<Option<Option<String>>>,
@@ -1142,6 +1175,16 @@ impl GameState {
 }
 
 impl GameState {
+    /// The line saying the character has not trained `school`'s skill. `None` while it is
+    /// trained, or before the character's skills are known.
+    #[must_use]
+    pub fn untrained_school_line(&self, school: u32) -> Option<String> {
+        let skill = pyreal_client_runtime::scroll_learning::school_skill(school)?;
+        let trained = self.skills.iter().any(|s| s.id == skill && s.training >= 2);
+        (!self.skills.is_empty() && !trained)
+            .then(|| pyreal_presentation::spell::untrained_school_line(school))
+    }
+
     /// Whether the player's option `o` is on.
     #[must_use]
     pub fn option(&self, o: pyreal_client_contract::view::PlayerOption) -> bool {
@@ -1182,7 +1225,35 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use super::ChatLine;
+    use super::{ChatLine, GameState, Skill};
+
+    #[test]
+    fn a_school_is_untrained_until_its_skill_is_trained_or_specialized() {
+        let skill = |id, training| Skill {
+            id,
+            training,
+            ..Skill::default()
+        };
+        let mut g = GameState::default();
+        assert_eq!(g.untrained_school_line(1), None, "no skills yet");
+        g.skills = vec![skill(34, 2), skill(33, 3), skill(32, 1)];
+        assert_eq!(g.untrained_school_line(1), None, "War trained");
+        assert_eq!(g.untrained_school_line(2), None, "Life specialized");
+        assert_eq!(
+            g.untrained_school_line(3).as_deref(),
+            Some("You are not trained in Item Enchantment.")
+        );
+        assert_eq!(
+            g.untrained_school_line(4).as_deref(),
+            Some("You are not trained in Creature Enchantment."),
+            "a skill missing from the list"
+        );
+        assert_eq!(
+            g.untrained_school_line(5).as_deref(),
+            Some("You are not trained in Void Magic.")
+        );
+        assert_eq!(g.untrained_school_line(0), None, "no school");
+    }
 
     #[test]
     fn a_line_the_game_ends_with_a_line_break_shows_without_an_empty_line_after_it() {

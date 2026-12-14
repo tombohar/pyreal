@@ -4,8 +4,9 @@
 //! events: one of theirs, a close above all, is never read as the game's.
 //!
 //! They have no frame or title bar of the system's: the interface draws its own in them, and asks
-//! for the system's move when the player takes hold of it ([`PopoutRequest::moving`]). On Windows
-//! the game's window owns them ([`owned_by`]): they have no buttons of their own on the taskbar,
+//! for the system's move when the player takes hold of it (`PopoutRequest::moving`); on a Mac the
+//! window follows the pointer itself until the button is let go (`MOVES_ITSELF`). On Windows
+//! the game's window owns them (`owned_by`): they have no buttons of their own on the taskbar,
 //! stand in front of it, and are put away with it.
 //!
 //! A window is made while the event loop runs, which is the only time one can be; it is made
@@ -14,23 +15,49 @@
 //! [`WindowHost::set_popouts`]: pyreal_client_runtime::platform::window::WindowHost::set_popouts
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use pyreal_client_contract::window::{PopoutEvent, PopoutRequest, PopoutWindow};
 use pyreal_input::host::HostEvent;
 use pyreal_input::keys::MouseButton;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowButtons};
 
 use super::window::{kept_from_physical, kept_to_position};
 
-/// Whether this build offers popped-out windows: on Windows. The one place another system is
-/// added once its windows have been tried (`docs/UNDOCKED_WINDOWS.md`).
-pub(super) const OFFERED: bool = cfg!(windows);
+/// Whether this build offers popped-out windows: on Windows and macOS. The one place another
+/// system is added once its windows have been tried (`docs/UNDOCKED_WINDOWS.md`).
+pub(super) const OFFERED: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Whether the game's window owns the popped-out ones: on Windows.
 const OWNED: bool = cfg!(windows);
+
+/// Whether a window taken by its title bar follows the pointer itself, rather than by the system's
+/// move: on a Mac, whose move starts from the event being handled, and the request comes a frame
+/// after the press.
+const MOVES_ITSELF: bool = cfg!(target_os = "macos");
+
+/// Where the pointer is on the desktop, in points from the main screen's top left.
+#[cfg(target_os = "macos")]
+fn pointer_on_desktop() -> Option<(f64, f64)> {
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    let at = CGEvent::new(source).ok()?.location();
+    Some((at.x, at.y))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pointer_on_desktop() -> Option<(f64, f64)> {
+    None
+}
+
+/// Where a window moved from `window` by the pointer going from `from` to `to` stands.
+fn moved_to(window: (f64, f64), from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    (window.0 + to.0 - from.0, window.1 + to.1 - from.1)
+}
 
 /// The title bar buttons of a popped-out window: one the game's window owns has nowhere on the
 /// taskbar to be brought back from, so it cannot be minimized by itself.
@@ -193,11 +220,55 @@ pub(super) fn client_origin(window: &Window) -> Option<(i32, i32)> {
 #[derive(Debug)]
 struct Open {
     id: u32,
-    window: Window,
+    /// Shared with its drawing surface.
+    window: Arc<Window>,
     title: String,
     /// The size last asked of the window system, in window pixels.
     asked: (u32, u32),
     shown: bool,
+    /// While it follows the pointer ([`MOVES_ITSELF`]): where it and the pointer stood when taken,
+    /// in points.
+    moving: Option<((f64, f64), (f64, f64))>,
+}
+
+impl Open {
+    /// Follow the pointer from now until the button is let go.
+    fn start_moving(&mut self) {
+        if self.moving.is_some() {
+            return;
+        }
+        let (Ok(at), Some(pointer)) = (self.window.outer_position(), pointer_on_desktop()) else {
+            return;
+        };
+        let at = at.to_logical::<f64>(self.window.scale_factor());
+        self.moving = Some(((at.x, at.y), pointer));
+    }
+
+    /// Move by `shift` of its own pixels, while it follows the pointer too.
+    fn shift(&mut self, shift: (i32, i32)) {
+        if shift == (0, 0) {
+            return;
+        }
+        let scale = self.window.scale_factor();
+        if let Some((at, _)) = &mut self.moving {
+            at.0 += f64::from(shift.0) / scale;
+            at.1 += f64::from(shift.1) / scale;
+            return;
+        }
+        if let Ok(at) = self.window.outer_position() {
+            let to = PhysicalPosition::new(at.x + shift.0, at.y + shift.1);
+            self.window.set_outer_position(to);
+        }
+    }
+
+    /// Stand where the pointer has taken it.
+    fn follow(&self) {
+        let (Some((window, from)), Some(to)) = (self.moving, pointer_on_desktop()) else {
+            return;
+        };
+        let (x, y) = moved_to(window, from, to);
+        self.window.set_outer_position(LogicalPosition::new(x, y));
+    }
 }
 
 /// The popped-out windows.
@@ -228,6 +299,10 @@ impl Popouts {
         let asked = |id: u32| wanted.iter().any(|w| w.id == id);
         self.failed.retain(|id| asked(*id));
         self.events.retain(|(id, _)| asked(*id));
+        // Hidden first: the window itself goes once its surface has let go of it too.
+        for o in self.open.iter().filter(|o| !asked(o.id)) {
+            o.window.set_visible(false);
+        }
         self.open.retain(|o| asked(o.id));
         for o in &mut self.open {
             let Some(want) = wanted.iter().find(|w| w.id == o.id) else {
@@ -237,11 +312,15 @@ impl Popouts {
                 o.window.set_title(&want.title);
                 o.title.clone_from(&want.title);
             }
-            if want.moving {
+            if want.moving && MOVES_ITSELF {
+                o.start_moving();
+            } else if want.moving {
                 if let Err(e) = o.window.drag_window() {
                     tracing::warn!("popped-out window {} would not move: {e}", o.id);
                 }
             }
+            o.shift(want.shift);
+            o.follow();
             let scale = o.window.scale_factor();
             let size = pixel_size(
                 want.size,
@@ -305,10 +384,11 @@ impl Popouts {
                     self.used = true;
                     self.open.push(Open {
                         id: want.id,
-                        window,
+                        window: Arc::new(window),
                         title: want.title.clone(),
                         asked: own,
                         shown: false,
+                        moving: None,
                     });
                 }
                 Err(e) => {
@@ -318,7 +398,7 @@ impl Popouts {
                 }
             }
         }
-        self.open[before..].iter().map(|o| &o.window).collect()
+        self.open[before..].iter().map(|o| &*o.window).collect()
     }
 
     /// Show the windows made before the drain about to run: the client has had a frame to draw on
@@ -348,6 +428,7 @@ impl Popouts {
                 Some(PopoutWindow {
                     id: o.id,
                     handles,
+                    target: o.window.clone(),
                     size: (size.width, size.height),
                     pixels_per_unit: pixels_per_unit(
                         o.window.scale_factor(),
@@ -366,14 +447,20 @@ impl Popouts {
     /// `true` for a key or the modifiers typed in one, which go on as the game window's do: the
     /// interface says which window a key is for.
     pub(super) fn event(&mut self, window: winit::window::WindowId, event: &WindowEvent) -> bool {
-        let Some(id) = self
-            .open
-            .iter()
-            .find(|o| o.window.id() == window)
-            .map(|o| o.id)
-        else {
+        let Some(open) = self.open.iter_mut().find(|o| o.window.id() == window) else {
             return false;
         };
+        let id = open.id;
+        match event {
+            WindowEvent::CursorMoved { .. } => open.follow(),
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Released,
+                button: winit::event::MouseButton::Left,
+                ..
+            }
+            | WindowEvent::Focused(false) => open.moving = None,
+            _ => {}
+        }
         if matches!(
             event,
             WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_)
@@ -404,6 +491,11 @@ impl Popouts {
         self.open.iter().any(|o| o.window.has_focus())
     }
 
+    /// Whether a popped-out window is open.
+    pub(super) fn any_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     /// Whether there has been a popped-out window this run.
     pub(super) const fn used(&self) -> bool {
         self.used
@@ -413,6 +505,15 @@ impl Popouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_taken_by_its_title_bar_goes_as_far_as_the_pointer() {
+        assert_eq!(
+            moved_to((673.0, 173.0), (900.0, 190.0), (1000.0, 150.0)),
+            (773.0, 133.0)
+        );
+        assert_eq!(moved_to((10.0, 20.0), (5.0, 5.0), (5.0, 5.0)), (10.0, 20.0));
+    }
 
     #[test]
     fn a_window_on_a_denser_monitor_is_as_large_to_the_eye() {

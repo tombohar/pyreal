@@ -329,6 +329,56 @@ fn a_vital_falling_fast_steps_back_through_the_client() {
 }
 
 #[test]
+fn a_plugin_without_a_lease_waits_while_auto_combat_fights_and_moves() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-plugin-waits",
+        &[],
+        vec![monster(0x8000_0545, "Drudge Skulker", (0.0, 0.01), 100_000)],
+        ScriptedFights::new(1),
+    );
+    let manifest = "id = \"test.tank\"\nname = \"Tank\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\
+                    [permissions]\n\"auto.nav\" = \"moves\"\n\"auto.combat\" = \"fights\"\n";
+    let main = r#"
+local moved, peace = false, false
+task.every(100, function()
+	if not peace and automation.state("combat").on then
+		peace = true
+		task.spawn(function() print("peace", pawait(combat.set_mode("peace"))) end)
+	end
+	if not moved and nav.owner() == "native automation" then
+		moved = true
+		task.spawn(function() print("move", pawait(nav.move_to({ ns = 42.3, ew = 33.6 }, 2))) end)
+	end
+end)
+"#;
+    run.load(pyreal_plugin_host::Package {
+        origin: "test.tank".into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.as_bytes().to_vec()),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    });
+    switch(&mut run, BotFeature::Combat);
+    run.advance(3.0);
+    assert_eq!(
+        run.console("test.tank"),
+        ["peace\tfalse\tautomation_running"]
+    );
+    // Stepping back, Auto-Combat moves the character: the plugin's movement waits too.
+    run.set_vitals((150, 400), (400, 400), (400, 400));
+    run.advance(4.0);
+    assert_eq!(
+        run.console("test.tank"),
+        [
+            "peace\tfalse\tautomation_running",
+            "move\tfalse\tautomation_running"
+        ]
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn a_world_that_refuses_auto_combat_leaves_it_off_and_says_why() {
     let (mut run, mut dir) = rig(
         "auto-combat-refused",
@@ -660,6 +710,71 @@ fn a_bow_has_no_shot_where_its_arrow_would_meet_something_a_straight_line_passes
     assert_eq!(seen("bow-open", true, false), Some(Some(true)));
     assert_eq!(seen("bow-low", true, true), Some(Some(false)));
     assert_eq!(seen("sword-low", false, true), Some(Some(true)));
+}
+
+#[test]
+fn past_its_arcs_length_a_bow_has_no_shot_and_an_arc_spell_is_not_thrown() {
+    let drudge = 0x8000_05F3;
+    // The drudge stands 24 metres off. What the field says of it: in sight, and whether an arc
+    // spell would fly to it.
+    let seen = |name: &str, weapon: ScriptedObject, settings: &str| {
+        let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+        let auto = dir.path().join("automation");
+        std::fs::create_dir_all(&auto).expect("the automation folder");
+        std::fs::write(auto.join("auto-combat.toml"), settings).expect("a settings file");
+        let mut run = PluginRun::new()
+            .with_fights(ScriptedFights::new(30))
+            .with_spells(&[(4423, "Incantation of Acid Arc", 1)], true);
+        run.host().set_automation_dir(Some(dir.path().to_owned()));
+        run.scripted_world(
+            "Alba",
+            vec![weapon, monster(drudge, "Drudge Skulker", (0.1, 0.0), 60)],
+        );
+        run.place_player(HERE.0, HERE.1);
+        run.set_vitals((400, 400), (400, 400), (400, 400));
+        run.advance(0.5);
+        switch(&mut run, BotFeature::Combat);
+        run.advance(2.0);
+        let seen = run.host().automation().and_then(|n| {
+            n.field()
+                .and_then(|f| f.monster(drudge).map(|m| (m.in_sight, m.lob)))
+        });
+        let mut dir = dir;
+        dir.cleanup().expect("cleaned up");
+        seen.expect("the drudge is on the field")
+    };
+    let bow = || ScriptedObject {
+        id: 0x5000_03F1,
+        name: "Longbow".into(),
+        obj_type: item_type::MISSILE_WEAPON,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(LAUNCHER),
+        worn: true,
+        value: 50,
+        ..ScriptedObject::default()
+    };
+    let held = || ScriptedObject {
+        worn: true,
+        ..wand()
+    };
+    let short = "[sight]
+arrow_length = 10
+spell_length = 10
+";
+    let long = "[sight]
+arrow_length = 60
+spell_length = 60
+";
+    assert_eq!(seen("arc-bow-short", bow(), short).0, Some(false));
+    assert_eq!(seen("arc-bow-long", bow(), long).0, Some(true));
+    assert_eq!(
+        seen("arc-spell-short", held(), short),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        seen("arc-spell-long", held(), long),
+        (Some(true), Some(true))
+    );
 }
 
 #[test]

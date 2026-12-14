@@ -291,6 +291,8 @@ fn each_hard_stop_ends_the_run_with_its_reason_and_peace_mode() {
             limits: crate::Limits {
                 session: Some(Duration::from_secs(7200)),
                 pack_full_stops: true,
+                deaths: 3,
+                components_stop: true,
                 ..crate::Limits::default()
             },
             ..Settings::default()
@@ -307,6 +309,10 @@ fn each_hard_stop_ends_the_run_with_its_reason_and_peace_mode() {
             None,
         );
         r.on(BotFeature::Loot).unwrap();
+        // Auto-Heal came with it: off, so the run is Auto-Loot's alone.
+        r.auto
+            .set_feature(&mut r.world, BotFeature::Vitals, false)
+            .unwrap();
         r.tick();
         setup(&mut r);
         assert_eq!(r.auto.phase(), Phase::Running, "{name}: not yet");
@@ -377,6 +383,10 @@ fn deaths_before_the_run_or_spread_out_do_not_stop_it() {
 #[test]
 fn deaths_counted_while_paused_still_stop_the_run() {
     let mut r = Rig::new();
+    r.auto.set_limits(crate::Limits {
+        deaths: 3,
+        ..crate::Limits::default()
+    });
     stalling(&mut r, BotFeature::Loot, &[]);
     r.tick();
     r.auto.pause(&mut r.world);
@@ -403,6 +413,21 @@ fn a_full_pack_with_auto_sell_off_stops_looting_with_one_line_and_the_run_goes_o
     r.run(2.0, 1.0);
     assert_eq!(r.world.told.len(), 2);
     assert_eq!(r.auto.phase(), Phase::Running);
+}
+
+#[test]
+fn running_out_of_components_stops_the_run_unless_that_stop_is_off() {
+    for stops in [true, false] {
+        let mut r = Rig::new();
+        r.auto.set_limits(crate::Limits {
+            components_stop: stops,
+            ..crate::Limits::default()
+        });
+        stalling(&mut r, BotFeature::Loot, &[]);
+        r.world.obs.components_out = true;
+        r.run(3.0, 1.0);
+        assert_eq!(r.auto.phase() == Phase::Running, !stops, "{stops}");
+    }
 }
 
 #[test]
@@ -436,6 +461,7 @@ fn a_hard_stop_logs_out_after_the_set_time_unless_the_player_comes_back() {
         let settings = Settings {
             limits: crate::Limits {
                 log_out_after: Some(Duration::from_secs(600)),
+                components_stop: true,
                 ..crate::Limits::default()
             },
             ..Settings::default()
@@ -448,8 +474,13 @@ fn a_hard_stop_logs_out_after_the_set_time_unless_the_player_comes_back() {
         assert!(matches!(r.auto.phase(), Phase::Stopped(_)));
         r.world.obs.components_out = false;
         r.run(500.0, 10.0);
+        assert!(
+            r.auto.status().log_out_at.is_some(),
+            "the pending log-out is in the status, which keeps the computer awake"
+        );
         if player_back {
             r.auto.note_input(InputKind::Other);
+            assert_eq!(r.auto.status().log_out_at, None);
         }
         r.run(110.0, 10.0);
         assert_eq!(
@@ -457,6 +488,7 @@ fn a_hard_stop_logs_out_after_the_set_time_unless_the_player_comes_back() {
             usize::from(!player_back),
             "{player_back}"
         );
+        assert_eq!(r.auto.status().log_out_at, None, "nothing left pending");
     }
 }
 
@@ -519,5 +551,57 @@ fn the_paused_line_names_the_stop_in_a_plain_sentence() {
             "{t}"
         );
         assert!(!t.contains('\u{2014}'), "{t}");
+    }
+}
+
+// RynthAi's Safety settings are all off by default: deaths and running out of components stop
+// nothing until the player turns their stop on.
+#[test]
+fn the_safety_stops_are_off_until_turned_on() {
+    let l = crate::Limits::default();
+    assert_eq!(l.deaths, 0);
+    assert!(!l.components_stop);
+    assert!(!l.pack_full_stops);
+    let mut r = Rig::new();
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.tick();
+    r.world.obs.deaths = 5;
+    r.world.obs.components_out = true;
+    r.run(5.0, 1.0);
+    assert_eq!(r.auto.phase(), Phase::Running);
+}
+
+// RynthAiPlugin.Safety.cs, StopMacroOnNoComponents. Three refusals for missing components within
+// a minute stop the run. Three spread over more than a minute do not.
+#[test]
+fn three_refusals_for_missing_components_within_a_minute_stop_the_run() {
+    let refuse = |r: &mut Rig, gap: f64| {
+        r.after(gap);
+        r.world.answer_last(Err("failed (0x0400)"));
+        r.tick();
+    };
+    for (gaps, stops) in [([1.0, 1.0, 1.0], true), ([1.0, 40.0, 40.0], false)] {
+        let mut r = Rig::new();
+        r.auto.set_limits(crate::Limits {
+            components_stop: true,
+            ..crate::Limits::default()
+        });
+        r.add(
+            TestActivity::new("buff", Priority::Buffs, Some(BotFeature::SelfBuff)),
+            Some("a buff is due"),
+            Some(action(ActionKind::Cast, "casting Strength Self")),
+        );
+        r.on(BotFeature::SelfBuff).unwrap();
+        r.tick();
+        for g in gaps {
+            refuse(&mut r, g);
+        }
+        r.run(3.0, 1.0);
+        let said = "Automation stopped because you ran out of spell components.";
+        if stops {
+            assert_eq!(r.auto.phase(), Phase::Stopped(said.into()), "{gaps:?}");
+        } else {
+            assert_eq!(r.auto.phase(), Phase::Running, "{gaps:?}");
+        }
     }
 }

@@ -25,7 +25,9 @@ use crate::asset::material::{
 };
 use crate::asset::mesh::cell_mesh;
 use crate::asset::mesh::{gfxobj_mesh, Sides};
-use crate::asset::object::{degrade_chain, frame_affine, near_mode, object_affine, object_parts};
+use crate::asset::object::{
+    degrade_chain, frame_affine, near_mode, object_affine, object_parts, object_parts_scrolled,
+};
 use crate::asset::texture::{PaletteSwap, TexturePixels, TextureSource};
 use crate::cells::{Cell, Portal, Volume, OUTSIDE};
 use crate::pack::{EnginePack, PackOverrides};
@@ -36,20 +38,30 @@ use pyreal_assets::fingerprint::Fingerprint;
 
 /// A material by surface, sidedness, palette variant, the picture put in place of its own,
 /// whether it is a shadow's smoke and whether it is polished metal ([`crate::spell_blade`]).
-type MaterialKey = (u32, bool, Option<PaletteSwap>, Option<u32>, bool, bool);
+type MaterialKey = (
+    u32,
+    bool,
+    Option<PaletteSwap>,
+    Option<u32>,
+    bool,
+    bool,
+    Option<[u32; 2]>,
+);
 /// A surface made of a pack matter: the surface, its palette swap and picture, and the matter.
 type MadeOfKey = (u32, Option<PaletteSwap>, Option<u32>, usize);
 
 /// How a part is dressed: pictures put in place of others (an object description's texture
 /// changes, by original texture), the palette its palette-indexed pictures are drawn in, whether
-/// it is drawn as a shadow's smoke, and the pack matter it is made of (its place in the pack's
-/// matters, [`AssetLoader::matter_for`]).
+/// it is drawn as a shadow's smoke, the pack matter it is made of (its place in the pack's
+/// matters, [`AssetLoader::matter_for`]), and how its pictures scroll ([`Dress::scrolling`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Dress {
     pub textures: Vec<(DataId, DataId)>,
     pub palette: Option<PaletteSwap>,
     pub smoke: bool,
     pub matter: Option<usize>,
+    /// The bits of its pictures' repeats a second across and down.
+    pub scroll: Option<[u32; 2]>,
 }
 
 impl Dress {
@@ -74,12 +86,27 @@ impl Dress {
             palette,
             smoke: false,
             matter: None,
+            scroll: None,
+        }
+    }
+
+    /// A part's dress with its pictures scrolling `scroll` repeats a second (its setup's default
+    /// script's texture velocity, [`crate::asset::object::script_scroll`]).
+    #[must_use]
+    pub fn scrolling(scroll: Option<[f32; 2]>) -> Self {
+        Self {
+            scroll: scroll.map(|s| s.map(f32::to_bits)),
+            ..Self::default()
         }
     }
 
     #[must_use]
     pub fn is_plain(&self) -> bool {
-        self.textures.is_empty() && self.palette.is_none() && !self.smoke && self.matter.is_none()
+        self.textures.is_empty()
+            && self.palette.is_none()
+            && !self.smoke
+            && self.matter.is_none()
+            && self.scroll.is_none()
     }
 }
 
@@ -132,6 +159,8 @@ pub struct LoadStats {
     /// Retail pictures and objects the pack has entries for, none made from this world's record
     /// of them (`docs/ERAS.md`), drawn as the world's files hold them.
     pub pack_unmatched: usize,
+    /// Rooms drawn with a pack's model in place of some of their polygons (`[[variant.cell]]`).
+    pub remade_cells: usize,
     /// Room slots drawn with End of Retail's picture beside an older world
     /// ([`crate::later_rooms`]).
     pub later_room_slots: usize,
@@ -141,8 +170,18 @@ pub struct LoadStats {
 }
 
 /// A room piece: its environment, cell structure, surfaces, End of Retail's surfaces in their
-/// slots and whether those are tinted ([`AssetLoader::later_slots`]).
-type RoomKey = (u32, u16, Vec<u32>, Vec<u32>, bool);
+/// slots and whether those are tinted ([`AssetLoader::later_slots`]), its hidden surfaces and the
+/// pack's local materials in its slots, and the wear it takes (a dungeon's or a building's).
+type RoomKey = (
+    u32,
+    u16,
+    Vec<u32>,
+    Vec<u32>,
+    bool,
+    Vec<u32>,
+    Vec<Option<usize>>,
+    u32,
+);
 /// The world's surface, End of Retail's, two-sided, tinted.
 type LaterMaterialKey = (u32, u32, bool, bool);
 /// End of Retail's surface, two-sided, and its picture's tint.
@@ -241,6 +280,9 @@ pub struct AssetLoader {
     /// Room surfaces drawn with End of Retail's picture: the world's surface, End of Retail's,
     /// two-sided, tinted.
     later_materials: HashMap<LaterMaterialKey, Option<(u32, u32)>>,
+    /// Room surfaces drawn with the pack's local material: the surface, the material, two-sided.
+    // ORDER-OK: looked up by key, never iterated.
+    local_materials: HashMap<(u32, usize, bool), Option<(u32, u32)>>,
     /// End of Retail's props beside an older world, opened the first time one is placed.
     later_models: Option<Option<crate::later_models::LaterModels>>,
     /// Their meshes and materials, apart from the world's: the eras number surfaces differently
@@ -280,6 +322,10 @@ pub struct AssetLoader {
     materials: HashMap<MaterialKey, Option<(u32, u32)>>,
     made_of: HashMap<MadeOfKey, Option<(u32, u32)>>,
     meshes: HashMap<u32, Option<MeshId>>,
+    /// Graphics objects' meshes made while `wearing`: a building's shell, its stain marked.
+    worn_meshes: HashMap<u32, Option<MeshId>>,
+    /// The Wear Patterns mark (`asset::mesh::WEAR_*`) of what is being placed now, 0 for none.
+    wearing: u32,
     /// Dressed variants of a graphics object's mesh, by the object, the part model its shading
     /// is for (0 for none) and the dress.
     dressed: HashMap<(u32, u32, Dress), Option<MeshId>>,
@@ -311,10 +357,25 @@ pub struct AssetLoader {
     pub polish: bool,
     /// A ring spell's band drawn as a smooth curve ([`crate::spell_ring::round_band`]).
     pub round_rings: bool,
+    /// The fireplaces retail leaves cold lit ([`crate::flames::LIT_HEARTHS`]).
+    pub lit_hearths: bool,
     /// A part's near mesh dressed: its pictures' mean linear luminance and their weight.
     lumas: HashMap<(u32, Dress), Option<(f32, f32)>>,
     /// Each loaded mesh's sub-meshes, which a variant draws with other materials.
     submeshes: HashMap<u32, Vec<crate::asset::mesh::SubMesh>>,
+    /// A pack mesh's sub-meshes, the plain retail surface each draws where bound to one, and
+    /// its own draws, for [`Self::pack_dressed`].
+    #[allow(clippy::type_complexity)]
+    pack_skins: HashMap<
+        u32,
+        (
+            Vec<crate::asset::mesh::SubMesh>,
+            Vec<Option<DataId>>,
+            Vec<Option<(u32, PipelineKind)>>,
+        ),
+    >,
+    /// [`Self::pack_dressed`]'s variants, by pack mesh and dress.
+    pack_dressed: HashMap<(u32, Dress), Option<MeshId>>,
     /// Whether a picture is palette-indexed, which a palette variant can change.
     palettised: HashMap<u32, bool>,
     /// Whether a setup is mostly the pack's clear crystal ([`Self::clear_body`]).
@@ -329,6 +390,8 @@ pub struct AssetLoader {
     placed: Vec<u32>,
     /// Pictures decoded ahead by the land's planners.
     pub prefetch: Arc<Prefetch>,
+    /// Pictures decoded on worker threads for objects dressed with [`Self::defer_pictures`].
+    pictures: Pictures,
     terrain_material: Option<u32>,
     next_object: u32,
     /// Each object id's lamps.
@@ -381,6 +444,30 @@ const PLAIN_HEAD: u32 = 1 << 30;
 
 /// The pipeline a material draws with.
 #[must_use]
+/// Surface `surface` of part `part` of retail object `id`: a setup's part, or a graphics object,
+/// which is its own one part.
+fn retail_surface_of(
+    store: &RetailDatStore,
+    id: DataId,
+    part: u16,
+    surface: u16,
+) -> Option<DataId> {
+    let gfx = if id.0 >> 24 == 0x02 {
+        decode::<pyreal_assets::Setup>(store, DbType::Setup, id)?
+            .parts
+            .get(usize::from(part))
+            .copied()?
+    } else if part == 0 {
+        id
+    } else {
+        return None;
+    };
+    decode::<GfxObj>(store, DbType::GfxObj, gfx)?
+        .surfaces
+        .get(usize::from(surface))
+        .copied()
+}
+
 pub fn pipeline_for(material_flags: u32, sides: Sides) -> PipelineKind {
     if material_flags & flags::ICE != 0 {
         PipelineKind::Ice
@@ -400,6 +487,17 @@ pub fn pipeline_for(material_flags: u32, sides: Sides) -> PipelineKind {
 }
 
 impl AssetLoader {
+    /// The bytes of the art pack's pictures loaded into `materials`.
+    #[must_use]
+    pub fn pack_texture_bytes(&self, materials: &crate::materials::MaterialTable) -> u64 {
+        self.textures
+            .iter()
+            .filter(|(k, _)| matches!(k, TextureKey::Pack(_)))
+            .filter_map(|(_, slot)| *slot)
+            .map(|slot| materials.slot_bytes(slot))
+            .sum()
+    }
+
     /// A loader whose materials take `overrides`' maps where it has them.
     #[must_use]
     pub fn new(overrides: Box<dyn MaterialOverrides>) -> Self {
@@ -417,6 +515,7 @@ impl AssetLoader {
             later_ground: None,
             later_rooms: None,
             later_materials: HashMap::new(),
+            local_materials: HashMap::new(),
             later_models: None,
             later_model_meshes: HashMap::new(),
             later_model_materials: HashMap::new(),
@@ -430,6 +529,8 @@ impl AssetLoader {
             materials: HashMap::new(),
             made_of: HashMap::new(),
             meshes: HashMap::new(),
+            worn_meshes: HashMap::new(),
+            wearing: 0,
             dressed: HashMap::new(),
             far_heads: HashMap::new(),
             plain_heads: HashMap::new(),
@@ -443,15 +544,19 @@ impl AssetLoader {
             faces_now: false,
             polish: true,
             round_rings: true,
+            lit_hearths: true,
             shaded: HashMap::new(),
             lumas: HashMap::new(),
             submeshes: HashMap::new(),
+            pack_skins: HashMap::new(),
+            pack_dressed: HashMap::new(),
             palettised: HashMap::new(),
             clear_bodies: HashMap::new(),
             cell_meshes: HashMap::new(),
             linked: std::collections::HashSet::new(),
             placed: Vec::new(),
             prefetch: Arc::new(Prefetch::default()),
+            pictures: Pictures::default(),
             dressed_made: 0,
             terrain_material: None,
             next_object: 0,
@@ -470,6 +575,7 @@ impl AssetLoader {
     pub fn with_pack(pack: EnginePack) -> Self {
         let pack = Arc::new(pack);
         let mut loader = Self::new(Box::new(PackOverrides(Arc::clone(&pack.pack))));
+        loader.prefetch = Arc::new(Prefetch::with_pack(&pack));
         loader.pack = Some(pack);
         loader
     }
@@ -492,6 +598,7 @@ impl AssetLoader {
     ) {
         let mesh_gone = |m: &Option<MeshId>| m.is_some_and(|m| meshes.contains(&m.0));
         self.meshes.retain(|_, m| !mesh_gone(m));
+        self.worn_meshes.retain(|_, m| !mesh_gone(m));
         self.dressed.retain(|_, m| !mesh_gone(m));
         self.far_heads.retain(|_, m| !mesh_gone(m));
         self.plain_heads.retain(|_, m| !mesh_gone(m));
@@ -506,8 +613,9 @@ impl AssetLoader {
             .retain(|_, f| !textures.contains(&f.slots.0) && !textures.contains(&f.slots.1));
         self.shaded.retain(|_, m| !mesh_gone(m));
         // A freed part's dressed brightness is worked out again if it comes back.
-        let meshes_kept = &self.meshes;
-        self.lumas.retain(|(g, _), _| meshes_kept.contains_key(g));
+        let (meshes_kept, worn_kept) = (&self.meshes, &self.worn_meshes);
+        self.lumas
+            .retain(|(g, _), _| meshes_kept.contains_key(g) || worn_kept.contains_key(g));
         self.cell_meshes.retain(|_, m| !mesh_gone(m));
         self.pack_cards.retain(|_, m| !mesh_gone(m));
         self.web_variants.retain(|_, m| !mesh_gone(m));
@@ -515,21 +623,31 @@ impl AssetLoader {
             .retain(|_, m| !m.is_some_and(|(m, _)| meshes.contains(&m.0)));
         self.submeshes.retain(|m, _| !meshes.contains(m));
         self.linked.retain(|m| !meshes.contains(m));
-        self.materials
-            .retain(|_, m| !m.is_some_and(|(m, _)| materials.contains(&m)));
+        let material_gone = |m: &Option<(u32, u32)>| m.is_some_and(|(m, _)| materials.contains(&m));
+        self.materials.retain(|_, m| !material_gone(m));
+        self.local_materials.retain(|_, m| !material_gone(m));
+        self.made_of.retain(|_, m| !material_gone(m));
+        self.later_materials.retain(|_, m| !material_gone(m));
+        self.later_model_materials.retain(|_, m| !material_gone(m));
+        self.later_model_meshes.retain(|_, m| !mesh_gone(m));
+        self.skin_draws.retain(|_, d| {
+            !d.iter()
+                .any(|d| d.is_some_and(|(m, _)| materials.contains(&m)))
+        });
         self.webs.forget(materials);
         self.textures.retain(|k, t| {
             let gone = t.is_some_and(|t| textures.contains(&t));
-            if let (
-                true,
-                TextureKey::Dat {
-                    id,
-                    clip_map,
-                    swap: None,
-                },
-            ) = (gone, k)
-            {
-                self.prefetch.forget(*id, *clip_map);
+            match (gone, k) {
+                (
+                    true,
+                    TextureKey::Dat {
+                        id,
+                        clip_map,
+                        swap: None,
+                    },
+                ) => self.prefetch.forget(*id, *clip_map),
+                (true, TextureKey::Pack(name)) => self.prefetch.note_pack(name, false),
+                _ => {}
             }
             !gone
         });
@@ -563,6 +681,7 @@ impl AssetLoader {
     #[must_use]
     pub fn with_shared_pack(pack: Arc<EnginePack>) -> Self {
         let mut loader = Self::new(Box::new(PackOverrides(Arc::clone(&pack.pack))));
+        loader.prefetch = Arc::new(Prefetch::with_pack(&pack));
         loader.pack = Some(pack);
         loader
     }
@@ -664,8 +783,12 @@ impl AssetLoader {
                         .and_then(|st| st.parts.get(usize::from(r.part)).copied())
                         .and_then(|g| decode::<GfxObj>(store, DbType::GfxObj, g))
                         .and_then(|g| g.surfaces.get(usize::from(r.surface)).copied());
+                    let both = mesh
+                        .submeshes
+                        .get(k)
+                        .is_some_and(|s| s.sides == Sides::Both);
                     let made =
-                        surface.and_then(|sf| self.skin_surface(engine, store, sf, r.matter));
+                        surface.and_then(|sf| self.skin_surface(engine, store, sf, both, r.matter));
                     if let (Some((m, f)), Some(sub), Some(d)) =
                         (made, mesh.submeshes.get(k), draws.get_mut(k))
                     {
@@ -684,17 +807,188 @@ impl AssetLoader {
         Some(id)
     }
 
+    /// Pack picture `name`'s pixels: read ahead by the land's planners, or read now.
+    /// Dresses what follows with its dat and pack pictures decoded on worker threads (`store`
+    /// to read them from), each given its slot at once, sampling white until uploaded
+    /// ([`Self::pump_pictures`]); `None` makes them here again. The slots an object waits for
+    /// are taken with [`Self::take_ticket`].
+    pub fn defer_pictures(&mut self, store: Option<Arc<RetailDatStore>>) {
+        self.pictures.store = store;
+    }
+
+    /// The picture slots what was dressed since the last call waits for.
+    pub fn take_ticket(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pictures.ticket)
+    }
+
+    /// Whether picture `slot` is still being made off the frame.
+    #[must_use]
+    pub fn picture_waiting(&self, slot: u32) -> bool {
+        self.pictures.slots.contains(&slot)
+    }
+
+    /// Pictures still being made off the frame.
+    #[must_use]
+    pub fn pictures_waiting(&self) -> usize {
+        self.pictures.slots.len()
+    }
+
+    /// Uploads the pictures made off the frame that are ready, oldest asked first, until `budget`
+    /// is spent; with none, waits for and uploads every one.
+    pub fn pump_pictures(&mut self, engine: &mut Engine, budget: Option<std::time::Duration>) {
+        if self.pictures.waiting.is_empty() {
+            return;
+        }
+        let began = std::time::Instant::now();
+        let mut kept = std::collections::VecDeque::new();
+        while let Some(w) = self.pictures.waiting.pop_front() {
+            if budget.is_some_and(|b| began.elapsed() >= b) {
+                kept.push_back(w);
+                continue;
+            }
+            let pixels = if budget.is_some() {
+                match w.job.try_take() {
+                    Ok(p) => p,
+                    Err(job) => {
+                        kept.push_back(WaitingPicture { job, ..w });
+                        continue;
+                    }
+                }
+            } else {
+                w.job.wait()
+            };
+            self.fill_picture(engine, w.slot, w.pack.as_deref(), pixels.as_deref());
+        }
+        self.pictures.waiting = kept;
+    }
+
+    /// Waits for and uploads each of `slots` still being made off the frame.
+    pub fn finish_pictures(&mut self, engine: &mut Engine, slots: &[u32]) {
+        if !slots.iter().any(|s| self.pictures.slots.contains(s)) {
+            return;
+        }
+        let mut kept = std::collections::VecDeque::new();
+        while let Some(w) = self.pictures.waiting.pop_front() {
+            if slots.contains(&w.slot) {
+                let pixels = w.job.wait();
+                self.fill_picture(engine, w.slot, w.pack.as_deref(), pixels.as_deref());
+            } else {
+                kept.push_back(w);
+            }
+        }
+        self.pictures.waiting = kept;
+    }
+
+    /// A picture made off the frame into its slot; one that could not be made stays white.
+    fn fill_picture(
+        &mut self,
+        engine: &mut Engine,
+        slot: u32,
+        pack: Option<&str>,
+        pixels: Option<&TexturePixels>,
+    ) {
+        self.pictures.slots.remove(&slot);
+        match pixels {
+            Some(px) => {
+                engine.materials.fill_texture(&engine.gpu, slot, px);
+                if let Some(name) = pack {
+                    self.prefetch.note_pack(name, true);
+                }
+            }
+            None => self.stats.texture_failures += 1,
+        }
+    }
+
+    /// A slot found made: while dressing off the frame, one still being made is waited for by
+    /// the object; otherwise it is finished here, so nothing drawn samples it white.
+    fn wait_or_ticket(&mut self, engine: &mut Engine, slot: Option<u32>) {
+        let Some(s) = slot.filter(|s| self.pictures.slots.contains(s)) else {
+            return;
+        };
+        if self.pictures.store.is_some() {
+            self.pictures.ticket.push(s);
+        } else {
+            self.finish_pictures(engine, &[s]);
+        }
+    }
+
+    /// While dressing off the frame, picture `key` (a dat or pack picture) given a slot now and
+    /// its decoding queued on the workers; `None` for a key made here.
+    fn defer_texture(&mut self, engine: &mut Engine, key: &TextureKey) -> Option<Option<u32>> {
+        let store = self.pictures.store.clone()?;
+        let prefetch = Arc::clone(&self.prefetch);
+        let (job, pack): (PictureJob, Option<String>) = match key {
+            TextureKey::Dat { id, clip_map, swap } => {
+                let (id, clip_map, swap) = (*id, *clip_map, swap.clone());
+                if swap.is_none() {
+                    self.prefetch.note(id, clip_map);
+                }
+                let job: PictureJob = Box::new(move || {
+                    swap.is_none()
+                        .then(|| prefetch.take(id, clip_map))
+                        .flatten()
+                        .or_else(|| {
+                            let src = TextureSource::new(&store);
+                            let palette = swap.as_ref().and_then(|s| src.compose(s));
+                            src.decode(id, clip_map, palette.as_ref())
+                                .ok()
+                                .map(Arc::new)
+                        })
+                });
+                (job, None)
+            }
+            TextureKey::Pack(name) => {
+                let pack = self.pack.clone();
+                let n = name.clone();
+                let job: PictureJob = Box::new(move || {
+                    prefetch
+                        .take_pack(&n)
+                        .or_else(|| pack.as_ref()?.pixels(&n).map(Arc::new))
+                });
+                (job, Some(name.clone()))
+            }
+            _ => return None,
+        };
+        let Ok(slot) = engine.materials.reserve_texture() else {
+            self.stats.texture_failures += 1;
+            return Some(None);
+        };
+        self.stats.textures += 1;
+        let job = self
+            .pictures
+            .jobs
+            .get_or_insert_with(|| crate::jobs::Jobs::named(PICTURE_THREADS, "pictures"))
+            .run(job);
+        self.pictures
+            .waiting
+            .push_back(WaitingPicture { slot, job, pack });
+        self.pictures.slots.insert(slot);
+        self.pictures.ticket.push(slot);
+        Some(Some(slot))
+    }
+
+    fn pack_pixels(&self, name: &str) -> Option<Arc<TexturePixels>> {
+        self.prefetch
+            .take_pack(name)
+            .or_else(|| self.pack.as_ref()?.pixels(name).map(Arc::new))
+    }
+
     /// The texture slot of the pack picture `key`, uploading it the first time.
     fn pack_texture(&mut self, engine: &mut Engine, key: &TextureKey) -> Option<u32> {
-        if let Some(slot) = self.textures.get(key) {
-            return *slot;
+        if let Some(slot) = self.textures.get(key).copied() {
+            self.wait_or_ticket(engine, slot);
+            return slot;
+        }
+        if let Some(slot) = self.defer_texture(engine, key) {
+            self.textures.insert(key.clone(), slot);
+            return slot;
         }
         let slot = match key {
-            TextureKey::Pack(name) => self
-                .pack
-                .as_ref()
-                .and_then(|p| p.pixels(name))
-                .and_then(|px| engine.materials.add_texture(&engine.gpu, &px).ok()),
+            TextureKey::Pack(name) => self.pack_pixels(name).and_then(|px| {
+                let slot = engine.materials.add_texture(&engine.gpu, &px).ok();
+                self.prefetch.note_pack(name, slot.is_some());
+                slot
+            }),
             TextureKey::Dat { .. }
             | TextureKey::ClassicGround { .. }
             | TextureKey::LaterGround { .. }
@@ -721,8 +1015,13 @@ impl AssetLoader {
         store: &RetailDatStore,
         key: &TextureKey,
     ) -> Option<u32> {
-        if let Some(slot) = self.textures.get(key) {
-            return *slot;
+        if let Some(slot) = self.textures.get(key).copied() {
+            self.wait_or_ticket(engine, slot);
+            return slot;
+        }
+        if let Some(slot) = self.defer_texture(engine, key) {
+            self.textures.insert(key.clone(), slot);
+            return slot;
         }
         let slot = match key {
             TextureKey::Dat { id, clip_map, swap } => {
@@ -742,11 +1041,11 @@ impl AssetLoader {
                 }
                 pixels.and_then(|p| engine.materials.add_texture(&engine.gpu, &p).ok())
             }
-            TextureKey::Pack(name) => self
-                .pack
-                .as_ref()
-                .and_then(|p| p.pixels(name))
-                .and_then(|px| engine.materials.add_texture(&engine.gpu, &px).ok()),
+            TextureKey::Pack(name) => self.pack_pixels(name).and_then(|px| {
+                let slot = engine.materials.add_texture(&engine.gpu, &px).ok();
+                self.prefetch.note_pack(name, slot.is_some());
+                slot
+            }),
             TextureKey::ClassicGround { id, terrain_type } => crate::ground_tint::tint_for(
                 crate::ground_tint::GroundColoring::Classic,
                 *terrain_type,
@@ -821,7 +1120,9 @@ impl AssetLoader {
         two_sided: bool,
         swap: Option<PaletteSwap>,
     ) -> Option<(u32, u32)> {
-        self.material_with(engine, store, surface, two_sided, swap, None, false, false)
+        self.material_with(
+            engine, store, surface, two_sided, swap, None, false, false, None,
+        )
     }
 
     /// [`Self::material`] dressed as `dress` says: the surface's original picture replaced where
@@ -871,6 +1172,7 @@ impl AssetLoader {
             texture,
             dress.smoke,
             false,
+            dress.scroll,
         )
     }
 
@@ -1043,6 +1345,7 @@ impl AssetLoader {
         texture: Option<DataId>,
         smoke: bool,
         polished: bool,
+        scroll: Option<[u32; 2]>,
     ) -> Option<(u32, u32)> {
         let key = (
             surface.0,
@@ -1051,6 +1354,7 @@ impl AssetLoader {
             texture.map(|t| t.0),
             smoke,
             polished,
+            scroll,
         );
         if let Some(m) = self.materials.get(&key) {
             return *m;
@@ -1076,6 +1380,9 @@ impl AssetLoader {
             }) {
                 pack.kind = Some(SurfaceKind::Molten);
             }
+            if crate::asset::material::is_ooze(&s, &|t| self.print_of(Some(store), t)) {
+                pack.kind = Some(SurfaceKind::Ooze);
+            }
             if key.2.is_some() {
                 // A tinted picture is the dat's; the pack's picture would lose the tint.
                 pack.base = None;
@@ -1091,6 +1398,7 @@ impl AssetLoader {
             if polished {
                 crate::spell_blade::polish(&mut desc);
             }
+            desc.scroll = scroll.map(|s| s.map(f32::from_bits));
             // A player's face or hair picture, drawn opaque: the shader lays skin and hair over it
             // once its maps are made (at once for an offline view; off the frame in the world,
             // drawn plain meanwhile).
@@ -1127,6 +1435,9 @@ impl AssetLoader {
             }
             made
         });
+        if let Some((index, _)) = made.filter(|_| key.6.is_some()) {
+            engine.scene.mark_scrolling(index);
+        }
         self.materials.insert(key, made);
         made
     }
@@ -1138,9 +1449,10 @@ impl AssetLoader {
         engine: &mut Engine,
         store: &RetailDatStore,
         surface: DataId,
+        two_sided: bool,
         matter: pyreal_art_pack::gltf::SkinMatter,
     ) -> Option<(u32, u32)> {
-        self.surface_made_of(engine, store, surface, false, None, None, matter)
+        self.surface_made_of(engine, store, surface, two_sided, None, None, matter)
     }
 
     /// Retail surface `surface`, in palette swap `swap` and with picture `texture` in place of
@@ -1245,7 +1557,13 @@ impl AssetLoader {
         id: DataId,
         foliage: bool,
     ) -> Option<MeshId> {
-        if let Some(m) = self.meshes.get(&id.0) {
+        let worn = self.wearing != 0;
+        let cached = if worn {
+            self.worn_meshes.get(&id.0)
+        } else {
+            self.meshes.get(&id.0)
+        };
+        if let Some(m) = cached {
             return *m;
         }
         let made = self.load_mesh(engine, store, id, foliage, 0, &[]);
@@ -1257,7 +1575,11 @@ impl AssetLoader {
         } else {
             self.stats.empty_meshes += 1;
         }
-        self.meshes.insert(id.0, made);
+        if worn {
+            self.worn_meshes.insert(id.0, made);
+        } else {
+            self.meshes.insert(id.0, made);
+        }
         made
     }
 
@@ -1317,6 +1639,7 @@ impl AssetLoader {
                 crate::face_detail::shape_head(store, id, &mesh)
             };
         }
+        crate::asset::mesh::wear(&mut mesh, self.wearing);
         self.upload_mesh(
             engine,
             store,
@@ -1339,8 +1662,38 @@ impl AssetLoader {
     ) -> Option<MeshId> {
         let webs = self.weave_webs(engine, store, &mut mesh, id, variant);
         let polished = self.polish && crate::spell_blade::is_blade(id);
+        // Retail's acid: its sheet's open edge rounded down to the floor ([`crate::ooze`]).
+        let acid: Vec<usize> = mesh
+            .submeshes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.surface
+                    .and_then(|sf| decode::<Surface>(store, DbType::Surface, sf))
+                    .is_some_and(|rec| {
+                        crate::asset::material::is_ooze(&rec, &|t| self.print_of(Some(store), t))
+                    })
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let lips = crate::ooze::add_lips(&mut mesh, &acid);
         let mut draws = Vec::with_capacity(mesh.submeshes.len());
         for (k, s) in mesh.submeshes.iter().enumerate() {
+            if lips.contains(&k) {
+                let m = s
+                    .surface
+                    .and_then(|surface| self.material(engine, store, surface, false))
+                    .and_then(|(index, f)| {
+                        let mut record = *engine.materials.material(index)?;
+                        record.pad |= crate::asset::material::VIEWS_LIP;
+                        record.emissive[1] = lip_top(&mesh, k)?;
+                        let lip = engine.materials.add_material(record).ok()?;
+                        self.stats.materials += 1;
+                        Some((lip, f))
+                    });
+                draws.push(m.map(|(index, f)| (index, pipeline_for(f, s.sides))));
+                continue;
+            }
             if let Some((silk, material, cards)) = &webs {
                 if k == *silk {
                     draws.push(Some((*material, PipelineKind::Web)));
@@ -1370,7 +1723,9 @@ impl AssetLoader {
             }
             let two_sided = s.sides == Sides::Both;
             let m = if polished {
-                self.material_with(engine, store, surface, two_sided, None, None, false, true)
+                self.material_with(
+                    engine, store, surface, two_sided, None, None, false, true, None,
+                )
             } else {
                 self.material(engine, store, surface, two_sided)
             };
@@ -2202,7 +2557,8 @@ impl AssetLoader {
 
     /// Object `id`'s default script started at `at` in cell slot `cell`, as a particle host,
     /// when the engine has the animation assets and the script starts emitters; the placement
-    /// about to be made takes the host's object number.
+    /// about to be made takes the host's object number. A pack model's own fountain water
+    /// (`fountain`) stands in for the object's basins and streams.
     pub fn place_particles(
         &mut self,
         engine: &mut Engine,
@@ -2210,6 +2566,7 @@ impl AssetLoader {
         id: DataId,
         at: &Affine3A,
         cell: u32,
+        fountain: Option<&pyreal_art_pack::gltf::Fountain>,
     ) -> Option<usize> {
         let assets = engine.particles.assets.clone()?;
         let sprites = engine.particles.setup_sprites(id);
@@ -2217,9 +2574,18 @@ impl AssetLoader {
             && assets
                 .setup(id)
                 .is_some_and(|s| s.default_animation.is_some());
-        let (pools, spills) = self.pools_of(store, id).clone();
+        let (pools, spills, spouts, hue) = match fountain {
+            Some(f) => {
+                let (pools, spouts, hue) = crate::fountains::own_water(f);
+                (pools, Vec::new(), spouts, hue)
+            }
+            None => {
+                let (pools, spills) = self.pools_of(store, id).clone();
+                (pools, spills, Vec::new(), 0)
+            }
+        };
         let still = sprites.is_empty() && !animated;
-        if still && spills.is_empty() {
+        if still && spills.is_empty() && spouts.is_empty() {
             return None;
         }
         for g in sprites {
@@ -2256,6 +2622,8 @@ impl AssetLoader {
         engine.particles.hosts[k].puffed = puffed;
         engine.particles.hosts[k].pools = pools;
         engine.particles.hosts[k].spills = spills;
+        engine.particles.hosts[k].spouts = spouts;
+        engine.particles.hosts[k].spout_hue = hue;
         engine.particles.hosts[k].hearth = hearth || wreath;
         engine.particles.hosts[k].animated.then_some(k)
     }
@@ -2477,15 +2845,17 @@ impl AssetLoader {
 
     /// The pack's model for retail object `id` (a setup or a graphics object), its levels linked:
     /// what a server's object or one of its parts is drawn as in place of the files' own. Where
-    /// the pack has several looks for it, the object numbered `pick` is drawn as one of them.
+    /// the pack has several looks for it, the object numbered `pick` is drawn as one of them; in
+    /// landblock `block` (as `0xXXYY`, when known), as its local stand-in there if it has one.
     pub fn pack_object(
         &mut self,
         engine: &mut Engine,
         store: &RetailDatStore,
         id: DataId,
         pick: u32,
+        block: Option<u16>,
     ) -> Option<MeshId> {
-        let look = self.pack.as_ref()?.look_of(id, pick);
+        let look = self.object_look(store, id, pick, block)?;
         self.pack_mesh(engine, Some(store), id, look)
             .map(|(m, _)| m)
     }
@@ -2498,21 +2868,44 @@ impl AssetLoader {
         store: &RetailDatStore,
         id: DataId,
         pick: u32,
+        block: Option<u16>,
         creature: bool,
     ) -> Option<MeshId> {
-        let mesh = self.pack_object(engine, store, id, pick)?;
-        let look = self.pack.as_ref()?.look_of(id, pick);
+        let mesh = self.pack_object(engine, store, id, pick, block)?;
+        let look = self.object_look(store, id, pick, block)?;
         (!creature || !self.pack_added.contains(&(id.0, look))).then_some(mesh)
     }
 
-    /// The least scale the object numbered `pick` is drawn at as the pack's model for retail
-    /// object `id` ([`Self::pack_object`], which finds the model first); 0 where it names none.
+    /// The least scale the object numbered `pick` in `block` is drawn at as the pack's model for
+    /// retail object `id` ([`Self::pack_object`], which finds the model first); 0 where it names none.
     #[must_use]
-    pub fn pack_least_scale(&self, id: DataId, pick: u32) -> f32 {
-        self.pack.as_ref().map_or(0.0, |p| {
-            let look = p.look_of(id, pick);
-            self.pack_least.get(&(id.0, look)).copied().unwrap_or(0.0)
-        })
+    pub fn pack_least_scale(
+        &self,
+        store: &RetailDatStore,
+        id: DataId,
+        pick: u32,
+        block: Option<u16>,
+    ) -> f32 {
+        self.object_look(store, id, pick, block)
+            .and_then(|look| self.pack_least.get(&(id.0, look)).copied())
+            .unwrap_or(0.0)
+    }
+
+    /// The look a server's object `id` numbered `pick` is drawn as: its local stand-in in `block`,
+    /// else one of the pack's looks for it.
+    fn object_look(
+        &self,
+        store: &RetailDatStore,
+        id: DataId,
+        pick: u32,
+        block: Option<u16>,
+    ) -> Option<usize> {
+        let pack = self.pack.as_ref()?;
+        Some(
+            block
+                .and_then(|b| self.local_look(store, id, b))
+                .unwrap_or_else(|| pack.look_of(id, pick)),
+        )
     }
 
     /// The near level of look `look` of the pack's model for retail object `id`, its coarser
@@ -2525,14 +2918,16 @@ impl AssetLoader {
         id: DataId,
         look: usize,
     ) -> Option<(MeshId, u32)> {
-        if let Some(m) = self.pack_meshes.get(&(id.0, look)) {
+        // Made while wearing, its levels are marked: kept apart from the same model made clean.
+        let key = (id.0, look | (self.wearing as usize) << WORN_LOOK_SHIFT);
+        if let Some(m) = self.pack_meshes.get(&key) {
             return *m;
         }
         let pack = Arc::clone(self.pack.as_ref()?);
         let Some(model) = pack.model_for_look(id, || self.print_of(store, id), look) else {
             if pack.model(id).is_some() {
                 self.stats.pack_unmatched += 1;
-                self.pack_meshes.insert((id.0, look), None);
+                self.pack_meshes.insert(key, None);
             }
             return None;
         };
@@ -2553,7 +2948,7 @@ impl AssetLoader {
         let card = (self.cards_from > 0.0)
             .then(|| model.lods.iter().find(|l| l.views.is_some()))
             .flatten()
-            .and_then(|l| self.pack_lod(engine, l, model.foliage));
+            .and_then(|l| self.pack_lod(engine, l, model.foliage, None, 0));
         // An open-ended last level the card takes over where it begins would never be drawn
         // alone: the level before crossfades to the card itself.
         let n = lods.len();
@@ -2567,7 +2962,13 @@ impl AssetLoader {
         }
         let mut meshes = Vec::with_capacity(lods.len());
         for lod in &lods {
-            meshes.push(self.pack_lod(engine, lod, model.foliage));
+            meshes.push(self.pack_lod(
+                engine,
+                lod,
+                model.foliage,
+                store.map(|s| (s, id)),
+                self.wearing,
+            ));
         }
         if let Some(c) = card {
             engine.scene.set_billboard(c, crate::scene::IMPOSTOR_MODE);
@@ -2609,8 +3010,50 @@ impl AssetLoader {
             0
         };
         let out = first.map(|f| (f, sway));
-        self.pack_meshes.insert((id.0, look), out);
+        self.pack_meshes.insert(key, out);
         out
+    }
+
+    /// Pack mesh `base` drawn in a server object's dress: each primitive bound to a plain retail
+    /// surface takes that surface in the object's palette and pictures, as retail's own part
+    /// would; the rest keep the pack's materials. Made once per dress; its near level alone.
+    pub fn pack_dressed(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        base: MeshId,
+        dress: &Dress,
+    ) -> MeshId {
+        if dress.is_plain() || !self.pack_skins.contains_key(&base.0) {
+            return base;
+        }
+        let key = (base.0, dress.clone());
+        if let Some(m) = self.pack_dressed.get(&key) {
+            return m.unwrap_or(base);
+        }
+        let (subs, skins, own) = self.pack_skins.get(&base.0).cloned().unwrap_or_default();
+        let draws: Vec<Option<(u32, PipelineKind)>> = subs
+            .iter()
+            .enumerate()
+            .map(|(k, sub)| {
+                let mine = own.get(k).copied().flatten();
+                let Some(sf) = skins.get(k).copied().flatten() else {
+                    return mine;
+                };
+                self.material_dressed(engine, store, sf, sub.sides == Sides::Both, dress)
+                    .map(|(m, f)| (m, pipeline_for(f, sub.sides)))
+                    .or(mine)
+            })
+            .collect();
+        let made = engine
+            .scene
+            .add_mesh_variant(base, &subs, |k| draws.get(k).copied().flatten())
+            .ok();
+        if made.is_some() {
+            self.dressed_made += 1;
+        }
+        self.pack_dressed.insert(key, made);
+        made.unwrap_or(base)
     }
 
     /// The level of pictures of the pack's model for retail object `id` (its first look), when it
@@ -2622,23 +3065,69 @@ impl AssetLoader {
         self.pack_cards.get(&(id.0, 0)).copied().flatten()
     }
 
-    /// One level of a pack model in the pools, each primitive with its own material.
+    /// One level of a pack model in the pools, each primitive with its own material; one whose
+    /// material names a retail surface draws that surface of `retail`'s object.
     fn pack_lod(
         &mut self,
         engine: &mut Engine,
         lod: &crate::pack::PackLod,
         foliage: bool,
+        retail: Option<(&RetailDatStore, DataId)>,
+        wear: u32,
     ) -> Option<MeshId> {
-        let mesh = crate::pack::lod_mesh(lod);
+        let mut mesh = crate::pack::lod_mesh(lod);
+        // A remade room's or a building's model takes Wear Patterns' stain as the retail one would.
+        crate::asset::mesh::wear(&mut mesh, wear);
         if mesh.indices.is_empty() {
             return None;
         }
-        let draws = self.pack_materials(engine, lod, &mesh, foliage);
+        let mut draws = self.pack_materials(engine, lod, &mesh, foliage);
+        let mut skins = vec![None; lod.primitives.len()];
+        if let Some((store, id)) = retail {
+            for (k, p) in lod.primitives.iter().enumerate() {
+                let Some(r) = p.material.retail else {
+                    continue;
+                };
+                let both = mesh
+                    .submeshes
+                    .get(k)
+                    .is_some_and(|s| s.sides == Sides::Both);
+                let surface =
+                    r.id.map(DataId)
+                        .or_else(|| retail_surface_of(store, id, r.part, r.surface));
+                if !p.material.coverage && r.matter == pyreal_art_pack::gltf::SkinMatter::default()
+                {
+                    skins[k] = surface;
+                }
+                let mut made =
+                    surface.and_then(|sf| self.skin_surface(engine, store, sf, both, r.matter));
+                // An overlay drawing the surface is cut where it does not cover: a copy of the
+                // surface's material drawn as a cut-out, which no ray meets.
+                if p.material.coverage {
+                    made = made.and_then(|(m, f)| {
+                        let mut record = *engine.materials.material(m)?;
+                        record.flags |= flags::CUTOUT;
+                        record.alpha_cutoff = 0.0;
+                        let copy = engine.materials.add_material(record).ok()?;
+                        self.stats.materials += 1;
+                        Some((copy, f | flags::CUTOUT))
+                    });
+                }
+                if let (Some((m, f)), Some(sub), Some(d)) =
+                    (made, mesh.submeshes.get(k), draws.get_mut(k))
+                {
+                    *d = Some((m, pipeline_for(f, sub.sides)));
+                }
+            }
+        }
         let id = engine
             .scene
             .add_mesh(&engine.gpu, &mesh, |k| draws.get(k).copied().flatten())
             .ok()?;
         self.stats.pack_meshes += 1;
+        if skins.iter().any(Option::is_some) {
+            self.pack_skins.insert(id.0, (mesh.submeshes, skins, draws));
+        }
         Some(id)
     }
 
@@ -2733,12 +3222,14 @@ impl AssetLoader {
             let textures = [
                 slot(&keys[0], flags::HAS_BASE),
                 slot(&keys[1], flags::HAS_NORMAL),
-                crate::asset::material::NO_TEXTURE,
+                slot(&keys[4], flags::HAS_HEIGHT),
                 slot(&keys[2], flags::HAS_ROUGH_METAL),
                 slot(&keys[3], flags::HAS_OCCLUSION),
                 crate::asset::material::NO_TEXTURE,
             ];
-            let kind = if f & flags::FOLIAGE != 0 {
+            let kind = if let Some(m) = p.material.mirror {
+                SurfaceKind::of_mirror(m)
+            } else if f & flags::FOLIAGE != 0 {
                 SurfaceKind::Foliage
             } else {
                 SurfaceKind::Plain
@@ -2751,17 +3242,29 @@ impl AssetLoader {
             if p.material.emissive > 0.0 {
                 f |= flags::LUMINOUS;
             }
+            // Still water is drawn as a fountain's basin is.
+            if p.material.pool {
+                f |= flags::POOL;
+            }
             // A liquid that moves: its rainbow's seconds a turn, its swirl and its boil.
             let brew = p
                 .material
                 .brew
                 .map_or([0.0; 3], |b| [b.rainbow, b.swirl, b.boil]);
+            // A glow that blinks: the seconds of a blink, where it starts in it and its lit share.
+            let blink = p
+                .material
+                .blink
+                .filter(|_| p.material.brew.is_none() && p.material.emissive > 0.0);
             let views = views
                 | if p.material.brew.is_some() {
                     crate::asset::material::VIEWS_BREW
+                } else if blink.is_some() {
+                    crate::asset::material::VIEWS_BLINK
                 } else {
                     0
                 };
+            let brew = blink.map_or(brew, |b| [b.period, b.phase, b.on]);
             let record = MaterialRecord {
                 base_color: p.material.base_color,
                 emissive: [p.material.emissive, brew[0], brew[1], brew[2]],
@@ -2769,8 +3272,17 @@ impl AssetLoader {
                 flags: f,
                 kind: kind.index(),
                 roughness: p.material.roughness,
-                metal: p.material.metallic,
-                alpha_cutoff: p.material.alpha_cutoff.unwrap_or(0.5),
+                metal: if p.material.mirror.is_some() {
+                    1.0
+                } else {
+                    p.material.metallic
+                },
+                // An overlay with no cut of its own is cut by its coverage alone.
+                alpha_cutoff: p.material.alpha_cutoff.unwrap_or(if p.material.coverage {
+                    0.0
+                } else {
+                    0.5
+                }),
                 pad: views,
             };
             let material = engine.materials.add_material(record).ok();
@@ -2797,14 +3309,22 @@ impl AssetLoader {
             return 0;
         };
         let mut placed = Vec::new();
+        let scrolls = crate::asset::object::script_scroll(store, &setup);
         for (k, &g) in setup.parts.iter().enumerate() {
             let Some(gfx) = crate::asset::object::near_mesh(store, g) else {
                 continue;
             };
-            let Some(mesh) = self.mesh(engine, store, gfx, foliage) else {
+            let scroll = scrolls.get(k).copied().flatten();
+            let mesh = if scroll.is_some() {
+                self.scrolled_mesh(engine, store, gfx, scroll)
+            } else {
+                self.mesh(engine, store, gfx, foliage).inspect(|&mesh| {
+                    self.link_degrades(engine, store, mesh, gfx, foliage);
+                })
+            };
+            let Some(mesh) = mesh else {
                 continue;
             };
-            self.link_degrades(engine, store, mesh, gfx, foliage);
             let Some(p) = engine.particles.hosts[host].driver.part_array.parts.get(k) else {
                 continue;
             };
@@ -2858,6 +3378,15 @@ impl AssetLoader {
             [local.x, local.y],
             today,
         )
+    }
+
+    /// The look of the pack's local stand-in for static `id` placed in landblock `block` (as
+    /// `0xXXYY`, [`crate::pack::EnginePack::local_look`]), if there is one.
+    #[must_use]
+    pub fn local_look(&self, store: &RetailDatStore, id: DataId, block: u16) -> Option<usize> {
+        self.pack
+            .as_ref()?
+            .local_look(id, || self.print_of(Some(store), id), block)
     }
 
     /// The look of object `id` placed `local` (block metres) in block `(bx, by)` where the pack
@@ -2922,7 +3451,6 @@ impl AssetLoader {
             Some(lights) => self.place_dated_lamps(engine, &lights, &at, cell),
             None => self.place_lamps(engine, store, id, &at, cell),
         }
-        let animated = self.place_particles(engine, store, id, &at, cell);
         // A static with several looks takes one by where it stands.
         let look = look.unwrap_or_else(|| {
             self.pack.as_ref().map_or(0, |p| {
@@ -2933,6 +3461,12 @@ impl AssetLoader {
                 )
             })
         });
+        // The pack model drawn for it may bring its own fountain water.
+        let fountain = self.pack.as_ref().and_then(|p| {
+            p.model_for_look(id, || self.print_of(Some(store), id), look)
+                .and_then(|m| m.fountain.clone())
+        });
+        let animated = self.place_particles(engine, store, id, &at, cell, fountain.as_ref());
         if let Some((mesh, sway)) = self
             .pack
             .is_some()
@@ -2960,16 +3494,25 @@ impl AssetLoader {
         }
         let object = self.next_object;
         self.next_object += 1;
-        let parts = object_parts(store, id);
-        let wind = self.retail_wind(id, cell, &parts);
+        let parts = object_parts_scrolled(store, id);
+        let plain: Vec<_> = parts.iter().map(|(p, _)| *p).collect();
+        let wind = self.retail_wind(id, cell, &plain);
         let mut n = 0;
-        for part in parts {
-            let Some(mesh) = self.mesh(engine, store, part.gfxobj, foliage) else {
+        for (part, scroll) in parts {
+            let transform = at * part.transform;
+            let mesh = if scroll.is_some() {
+                self.scrolled_mesh(engine, store, part.gfxobj, scroll)
+            } else {
+                self.mesh(engine, store, part.gfxobj, foliage).map(|mesh| {
+                    let mesh =
+                        self.web_variant(engine, store, part.gfxobj, mesh, &transform, foliage);
+                    self.link_degrades(engine, store, mesh, part.gfxobj, foliage);
+                    mesh
+                })
+            };
+            let Some(mesh) = mesh else {
                 continue;
             };
-            let transform = at * part.transform;
-            let mesh = self.web_variant(engine, store, part.gfxobj, mesh, &transform, foliage);
-            self.link_degrades(engine, store, mesh, part.gfxobj, foliage);
             if self.add_instance(
                 engine,
                 Instance {
@@ -2986,6 +3529,21 @@ impl AssetLoader {
         }
         self.stats.instances += n;
         n
+    }
+
+    /// Part `gfxobj`'s near mesh with its chain linked, every level's pictures scrolling `scroll`
+    /// repeats a second ([`Dress::scrolling`]).
+    fn scrolled_mesh(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        gfxobj: DataId,
+        scroll: Option<[f32; 2]>,
+    ) -> Option<MeshId> {
+        let dress = Dress::scrolling(scroll);
+        let mesh = self.mesh_dressed(engine, store, gfxobj, &dress)?;
+        self.link_degrades_dressed(engine, store, mesh, gfxobj, false, &dress);
+        Some(mesh)
     }
 
     /// How much the wind moves retail object `id` drawn with its own `parts` in cell slot `cell`:
@@ -3262,15 +3820,99 @@ impl AssetLoader {
         made
     }
 
+    /// The pack's local material for room surface `surface` in landblock `block`, if it has one.
+    fn local_of(&self, store: &RetailDatStore, surface: DataId, block: u16) -> Option<usize> {
+        let t = self.surface_texture(store, surface)?;
+        self.pack
+            .as_ref()?
+            .pack
+            .local_material_for(t, block, || self.print_of(Some(store), t))
+    }
+
+    /// The world's room surface `surface` drawn with the pack's local material `local`.
+    fn local_material(
+        &mut self,
+        engine: &mut Engine,
+        store: &RetailDatStore,
+        surface: DataId,
+        two_sided: bool,
+        local: usize,
+    ) -> Option<(u32, u32)> {
+        let key = (surface.0, local, two_sided);
+        if let Some(m) = self.local_materials.get(&key) {
+            return *m;
+        }
+        let pack = self.pack.as_ref().map(|p| Arc::clone(&p.pack));
+        let made = pack.and_then(|pack| {
+            let s = decode::<Surface>(store, DbType::Surface, surface)?;
+            self.stats.pack_surfaces += 1;
+            let desc = describe_surface(
+                &s,
+                two_sided,
+                None,
+                &self.kinds,
+                crate::pack::maps_of(&pack, local),
+            );
+            self.add_material(engine, store, &desc)
+        });
+        self.local_materials.insert(key, made);
+        made
+    }
+
+    /// The pack's remade cell for room `d`, where its files build it as the entry was made for and
+    /// it holds a picture the entry hides, or the entry hides none.
+    fn remade(
+        &self,
+        store: &RetailDatStore,
+        d: &DecodedCell,
+    ) -> Option<pyreal_assets::art_pack::ManifestCell> {
+        let c = self.pack.as_ref()?.remade_cell(
+            DataId(d.id.0),
+            d.cell.environment,
+            d.cell.cell_struct,
+        )?;
+        (c.hide.is_empty()
+            || d.cell.surfaces.iter().any(|s| {
+                self.surface_texture(store, *s)
+                    .is_some_and(|t| c.hide.contains(&t))
+            }))
+        .then(|| c.clone())
+    }
+
     fn room_mesh(
         &mut self,
         engine: &mut Engine,
         store: &RetailDatStore,
         d: &DecodedCell,
     ) -> Option<MeshId> {
+        // The surfaces whose polygons a pack's remade cell draws in their place.
+        let hidden: Vec<u32> = self.remade(store, d).map_or_else(Vec::new, |c| {
+            d.cell
+                .surfaces
+                .iter()
+                .filter(|s| {
+                    self.surface_texture(store, **s)
+                        .is_some_and(|t| c.hide.contains(&t))
+                })
+                .map(|s| s.0)
+                .collect()
+        });
         let later = self.later_slots(store, d);
+        // The pack's local materials for the room's surfaces in its landblock, ahead of the rest.
+        let block = d.id.landblock().0;
+        let any_local = self
+            .pack
+            .as_ref()
+            .is_some_and(|p| p.pack.materials.iter().any(|m| m.blocks.contains(&block)));
+        let locals: Vec<Option<usize>> = d
+            .cell
+            .surfaces
+            .iter()
+            .map(|s| any_local.then(|| self.local_of(store, *s, block)).flatten())
+            .collect();
         // Classic Ground Coloring tints the pairs drawn tinted; the others are End of Retail's own.
         let classic = crate::ground_tint::coloring() == crate::ground_tint::GroundColoring::Classic;
+        let wear = room_wear(d);
         let key = (
             d.cell.environment.0,
             d.cell.cell_struct,
@@ -3280,17 +3922,28 @@ impl AssetLoader {
                 .map(|l| l.map_or(0, |l| l.surface.0))
                 .collect::<Vec<_>>(),
             classic && later.iter().any(|l| l.is_some_and(|l| l.tinted)),
+            hidden.clone(),
+            locals.clone(),
+            wear,
         );
         if let Some(m) = self.cell_meshes.get(&key) {
             return *m;
         }
-        let mesh = cell_mesh(&d.structure, &d.cell.surfaces);
+        let mut mesh = cell_mesh(d.structure(), &d.cell.surfaces);
+        crate::asset::mesh::wear(&mut mesh, wear);
         // A slot's End of Retail picture, by the world's surface (the mesh names surfaces).
         let by_surface: HashMap<u32, crate::later_rooms::LaterSlot> = d
             .cell
             .surfaces
             .iter()
             .zip(&later)
+            .filter_map(|(s, l)| Some((s.0, (*l)?)))
+            .collect();
+        let by_local: HashMap<u32, usize> = d
+            .cell
+            .surfaces
+            .iter()
+            .zip(&locals)
             .filter_map(|(s, l)| Some((s.0, (*l)?)))
             .collect();
         let made = (!mesh.indices.is_empty())
@@ -3300,7 +3953,14 @@ impl AssetLoader {
                     .iter()
                     .map(|s| {
                         let surface = s.surface?;
+                        if hidden.contains(&surface.0) {
+                            return None;
+                        }
                         let two_sided = s.sides == Sides::Both;
+                        if let Some(&i) = by_local.get(&surface.0) {
+                            let m = self.local_material(engine, store, surface, two_sided, i)?;
+                            return Some((m.0, pipeline_for(m.1, s.sides)));
+                        }
                         let m = match by_surface.get(&surface.0) {
                             Some(l) => self
                                 .later_material(
@@ -3372,21 +4032,79 @@ impl AssetLoader {
                 self.stats.instances += 1;
             }
         }
-        self.stats.cells += 1;
         let first = self.placed.len();
+        // A pack's model in place of the room's hidden polygons; its lamps light all of it.
+        if let Some(c) = self.remade(store, d) {
+            self.wearing = room_wear(d);
+            let made = self.pack_mesh(engine, Some(store), c.model, 0);
+            self.wearing = 0;
+            if let Some((mesh, _)) = made {
+                let top = engine
+                    .scene
+                    .mesh(mesh)
+                    .map(|m| at.transform_point3(m.center).z + m.radius);
+                let object = self.next_object;
+                self.next_object += 1;
+                if self.add_instance(
+                    engine,
+                    Instance {
+                        mesh,
+                        transform: at,
+                        previous: at,
+                        object,
+                        cell: slot,
+                        sway: 0,
+                    },
+                ) {
+                    self.stats.instances += 1;
+                    self.stats.remade_cells += 1;
+                }
+                if let (Some(top), Some(v)) = (top, &volume) {
+                    engine.cells.light_above(slot, top - v.max.z);
+                }
+            }
+        }
+        self.stats.cells += 1;
         self.fireboxes = fireboxes_of(
             d.cell
                 .static_objects
                 .iter()
                 .map(|o| (o.id, at_block * object_affine(&o.frame, 1.0))),
         );
+        #[allow(clippy::cast_possible_truncation)] // a cell id's high half is its landblock
+        let block = (d.cell.id.0 >> 16) as u16;
         for o in d.cell.static_objects.iter().filter(|o| o.id.0 != 0) {
             let placed = at_block * object_affine(&o.frame, 1.0);
-            self.place_object_in(engine, store, o.id, placed, false, slot);
+            // A cold fireplace lit burns another's fire, as the object about to be placed.
+            if let Some(h) =
+                crate::flames::lit_hearth(d.cell.id.0, o.id.0).filter(|_| self.lit_hearths)
+            {
+                self.place_lamps(
+                    engine,
+                    store,
+                    DataId(h.burns_as),
+                    &(placed * h.frame()),
+                    slot,
+                );
+            }
+            let look = self.local_look(store, o.id, block);
+            self.place_object_as(engine, store, o.id, placed, false, slot, look);
+            self.stats.cell_statics += 1;
+        }
+        // The objects a pack's remade cell holds besides the room's own.
+        for o in self.remade(store, d).map_or_else(Vec::new, |c| c.statics) {
+            let placed = at
+                * Affine3A::from_rotation_translation(
+                    glam::Quat::from_rotation_z(o.turn),
+                    Vec3::from(o.at),
+                );
+            let look = self.local_look(store, o.id, block);
+            self.place_object_as(engine, store, o.id, placed, false, slot, look);
             self.stats.cell_statics += 1;
         }
         self.fireboxes.clear();
-        // Furniture reaching past the room's walls is seen through the rooms it reaches too.
+        // Furniture and the pack's model (a chandelier under a ceiling cell) reaching past the
+        // room's walls are seen through the rooms they reach too.
         for &id in &self.placed[first..] {
             let Some((center, radius)) = engine.scene.instance(id).and_then(|i| {
                 let m = engine.scene.mesh(i.mesh)?;
@@ -3477,9 +4195,37 @@ pub(crate) fn translate_cuts(engine: &mut Engine, delta: Vec3) {
     }
 }
 
+/// Threads decoding the pictures of objects dressed off the frame ([`AssetLoader::defer_pictures`]).
+const PICTURE_THREADS: usize = 4;
+
+/// Decodes one picture off the frame.
+type PictureJob = Box<dyn FnOnce() -> Option<Arc<TexturePixels>> + Send + 'static>;
+
+/// A picture being decoded off the frame, its slot given out already.
+#[derive(Debug)]
+struct WaitingPicture {
+    slot: u32,
+    job: crate::jobs::Pending<Option<Arc<TexturePixels>>>,
+    /// The pack picture's name, noted as loaded once it is.
+    pack: Option<String>,
+}
+
+/// The pictures being decoded off the frame, and while an object is dressed that way, the store
+/// they are read from and the slots it waits for.
+#[derive(Debug, Default)]
+struct Pictures {
+    jobs: Option<crate::jobs::Jobs>,
+    store: Option<Arc<RetailDatStore>>,
+    waiting: std::collections::VecDeque<WaitingPicture>,
+    // ORDER-OK: looked up by slot.
+    slots: std::collections::HashSet<u32>,
+    ticket: Vec<u32>,
+}
+
 /// Dat pictures decoded ahead of need by the land's planner threads (decoding is most of what
-/// placing a block new to the journey costs), taken by the loader as it meets them. The planners
-/// skip what the loader has (it notes each picture it loads, and forgets what it frees).
+/// placing a block new to the journey costs), and a packed pack's model pictures read ahead, taken
+/// by the loader as it meets them. The planners skip what the loader has (it notes each picture it
+/// loads, and forgets what it frees).
 #[derive(Debug, Default)]
 pub struct Prefetch {
     // ORDER-OK: looked up by picture; iterated only to drop the old ones.
@@ -3488,6 +4234,19 @@ pub struct Prefetch {
     known: Mutex<std::collections::HashSet<(u32, bool)>>,
     /// Bumped at each switch of the square ([`Self::drop_unused`]).
     age: std::sync::atomic::AtomicU64,
+    /// The pack's model pictures read ahead from its packed file, where it reads them as drawn.
+    pack: Option<PackAhead>,
+}
+
+/// The pack's model pictures read ahead, by texture key ([`crate::pack::model_material`]).
+#[derive(Debug)]
+struct PackAhead {
+    pack: Arc<EnginePack>,
+    /// Each retail id's pack models, every look.
+    // ORDER-OK: looked up by id, never iterated.
+    models: HashMap<u32, Vec<usize>>,
+    ready: Mutex<HashMap<String, Held>>,
+    known: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A picture decoded ahead: the age it was decoded at, and its pixels.
@@ -3496,7 +4255,96 @@ type Held = (u64, Arc<TexturePixels>);
 /// Pictures held ready at most.
 const PREFETCH_HELD: usize = 256;
 
+/// Bytes of pack pictures held ready at most.
+const PACK_PREFETCH_BYTES: usize = 192 << 20;
+
 impl Prefetch {
+    /// A prefetch that also reads `pack`'s model pictures ahead, where it reads them as drawn.
+    #[must_use]
+    pub fn with_pack(pack: &Arc<EnginePack>) -> Self {
+        let images = &pack.pack.images;
+        let lazy = (0..images.len()).any(|i| images.is_packed(i));
+        let mut models: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, m) in pack.pack.models.iter().enumerate() {
+            models.entry(m.id.0).or_default().push(i);
+        }
+        Self {
+            pack: lazy.then(|| PackAhead {
+                pack: Arc::clone(pack),
+                models,
+                ready: Mutex::new(HashMap::new()),
+                known: Mutex::new(std::collections::HashSet::new()),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Reads the pictures of the pack's models for retail object `id` ahead, those not loaded or
+    /// held already.
+    fn pack_pictures(&self, id: u32) {
+        let Some(ahead) = &self.pack else {
+            return;
+        };
+        let Some(found) = ahead.models.get(&id) else {
+            return;
+        };
+        for &i in found {
+            let model = &ahead.pack.pack.models[i];
+            for p in model.lods.iter().flat_map(|l| &l.primitives) {
+                let (_, keys) = crate::pack::model_material(&p.material, model.foliage);
+                for key in keys.into_iter().flatten() {
+                    let TextureKey::Pack(name) = key else {
+                        continue;
+                    };
+                    let Ok(mut known) = ahead.known.lock() else {
+                        return;
+                    };
+                    if !known.insert(name.clone()) {
+                        continue;
+                    }
+                    drop(known);
+                    let held: usize = ahead
+                        .ready
+                        .lock()
+                        .map_or(usize::MAX, |r| r.values().map(|(_, p)| p.byte_size()).sum());
+                    let read = (held < PACK_PREFETCH_BYTES)
+                        .then(|| ahead.pack.pixels(&name))
+                        .flatten();
+                    match (read, ahead.ready.lock()) {
+                        (Some(px), Ok(mut ready)) => {
+                            let age = self.age.load(std::sync::atomic::Ordering::Relaxed);
+                            ready.insert(name, (age, Arc::new(px)));
+                        }
+                        // Too much held, or it will not read: the loader reads it itself.
+                        _ => {
+                            if let Ok(mut known) = ahead.known.lock() {
+                                known.remove(&name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes pack picture `name` when it was read ahead.
+    fn take_pack(&self, name: &str) -> Option<Arc<TexturePixels>> {
+        let ahead = self.pack.as_ref()?;
+        ahead.ready.lock().ok()?.remove(name).map(|r| r.1)
+    }
+
+    /// The loader has pack picture `name`, or (`false`) freed it.
+    fn note_pack(&self, name: &str, loaded: bool) {
+        let Some(Ok(mut known)) = self.pack.as_ref().map(|a| a.known.lock()) else {
+            return;
+        };
+        if loaded {
+            known.insert(name.to_owned());
+        } else {
+            known.remove(name);
+        }
+    }
+
     /// Decodes picture `id` ahead, unless it is loaded or held already; whether it did.
     pub fn decode(&self, store: &RetailDatStore, id: DataId, clip_map: bool) -> bool {
         let key = (id.0, clip_map);
@@ -3562,7 +4410,9 @@ impl Prefetch {
         }
         objects.extend(plan.scenery.iter().map(|s| s.0));
         for id in objects {
+            self.pack_pictures(id.0);
             for part in object_parts(store, id) {
+                self.pack_pictures(part.gfxobj.0);
                 let chain = degrade_chain(store, part.gfxobj);
                 let gfx = std::iter::once(part.gfxobj).chain(chain.iter().filter_map(|l| l.mesh));
                 for g in gfx {
@@ -3618,6 +4468,19 @@ impl Prefetch {
                 ready.remove(k);
             }
         }
+        drop(ready);
+        let Some(ahead) = &self.pack else {
+            return;
+        };
+        if let (Ok(mut ready), Ok(mut known)) = (ahead.ready.lock(), ahead.known.lock()) {
+            ready.retain(|name, (age, _)| {
+                let keep = *age + 2 > now;
+                if !keep {
+                    known.remove(name);
+                }
+                keep
+            });
+        }
     }
 
     /// Pictures held ready.
@@ -3647,8 +4510,8 @@ pub fn room_cell(d: &DecodedCell, origin: Vec3) -> Cell {
     let local = |v: &pyreal_assets::SwVertex| {
         at.transform_point3(Vec3::new(v.position.x, v.position.y, v.position.z))
     };
-    let vertices = &d.structure.vertex_array.vertices;
-    let volume = room_volume(&d.structure.cell_bsp, &at);
+    let vertices = &d.structure().vertex_array.vertices;
+    let volume = room_volume(&d.structure().cell_bsp, &at);
     // Portals face the room: its volume's middle, else its vertices'.
     #[allow(clippy::cast_precision_loss)]
     let center = match &volume {
@@ -3662,7 +4525,7 @@ pub fn room_cell(d: &DecodedCell, origin: Vec3) -> Cell {
         .portals
         .iter()
         .filter_map(|p| {
-            let poly = d.structure.polygons.get(usize::from(p.polygon_id))?;
+            let poly = d.structure().polygons.get(usize::from(p.polygon_id))?;
             let points: Vec<Vec3> = poly
                 .vertex_ids
                 .iter()
@@ -3679,6 +4542,7 @@ pub fn room_cell(d: &DecodedCell, origin: Vec3) -> Cell {
         volume,
         seen_outside: d.cell.flags & 1 != 0,
         reach: f32::INFINITY,
+        lit_above: 0.0,
     }
 }
 
@@ -4071,46 +4935,53 @@ impl Ground<'_> {
     }
 }
 
-impl GroundTextures for Ground<'_> {
-    fn ground(&mut self, terrain_type: u32) -> Option<(u32, f32, u32)> {
-        let kind = self.kind_of(terrain_type);
-        if let Some((slot, size)) = self.pack_ground(terrain_type) {
-            self.note_colour(terrain_type, |g| {
-                let pack = g.loader.pack.as_ref()?;
-                let ground =
-                    pyreal_assets::art_pack::Ground::Type(u8::try_from(terrain_type).ok()?);
-                let i = pack.ground_index(ground, false, g.ground_record(terrain_type).as_ref())?;
-                crate::pack::image_mean(&pack.pack.grounds.get(i)?.albedo, 0)
-            });
+impl Ground<'_> {
+    /// Terrain type `terrain_type` laid as `worn`, the type whose ground it wears
+    /// ([`crate::snowed::wears`]); its colour is noted only when laid as the region lays it.
+    fn laid(&mut self, terrain_type: u32, worn: u32) -> Option<(u32, f32, u32)> {
+        let as_laid = worn == crate::snowed::wears(self.region, terrain_type);
+        let kind = self.kind_of(worn);
+        if let Some((slot, size)) = self.pack_ground(worn) {
+            if as_laid {
+                self.note_colour(terrain_type, |g| {
+                    let pack = g.loader.pack.as_ref()?;
+                    let ground = pyreal_assets::art_pack::Ground::Type(u8::try_from(worn).ok()?);
+                    let i = pack.ground_index(ground, false, g.ground_record(worn).as_ref())?;
+                    crate::pack::image_mean(&pack.pack.grounds.get(i)?.albedo, 0)
+                });
+            }
             return Some((slot, -size, kind.index()));
         }
-        let (store, desc, later) =
-            ground_picture(self.store, self.region, self.later, terrain_type)?;
-        let tint = classic_tint(store, terrain_type, desc.tex_gid);
-        self.note_colour(terrain_type, |_| {
-            let source = TextureSource::new(store);
-            match tint {
-                Some(t) => {
-                    let px = source
-                        .decode_with(desc.tex_gid, |w, h, bgra| {
-                            crate::ground_tint::apply(t, w, h, bgra)
-                        })
-                        .ok()?;
-                    let texels = px.levels.first()?.as_chunks::<4>().0.iter();
-                    crate::asset::texture::mean_linear(texels.map(|p| [p[2], p[1], p[0], 255]), 0)
+        let (store, desc, later) = ground_picture(self.store, self.region, self.later, worn)?;
+        let tint = classic_tint(store, worn, desc.tex_gid);
+        if as_laid {
+            self.note_colour(terrain_type, |_| {
+                let source = TextureSource::new(store);
+                match tint {
+                    Some(t) => {
+                        let px = source
+                            .decode_with(desc.tex_gid, |w, h, bgra| {
+                                crate::ground_tint::apply(t, w, h, bgra)
+                            })
+                            .ok()?;
+                        let texels = px.levels.first()?.as_chunks::<4>().0.iter();
+                        crate::asset::texture::mean_linear(
+                            texels.map(|p| [p[2], p[1], p[0], 255]),
+                            0,
+                        )
+                    }
+                    None => source.average_linear(desc.tex_gid).ok(),
                 }
-                None => source.average_linear(desc.tex_gid).ok(),
-            }
-        });
-        let kind = self.kind_of(terrain_type);
+            });
+        }
         // The world's own objects may name an id the later files hold other pictures under.
-        if !later {
+        if !later && as_laid {
             self.loader.kinds.insert(desc.tex_gid, kind);
         }
         let key = match tint {
             Some(_) => TextureKey::ClassicGround {
                 id: desc.tex_gid,
-                terrain_type,
+                terrain_type: worn,
             },
             None if later => TextureKey::LaterGround { id: desc.tex_gid },
             None => TextureKey::Dat {
@@ -4129,6 +5000,15 @@ impl GroundTextures for Ground<'_> {
             crate::terrain::tiling_f32(desc.tex_tiling.max(crate::terrain::LEAST_GROUND_REPEATS)),
             kind.index(),
         ))
+    }
+}
+
+impl GroundTextures for Ground<'_> {
+    fn ground(&mut self, terrain_type: u32) -> Option<(u32, f32, u32)> {
+        self.laid(
+            terrain_type,
+            crate::snowed::wears(self.region, terrain_type),
+        )
     }
 
     fn alpha(&mut self, id: DataId) -> Option<u32> {
@@ -4275,6 +5155,7 @@ pub fn far_field_round(
     );
     let later = LaterGround::of(store);
     let mut colour = |terrain_type: u32| -> [u8; 4] {
+        let terrain_type = crate::snowed::wears(region, terrain_type);
         let picture = ground_picture(store, region, later.as_ref(), terrain_type).and_then(
             |(store, d, _)| {
                 let src = TextureSource::new(store);
@@ -4333,6 +5214,7 @@ pub fn set_far(
 
 /// Builds the far terrain `radius` blocks out around `area` (whose exact cells it leaves alone),
 /// its finest level drawn out to `first_range` metres; `smooth` draws it with Landscape Smoothing.
+/// The landmarks `rule` draws stand on their own ground ([`landmark_footings`]).
 #[allow(clippy::too_many_arguments)]
 pub fn load_far(
     engine: &mut Engine,
@@ -4343,10 +5225,55 @@ pub fn load_far(
     radius: i32,
     first_range: f32,
     smooth: bool,
+    rule: crate::landmarks::Rule,
 ) {
     let mut field = far_field(store, region, area, radius);
     field.smooth = smooth;
+    if rule != crate::landmarks::Rule::Off {
+        let scenery = crate::landmarks::Scenery::of(store);
+        let marks = landmark_footings(
+            store,
+            area,
+            area.center_block(),
+            radius,
+            rule,
+            &scenery,
+            &mut HashMap::new(),
+        );
+        field.pin_landmarks(marks, first_range);
+    }
     set_far(engine, loader, store, region, field, first_range);
+}
+
+/// Where the far landmarks `rule` draws as models stand round block `centre`, `radius` out past
+/// `area`'s square, in its render space, with how far each is drawn: what
+/// [`crate::far::FarField::pin_landmarks`] holds the ground up under.
+#[must_use]
+pub fn landmark_footings(
+    store: &RetailDatStore,
+    area: Area,
+    (cx, cy): (i32, i32),
+    radius: i32,
+    rule: crate::landmarks::Rule,
+    scenery: &crate::landmarks::Scenery,
+    sizes: &mut HashMap<u32, crate::landmarks::Sizing>,
+) -> Vec<(glam::Vec2, f32)> {
+    let mut out = Vec::new();
+    for bx in cx - radius..=cx + radius {
+        for by in cy - radius..=cy + radius {
+            if (bx - cx).abs().max((by - cy).abs()) <= area.radius {
+                continue;
+            }
+            let origin = area.block_origin(bx, by).truncate();
+            out.extend(
+                crate::landmarks::gather(store, (bx, by), rule, scenery, sizes)
+                    .into_iter()
+                    .filter(|m| m.kind == crate::landmarks::Kind::Model)
+                    .map(|m| (origin + m.at.translation.truncate(), m.reach)),
+            );
+        }
+    }
+    out
 }
 
 /// Each terrain type's ground picture for the far rings' grain, the road's last: its slot and
@@ -4418,6 +5345,18 @@ fn tinted_average(
     Some(sum.map(|s| u8::try_from(s / n).unwrap_or(u8::MAX)))
 }
 
+/// The height of lip sub-mesh `k` of `mesh`'s top over the model's zero: its highest vertex.
+fn lip_top(mesh: &crate::asset::mesh::MeshData, k: usize) -> Option<f32> {
+    let s = mesh.submeshes.get(k)?;
+    let first = s.first_index as usize;
+    mesh.indices
+        .get(first..first + s.index_count as usize)?
+        .iter()
+        .filter_map(|&i| mesh.vertices.get(i as usize))
+        .map(|v| v.position[2])
+        .reduce(f32::max)
+}
+
 /// A plain colour for ground the dats give no single picture (the older dats shift their
 /// ground's palette per cell).
 fn kind_colour(kind: SurfaceKind) -> [u8; 3] {
@@ -4473,9 +5412,9 @@ pub struct Planner {
     walls: HashMap<u32, Option<(glam::Vec2, glam::Vec2)>>,
     grounds: HashMap<u32, Option<f32>>,
     /// Landscape Smoothing: each block's drawn offset worked out, with its knobs and a memo of
-    /// the models' footprints.
+    /// the models' footprints and where they meet the ground.
     smooth: Option<pyreal_terrain::land::drawn::Knobs>,
-    footprints: HashMap<u32, Option<[f32; 4]>>,
+    footprints: crate::drawn::PinMemo,
     /// Ground kept as retail has it besides: under the falls modelled ahead of time.
     kept: Arc<Vec<pyreal_terrain::land::drawn::Pin>>,
 }
@@ -4512,6 +5451,9 @@ pub struct BlockPlan {
     pub info: Option<LandblockInfo>,
     /// Its rooms, and how many it promised that would not load.
     pub cells: Vec<DecodedCell>,
+    /// The ids of the rooms left out of `cells` as sealed off from outdoors, ascending; none in
+    /// a block planned whole ([`Planner::block_for`]).
+    pub sealed: Vec<pyreal_primitives::CellId>,
     pub cell_failures: u64,
     /// Its generated scenery: each object and where it stands in the block.
     pub scenery: Vec<(DataId, Affine3A)>,
@@ -4540,7 +5482,7 @@ impl Planner {
             walls: HashMap::new(),
             grounds: HashMap::new(),
             smooth: None,
-            footprints: HashMap::new(),
+            footprints: crate::drawn::PinMemo::default(),
             kept: Arc::default(),
         }
     }
@@ -4584,7 +5526,14 @@ impl Planner {
                 (*b, i)
             })
             .collect();
-        let mut pins = crate::drawn::pins(store, (bx, by), &infos, &mut self.footprints, knobs);
+        let mut pins = crate::drawn::pins(
+            store,
+            &self.table,
+            (bx, by),
+            &infos,
+            &mut self.footprints,
+            knobs,
+        );
         pins.extend(self.kept.iter().copied());
         let src = crate::drawn::Around {
             records: around,
@@ -4600,6 +5549,18 @@ impl Planner {
         store: &RetailDatStore,
         region: &Region,
         (bx, by): (i32, i32),
+    ) -> BlockPlan {
+        self.block_for(store, region, (bx, by), true)
+    }
+
+    /// [`Self::block`], leaving out the rooms sealed off from outdoors unless `whole`: a block
+    /// the player is not in has no use for its dungeon.
+    pub fn block_for(
+        &mut self,
+        store: &RetailDatStore,
+        region: &Region,
+        (bx, by): (i32, i32),
+        whole: bool,
     ) -> BlockPlan {
         let id = block_id(bx, by);
         let record = decode::<CellLandblock>(store, DbType::LandBlock, landblock_did(id));
@@ -4623,8 +5584,14 @@ impl Planner {
         }
         let info = decode::<LandblockInfo>(store, DbType::Lbi, lbi_did(id));
         let before = self.cells.stats;
-        let cells = self.cells.load_block(store, id);
+        let mut cells = self.cells.load_block(store, id);
         let after = self.cells.stats;
+        let sealed = match &info {
+            Some(info) if !whole => {
+                pyreal_world_data::env_cells::take_sealed_cells(id, &info.buildings, &mut cells)
+            }
+            _ => Vec::new(),
+        };
         let cell_failures = (after.missing + after.undecodable + after.no_environment)
             - (before.missing + before.undecodable + before.no_environment);
         let reaches = info
@@ -4697,6 +5664,7 @@ impl Planner {
                 .map(|o| {
                     let fp = *self
                         .footprints
+                        .footprints
                         .entry(o.id.0)
                         .or_insert_with(|| crate::drawn::footprint(store, o.id));
                     if !fp.is_some_and(crate::drawn::small_static) {
@@ -4748,6 +5716,7 @@ impl Planner {
             around,
             info,
             cells,
+            sealed,
             cell_failures,
             scenery,
             reaches,
@@ -5004,6 +5973,7 @@ pub fn place_landmark(
     } else {
         loader
             .dated_look(store, mark.id, block, local)
+            .or_else(|| loader.local_look(store, mark.id, block_id(block.0, block.1)))
             .or_else(|| loader.standing_look(mark.id, block, local))
     };
     loader.place_model(engine, store, mark.id, at, look);
@@ -5046,11 +6016,13 @@ impl AssetLoader {
             }
         }
         let object = self.next_object();
-        for part in object_parts(store, id) {
-            let Some(mesh) = self.mesh(engine, store, part.gfxobj, false) else {
+        for (part, scroll) in object_parts_scrolled(store, id) {
+            let Some(mesh) = self.scrolled_mesh(engine, store, part.gfxobj, scroll) else {
                 continue;
             };
-            self.link_degrades(engine, store, mesh, part.gfxobj, false);
+            // Past the loaded land nothing draws what a stand-in level holds the place of (a
+            // fall's water), so the level it stands in for is drawn from the start.
+            let mesh = engine.scene.stands_in_for(mesh).unwrap_or(mesh);
             self.add_instance(
                 engine,
                 Instance::at(mesh, at * part.transform, object, OUTSIDE),
@@ -5200,10 +6172,15 @@ pub fn load_cover(
                 .is_some_and(|i| !pack.pack.grounds[i].pebbles)
         };
         let types = (0u8..32)
-            .filter(|&t| bare(pyreal_assets::art_pack::Ground::Type(t), u32::from(t)))
+            .filter(|&t| {
+                let worn = crate::snowed::wears(region, u32::from(t));
+                u8::try_from(worn)
+                    .is_ok_and(|w| bare(pyreal_assets::art_pack::Ground::Type(w), worn))
+            })
             .fold(0u32, |m, t| m | 1 << t);
         let road = bare(pyreal_assets::art_pack::Ground::Road, ROAD_TERRAIN_TYPE);
         cover.keep_pebbles_off(types, road);
+        cover.set_snowed(crate::snowed::snowed_types(region));
         if let Some((slot, per_m)) = stone_picture(engine, loader, store, region) {
             cover.set_stone_picture(slot, per_m);
         }
@@ -5259,6 +6236,8 @@ fn pinned_ground(
         .position(|t| t.terrain_name.eq_ignore_ascii_case(name))
         .unwrap_or(fallback);
     let later = loader.later_ground(store);
+    let terrain_type = u32::try_from(terrain_type).ok()?;
+    // Its own ground, not the snow a winter region lays over it.
     let (slot, tiling, _) = Ground {
         loader,
         engine: &mut *engine,
@@ -5266,7 +6245,7 @@ fn pinned_ground(
         region,
         later: later.as_deref(),
     }
-    .ground(u32::try_from(terrain_type).ok()?)?;
+    .laid(terrain_type, terrain_type)?;
     let none = crate::asset::material::NO_TEXTURE;
     let companions = engine.materials.companions(slot).unwrap_or([none; 8]);
     for t in [slot, companions[0], companions[1]] {
@@ -5617,6 +6596,7 @@ pub fn place_statics_run(
             let o_at = Vec3::new(o_at.x, o_at.y, o_at.z);
             let dated = loader
                 .dated_look(store, o.id, plan.block, o_at)
+                .or_else(|| loader.local_look(store, o.id, block_id(plan.block.0, plan.block.1)))
                 .or_else(|| loader.bare_look(store, o.id, plan.land.as_ref(), o_at))
                 .or_else(|| loader.standing_look(o.id, plan.block, o_at));
             loader.place_object_as(
@@ -5649,6 +6629,8 @@ pub fn place_statics_run(
                 engine.cells.limit_reach(base | u32::from(c), reach);
             }
         }
+        // Its shell, its outside walls and roofs, takes the outside's stain (Wear Patterns).
+        loader.wearing = crate::asset::mesh::WEAR_OUTSIDE;
         loader.place_object(
             engine,
             store,
@@ -5656,7 +6638,21 @@ pub fn place_statics_run(
             at_block * object_affine(&b.frame, 1.0),
             false,
         );
+        loader.wearing = 0;
         loader.stats.buildings += 1;
+    }
+}
+
+/// Where a pack model's wear (`AssetLoader::wearing`) rides in its `pack_meshes` key's look.
+const WORN_LOOK_SHIFT: usize = 40;
+
+/// The Wear Patterns stain room `d` takes: a dungeon's where it is never seen from outside, else
+/// a building's rooms'.
+fn room_wear(d: &DecodedCell) -> u32 {
+    if d.cell.flags & 1 == 0 {
+        crate::asset::mesh::WEAR_DUNGEON
+    } else {
+        crate::asset::mesh::WEAR_INSIDE
     }
 }
 
@@ -5682,6 +6678,7 @@ pub fn place_scenery(
     for (gfxobj, local) in plan.scenery.get(range).unwrap_or_default() {
         let dated = loader
             .dated_look(store, *gfxobj, plan.block, local.translation.into())
+            .or_else(|| loader.local_look(store, *gfxobj, block_id(plan.block.0, plan.block.1)))
             .or_else(|| {
                 loader.bare_look(store, *gfxobj, plan.land.as_ref(), local.translation.into())
             })
@@ -5826,5 +6823,134 @@ mod tests {
         );
         loader.clear_world();
         assert!(loader.lumas.is_empty(), "cleared with the world");
+    }
+
+    /// A pack read as drawn has its models' pictures read ahead once each, taken by the loader,
+    /// and read ahead again once the loader frees them.
+    #[test]
+    fn a_packed_packs_model_pictures_are_read_ahead_once_until_freed() {
+        const PNG: [u8; 70] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 56, 145,
+            98, 244, 31, 0, 5, 180, 2, 94, 31, 58, 251, 203, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+        let gltf = r#"{"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+            "textures": [{"source": 0}], "images": [{"uri": "bark.png"}],
+            "buffers": [{"uri": "tri.bin", "byteLength": 36}],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}]}"#;
+        let bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, 0.0]
+            .iter()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        let files: HashMap<&str, Vec<u8>> = HashMap::from([
+            ("tree/lod0.gltf", gltf.as_bytes().to_vec()),
+            ("tree/tri.bin", bin),
+            ("tree/bark.png", PNG.to_vec()),
+        ]);
+        let manifest = "[pack]\nname = \"Test\"\nformat = 1\n[[model]]\nid = \"0x02000258\"\n\
+                        author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                        [[model.lod]]\nfile = \"tree/lod0.gltf\"\n";
+        let packed = pyreal_art_pack::packed::pack(
+            manifest,
+            &mut |p| files.get(p).cloned().ok_or_else(|| p.to_owned()),
+            pyreal_art_pack::packed::PLAIN,
+        )
+        .expect("it packs");
+        let file = Arc::new(
+            pyreal_art_pack::packed::PackedFile::from_storage("test.dat", Box::new(packed.bytes))
+                .expect("it opens"),
+        );
+        let pack = pyreal_art_pack::ArtPack::from_shared_packed(&file).expect("it opens");
+        assert!(pack.images.is_packed(0));
+        let prefetch = Prefetch::with_pack(&Arc::new(EnginePack::new(Arc::new(pack))));
+        let name = "image:0:colour";
+        prefetch.pack_pictures(0x0200_0258);
+        assert!(prefetch.take_pack(name).is_some(), "read ahead");
+        prefetch.note_pack(name, true);
+        prefetch.pack_pictures(0x0200_0258);
+        assert!(prefetch.take_pack(name).is_none(), "not again while loaded");
+        prefetch.note_pack(name, false);
+        prefetch.pack_pictures(0x0200_0258);
+        assert!(prefetch.take_pack(name).is_some(), "again once freed");
+    }
+
+    /// The pack's skin and matter memos and the older world's End of Retail memos let go of a
+    /// freed material or mesh, so a slot handed out again is never drawn as the old one.
+    #[test]
+    fn freed_slots_leave_every_memo_that_names_them() {
+        let mut loader = AssetLoader::default();
+        loader.made_of.insert((1, None, None, 0), Some((5, 0)));
+        loader.made_of.insert((2, None, None, 0), Some((6, 0)));
+        loader
+            .later_materials
+            .insert((1, 1, false, false), Some((5, 0)));
+        loader
+            .later_model_materials
+            .insert((1, false, None), Some((5, 0)));
+        loader.later_model_meshes.insert((1, 0), Some(MeshId(70)));
+        loader.skin_draws.insert(
+            0,
+            vec![
+                Some((6, PipelineKind::Opaque)),
+                Some((5, PipelineKind::Opaque)),
+            ],
+        );
+        loader
+            .skin_draws
+            .insert(1, vec![Some((6, PipelineKind::Opaque)), None]);
+        let none = std::collections::HashSet::new();
+        loader.forget(
+            &std::iter::once(70).collect(),
+            &std::iter::once(5).collect(),
+            &none,
+        );
+        assert_eq!(
+            loader.made_of.len(),
+            1,
+            "only the freed material's entry goes"
+        );
+        assert!(loader.later_materials.is_empty());
+        assert!(loader.later_model_materials.is_empty());
+        assert!(loader.later_model_meshes.is_empty());
+        assert!(
+            !loader.skin_draws.contains_key(&0),
+            "a body drawing it is made again"
+        );
+        assert!(loader.skin_draws.contains_key(&1));
+    }
+
+    /// A server's object is drawn as the pack's local stand-in in that stand-in's landblocks
+    /// alone, and as the files' own elsewhere or where its landblock isn't known.
+    #[test]
+    fn a_server_object_takes_its_local_stand_in_in_its_landblock() {
+        let store = RetailDatStore::empty().expect("an empty store");
+        let id = DataId(0x0200_19F0);
+        let mut sign = crate::pack::tests::leaning_trunk(0.0, 0.5);
+        sign.id = id;
+        sign.blocks = vec![0x0007];
+        let loader = AssetLoader::with_pack(EnginePack::new(Arc::new(pyreal_art_pack::ArtPack {
+            models: vec![sign],
+            ..pyreal_art_pack::ArtPack::default()
+        })));
+        let look = loader
+            .object_look(&store, id, 3, Some(0x0007))
+            .expect("a pack");
+        let pack = loader.pack.as_ref().expect("a pack");
+        assert!(
+            pack.model_for_look(id, || None, look).is_some(),
+            "the sign in 0x0007"
+        );
+        for block in [Some(0xA9B4), None] {
+            let look = loader.object_look(&store, id, 3, block).expect("a pack");
+            assert!(
+                pack.model_for_look(id, || None, look).is_none(),
+                "retail's sign"
+            );
+        }
     }
 }

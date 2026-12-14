@@ -34,6 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod ghosts;
 mod physics_setup;
 
 use pyreal_client_model::World;
@@ -94,6 +95,13 @@ pub struct ObjectStats {
     pub stale_instances: u64,
     /// `0xF747`.
     pub removes: u64,
+    /// Objects taken out because the server answered that it does not hold them.
+    pub ghosts_gone: u64,
+    /// Objects taken out because they had been out of the server's view long enough for it to
+    /// have forgotten them.
+    pub ghosts_forgotten: u64,
+    /// Quiet monsters asked after.
+    pub ghost_asks: u64,
     /// `0xF748` accepted by the position gate and not rolled back for an older teleport stamp.
     pub position_updates: u64,
     /// `0xF748`s that took an object **out of a container** -- it had neither a
@@ -688,9 +696,13 @@ pub struct ObjectStream {
     pub stats: ObjectStats,
     /// The physics bodies of the same objects; see [`crate::object_physics`].
     pub physics: crate::object_physics::ObjectPhysics,
+    /// What is watched to find the objects the server no longer holds.
+    ghosts: ghosts::Watch,
     /// The numbering the server's motion commands arrive in: the world files', as the client of
     /// their day numbered its messages. The final numbering without a store.
     command_numbering: pyreal_world_data::command_numbering::CommandNumbering,
+    /// The character's backup, recorded here as it leaves, before the world is cleared.
+    pub backup: crate::character_backup::Writer,
 }
 
 /// Calls accepted for the local body. This is a Rust ownership seam, not a new wire message.
@@ -761,7 +773,9 @@ impl ObjectStream {
             use_position_from_server: false,
             stats: ObjectStats::default(),
             physics: crate::object_physics::ObjectPhysics::new(),
+            ghosts: ghosts::Watch::default(),
             command_numbering: pyreal_world_data::command_numbering::CommandNumbering::Final,
+            backup: crate::character_backup::Writer::default(),
         }
     }
 
@@ -986,6 +1000,7 @@ impl ObjectStream {
             }
         }
         self.publish_physics_cells(world);
+        self.watch_server_view(now.0, world);
     }
 
     /// One publication seam for loaded cells and the object's has-cell flag: immediately after registration
@@ -1096,6 +1111,40 @@ impl ObjectStream {
     #[must_use]
     pub fn presence(&self, id: ObjectId) -> Option<&Presence> {
         self.presences.get(&id)
+    }
+
+    /// Whether server object `id` is out of the world: the server placed it in the world, but it
+    /// stands in no cell now (its cell was let go and it waits for it to come back, its block is
+    /// not whole yet, or its body has not entered yet), so it is not drawn. An object a holder
+    /// carries goes with its holder. The player is never out of it here, nor is anything the
+    /// player holds or anything in a container.
+    ///
+    /// The cell is the one the object's body was last published in
+    /// ([`Self::publish_physics_cells`], and every release of a cell), which is the cell the draw
+    /// asks of the body (`WorldState::object_draw_cell`): so a frame hook, run before the frame's
+    /// object sync, reads what the last frame drew.
+    #[must_use]
+    pub fn out_of_world(&self, id: ObjectId) -> bool {
+        let mut id = id;
+        for _ in 0..=self.presences.len() {
+            if self.world.player == Some(id) {
+                return false;
+            }
+            let Some(p) = self.world.physics(id) else {
+                return false;
+            };
+            match p.parent {
+                Some((holder, _)) => id = holder,
+                None => {
+                    return p.cell.is_none()
+                        && self
+                            .presences
+                            .get(&id)
+                            .is_some_and(|e| e.position.is_some());
+                }
+            }
+        }
+        false
     }
 
     /// The whole physics state word, from the one place
@@ -1257,6 +1306,7 @@ impl ObjectStream {
                 }
                 self.presences.remove(&id);
                 self.position_entries.remove(&id);
+                self.ghosts.forget(id);
                 self.created.retain(|created| *created != id);
                 self.appearance_changed.retain(|changed| *changed != id);
                 self.physics.retire(id);
@@ -1356,7 +1406,14 @@ impl ObjectStream {
         );
         self.apply_notice_projection(notices, dispatch.is_none());
         let mut session = session;
+        match dispatch.as_mut() {
+            Some(callback) => self.take_out_ghosts(now.0, Some(&mut **callback)),
+            None => self.take_out_ghosts(now.0, None),
+        }
         self.retire_session_instances(session.as_deref_mut());
+        if let Some(session) = session.as_deref_mut() {
+            self.ask_after_quiet_monsters(now.0, session);
+        }
         // The other half of the object-maintenance deadline pass:
         // the **null placeholders** that hold WorldObjects blobs parked on objects the client does
         // not have. Queuing a blob creates a null placeholder and schedules its destruction
@@ -1711,6 +1768,7 @@ impl ObjectStream {
             }
             SessionEvent::WorldObject { opcode, body } => {
                 self.world_view(*opcode, body, now, arrived, dispatch);
+                self.heard_of(body, now.0);
             }
             // Ending the character session tears the whole object model down with the session.
             //
@@ -1726,6 +1784,16 @@ impl ObjectStream {
                 SessionState::CharacterSelect | SessionState::Disconnected(_),
             )
             | SessionEvent::LoggedOff => {
+                use crate::character_backup::Left;
+                let left = match e {
+                    SessionEvent::WorldReset => Left::NextCharacter,
+                    SessionEvent::LoggedOff => Left::LoggedOff,
+                    SessionEvent::StateChanged(SessionState::CharacterSelect) => {
+                        Left::CharacterSelect
+                    }
+                    _ => Left::Disconnected,
+                };
+                self.backup.leave(&self.world, left);
                 self.reset();
             }
             _ => {}
@@ -1749,6 +1817,8 @@ impl ObjectStream {
                     self.stats.unhandled += 1;
                     return;
                 };
+                // Sent again, it is at full health until the world says otherwise.
+                self.world.healths.forget(m.0.id);
                 self.create(&m.0, false, now, arrived, dispatch);
             }
             Opcode::ITEM_UPDATE_OBJECT => {
@@ -2018,6 +2088,8 @@ impl ObjectStream {
             notices.0.push(notice);
         };
         let mut requests = pyreal_client_model::RecordingRequests::default();
+        let traced = (crate::trace::items() && p.wdesc.stack_size.is_some())
+            .then(|| crate::trace::item(&self.world, id));
         let r = if recreate {
             self.world
                 .recreate_with_dispatch(p, ServerTime(now.0), &mut callback)
@@ -2031,6 +2103,16 @@ impl ObjectStream {
         };
         self.pending_requests.extend(requests.0);
         self.apply_notice_projection(notices, queue_ui);
+        if let Some(before) = traced {
+            tracing::debug!(
+                target: crate::trace::ITEMS,
+                "{} instance={instance} stack={:?} in={:#010x} on {before}: {r:?}, now {}",
+                if recreate { "0xF7DB" } else { "0xF745" },
+                p.wdesc.stack_size,
+                p.wdesc.container_id.unwrap_or_default().0,
+                crate::trace::item(&self.world, id),
+            );
+        }
         match r {
             Ok(_) => {
                 if recreate {
@@ -3027,6 +3109,8 @@ impl ObjectStream {
     /// The whole session's end, with no link left: everything [`Self::reset`] clears, whether or
     /// not the tables hold anything, so nothing written between two characters outlives them.
     pub fn end_session(&mut self) {
+        self.backup
+            .leave(&self.world, crate::character_backup::Left::SessionEnded);
         self.pending_requests.clear();
         self.clear_session();
     }
@@ -3043,6 +3127,7 @@ impl ObjectStream {
         self.session_deleted.clear();
         self.session_physics_deleted.clear();
         self.position_entries.clear();
+        self.ghosts.clear();
         // A sound event for an object the session just tore down has nothing to play
         // on and nothing to play it at, so it goes with the tables it named.
         self.sound_events.clear();
@@ -3072,6 +3157,8 @@ impl ObjectStream {
         fresh.world_rules = std::mem::take(&mut self.world.world_rules);
         // So is what its server offered beyond the retail messages.
         fresh.crafting.recipes_offered = self.world.crafting.recipes_offered;
+        // The server is the session's, not the character's.
+        fresh.server_feed.dreamweave = self.world.server_feed.dreamweave;
         // The kept assessments are written by the runtime once the character has gone.
         self.world.close_kept_appraisals();
         fresh.appraisal.kept = std::mem::take(&mut self.world.appraisal.kept);

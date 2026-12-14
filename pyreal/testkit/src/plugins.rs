@@ -163,6 +163,8 @@ pub struct ScriptedPlaces {
     /// Real floors and walls (a dungeon from the retail data): where a body may stand, the walking
     /// routes, and the sight lines, in place of the case's walls.
     pub geometry: Option<GeometryRef>,
+    /// The objects out of the world: held by id, but standing in no cell, so not drawn.
+    pub out_of_world: std::collections::BTreeSet<u32>,
 }
 
 /// Floors and walls the scripted world reads from somewhere real: the retail data's.
@@ -280,6 +282,10 @@ impl Places for ScriptedPlaces {
 
     fn object(&self, id: ObjectId) -> Option<Position> {
         self.objects.get(&id.0).copied()
+    }
+
+    fn out_of_world(&self, id: ObjectId) -> bool {
+        self.out_of_world.contains(&id.0)
     }
 
     fn autorun(&self) -> bool {
@@ -1845,6 +1851,17 @@ impl PluginRun {
         self.frame();
     }
 
+    /// Object `id` leaves the world while the client still holds it (its cell let go), or, with
+    /// `out` false, stands in it again.
+    pub fn out_of_world(&mut self, id: u32, out: bool) {
+        if out {
+            self.places.out_of_world.insert(id);
+        } else {
+            self.places.out_of_world.remove(&id);
+        }
+        self.frame();
+    }
+
     /// The server sends `events` now: they are applied as a frame applies them, then a frame runs.
     pub fn server_says(&mut self, events: &[SessionEvent]) {
         self.apply(events);
@@ -1862,7 +1879,7 @@ impl PluginRun {
         ))]);
     }
 
-    /// The automation statuses the client sent (`0xF7FD`), oldest first: each whether the player
+    /// The automation statuses the client sent (`Py_AutomationStatus`), oldest first: each whether the player
     /// was at the keyboard and the feature keys running.
     #[must_use]
     pub fn automation_statuses(&self) -> Vec<(bool, Vec<String>)> {
@@ -1943,6 +1960,16 @@ impl PluginRun {
     #[must_use]
     pub fn trade(&self) -> Option<&crate::scripted_trade::ScriptedTrade> {
         self.trade.as_ref()
+    }
+
+    /// The player `partner` opens a trade with the character.
+    pub fn partner_opens(&mut self, partner: u32) {
+        let events = self
+            .trade
+            .as_mut()
+            .map(|t| t.partner_opens(partner))
+            .unwrap_or_default();
+        self.server_says(&events);
     }
 
     /// The trade partner puts `items` in: they come into the world as the partner's.
@@ -2226,6 +2253,7 @@ impl PluginRun {
                 level: current,
                 effective: current,
                 vitae: 0,
+                formula: Default::default(),
             });
         }
         self.frame();
@@ -2820,6 +2848,8 @@ impl PluginRun {
         self.frames_since += 1;
         self.frames += 1;
         self.now = self.frame_at(self.frames_since);
+        // The HUD's clock, which an enchantment's time left is counted by.
+        self.hud.now = LocalTime(self.now);
     }
 
     fn frame_at(&self, n: u64) -> f64 {
@@ -2937,6 +2967,7 @@ impl PluginRun {
                 self.interaction.set_extensions(names.clone());
             }
         }
+        self.hud.now = LocalTime(self.now);
         let chat = self.hud.apply_events_with_combat_mode_handler(
             events,
             &mut self.objects.world,

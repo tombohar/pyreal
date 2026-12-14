@@ -59,7 +59,16 @@ const ENVIRONMENT_SPACE: u32 = 0x0D00_0000;
 pub struct DecodedCell {
     pub id: CellId,
     pub cell: EnvCell,
-    pub structure: CellStruct,
+    /// The environment shared by every cell of its shape, not copied per cell.
+    environment: Arc<Environment>,
+}
+
+impl DecodedCell {
+    /// The cell structure, checked in range when the cell was loaded.
+    #[must_use]
+    pub fn structure(&self) -> &CellStruct {
+        &self.environment.cells[self.cell.cell_struct as usize]
+    }
 }
 
 /// What one block's worth of loading did. Counted, and **asserted on** by the tests.
@@ -181,15 +190,13 @@ impl EnvCellLoader {
         let env = self
             .environment(store, cell.environment)
             .ok_or(CellMiss::NoEnvironment)?;
-        let structure = env
-            .cells
-            .get(cell.cell_struct as usize)
-            .cloned()
-            .ok_or(CellMiss::NoEnvironment)?;
+        if env.cells.get(cell.cell_struct as usize).is_none() {
+            return Err(CellMiss::NoEnvironment);
+        }
         Ok(DecodedCell {
             id: CellId(id.0),
             cell,
-            structure,
+            environment: env,
         })
     }
 
@@ -254,6 +261,33 @@ pub fn building_cells(
             seen.into_iter().map(CellId).collect()
         })
         .collect()
+}
+
+/// Takes out of `cells`, a block's decoded cells, those sealed off from outdoors: cells that see
+/// no outside and that no building leads to, as a dungeon's are. Nothing outside such a cell can
+/// see into it or walk into it, so only a block the player is in has a use for them. Returns the
+/// ids taken, ascending.
+pub fn take_sealed_cells(
+    block: u16,
+    buildings: &[pyreal_assets::world::BuildInfo],
+    cells: &mut Vec<DecodedCell>,
+) -> Vec<CellId> {
+    let reached: std::collections::BTreeSet<u32> = building_cells(block, buildings, cells)
+        .into_iter()
+        .flatten()
+        .map(|c| c.0)
+        .collect();
+    let mut sealed = Vec::new();
+    cells.retain(|d| {
+        let open = d.cell.flags & 1 != 0 || reached.contains(&d.id.0);
+        if !open {
+            sealed.push(d.id);
+        }
+        open
+    });
+    cells.shrink_to_fit();
+    sealed.sort_unstable_by_key(|c| c.0);
+    sealed
 }
 
 /// The vertex positions a polygon names, from its container's own vertex array.
@@ -348,7 +382,7 @@ pub fn gfxobj_physics_bsp(g: &GfxObj) -> Option<BspTree> {
 /// that face up, at no steeper than a floor a body stands on, in id order.
 #[must_use]
 pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
-    let cs = &d.structure;
+    let cs = d.structure();
     let mut out: Vec<u32> = cs
         .polygons
         .iter()
@@ -377,6 +411,57 @@ pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
     out
 }
 
+/// One decoded cell as a dungeon map is drawn from it ([`pyreal_physics::DungeonCell`]): its
+/// portals' cells and visible cells as the cell stores them, its drawn polygons with the portal
+/// tag its cell struct's portal list gives them and the surface each front shows, and its
+/// collision polygons.
+#[must_use]
+pub fn dungeon_cell(d: &DecodedCell) -> pyreal_physics::DungeonCell {
+    let cs = d.structure();
+    let drawn = cs
+        .polygons
+        .iter()
+        .map(|p| pyreal_physics::DrawnPolygon {
+            vertices: vertices(&cs.vertex_array, p),
+            portal: cs
+                .portals
+                .iter()
+                .any(|&k| i32::from(k) == i32::from(p.poly_id)),
+            surface: d.cell.surfaces.get(usize::from(p.pos_surface)).map(|s| s.0),
+        })
+        .collect();
+    pyreal_physics::DungeonCell {
+        id: d.id,
+        frame: d.cell.frame,
+        portals: d
+            .cell
+            .portals
+            .iter()
+            .map(|p| {
+                if p.other_cell_id == 0xFFFF_FFFF {
+                    0xFFFF
+                } else {
+                    (p.other_cell_id & 0xFFFF) as u16
+                }
+            })
+            .collect(),
+        visible: d.cell.visible_cells.clone(),
+        drawn,
+        physics: cs
+            .physics_polygons
+            .iter()
+            .map(|p| vertices(&cs.vertex_array, p))
+            .collect(),
+        static_objects: d
+            .cell
+            .static_objects
+            .iter()
+            .filter(|o| o.id != DataId(0))
+            .map(|o| (o.id, o.frame))
+            .collect(),
+    }
+}
+
 /// One decoded cell as [`pyreal_physics::LandSource`] wants it.
 ///
 /// Three details of the cell's serialized layout are load-bearing:
@@ -389,7 +474,7 @@ pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
 ///   (resolved to `polygons + id`), not the polygon's stored `poly_id`.
 #[must_use]
 pub fn physics_geometry(d: &DecodedCell) -> EnvCellGeometry {
-    let cs = &d.structure;
+    let cs = d.structure();
     let block = d.id.0 & 0xFFFF_0000;
     let portals = cell_portals(d);
 
@@ -442,7 +527,7 @@ pub fn physics_geometry(d: &DecodedCell) -> EnvCellGeometry {
 /// A cell's portals in physics shape: [`physics_geometry`]'s, shared with the static
 /// cross-cell search's lighter cells.
 fn cell_portals(d: &DecodedCell) -> Vec<CellPortal> {
-    let cs = &d.structure;
+    let cs = d.structure();
     let block = d.id.0 & 0xFFFF_0000;
     d.cell
         .portals
@@ -652,8 +737,9 @@ impl<'a> BlockCellSource<'a> {
                 let cell_bsp = memo
                     .entry((d.cell.environment, d.cell.cell_struct))
                     .or_insert_with(|| {
-                        (!d.structure.cell_bsp.nodes.is_empty())
-                            .then(|| Arc::new(convert_bsp(&d.structure.cell_bsp, Vec::new(), &[])))
+                        (!d.structure().cell_bsp.nodes.is_empty()).then(|| {
+                            Arc::new(convert_bsp(&d.structure().cell_bsp, Vec::new(), &[]))
+                        })
                     })
                     .clone();
                 (d.id.0, Arc::new(registration_geometry(d, cell_bsp)))
@@ -1170,11 +1256,23 @@ fn load_static_geometry(
             .and_then(|b| Setup::decode_payload_in(store.era_of(id), id, &b).ok())
             .map(|s| crate::setup::setup_geometry(&s))
     }?;
-    Some(Arc::new(
-        drawn_trunk(id.0)
-            .and_then(|t| with_drawn_trunk(&g, t))
-            .unwrap_or(g),
-    ))
+    let caps = crate::camera_caps::camera_caps(store, id, &g);
+    Some(Arc::new(with_drawn_shapes(g, drawn_trunk(id.0), caps)))
+}
+
+/// `g` with what is drawn added: the camera's `caps`, and the drawn trunk unless there are caps,
+/// as a giant mushroom keeps retail's stem.
+fn with_drawn_shapes(
+    g: SetupGeometry,
+    trunk: Option<DrawnTrunk>,
+    caps: Vec<pyreal_physics::geom::CylSphere>,
+) -> SetupGeometry {
+    let mut g = match trunk {
+        Some(t) if caps.is_empty() => with_drawn_trunk(&g, t).unwrap_or(g),
+        _ => g,
+    };
+    g.camera_cyl_spheres = caps;
+    g
 }
 
 #[cfg(test)]
@@ -1214,6 +1312,35 @@ mod tests {
         assert_eq!(
             again.len(),
             EnvCellLoader::new().load_block(&store, first[0]).len()
+        );
+    }
+
+    /// A dungeon's cells built on one structure read that structure from their shared
+    /// environment instead of each holding a copy. Fixture: the 0x019E dungeon.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn cells_of_one_shape_share_its_structure() {
+        let store = pyreal_dat::testing::open_store().expect("the retail dats");
+        let cells = EnvCellLoader::new().load_block(&store, 0x019E);
+        let mut seen: HashMap<(DataId, u16), *const CellStruct> = HashMap::new();
+        let mut shared = 0;
+        for d in &cells {
+            let key = (d.cell.environment, d.cell.cell_struct);
+            let at: *const CellStruct = d.structure();
+            if let Some(&first) = seen.get(&key) {
+                assert_eq!(first, at, "cell {:08X}", d.id.0);
+                shared += 1;
+            } else {
+                seen.insert(key, at);
+            }
+        }
+        assert!(
+            shared > cells.len() / 2,
+            "{shared} of {} cells share",
+            cells.len()
         );
     }
 
@@ -1451,6 +1578,138 @@ mod tests {
                 .all(|p| (p.x - 103.42).abs() < 0.05 && (p.y - 101.01).abs() < 0.05),
             "{crease:?}"
         );
+    }
+
+    /// Where a 0.3 m eye swept from `from` to `to` ends past a static `thing` at block-local
+    /// (101, 100) on flat ground (z 20), by the camera's sweep or by the plain one.
+    fn eye_past(thing: SetupGeometry, from: Vec3, to: Vec3, camera: bool) -> Vec3 {
+        use pyreal_physics::StaticLandSource;
+        use pyreal_primitives::{LandblockId, Quat};
+        let mut land = StaticLandSource::linear();
+        land.add_flat_block(LandblockId::new(0xA9, 0xB4), 10);
+        let mut w = PhysicsWorld::new(Arc::new(land));
+        let cell_of = |at: Vec3| {
+            let mut cell = LandblockId(0xA9B4).cell(1);
+            let mut local = at;
+            assert!(pyreal_physics::landdefs::adjust_to_outside(
+                &mut cell, &mut local
+            ));
+            cell
+        };
+        let at = Vec3::new(101.0, 100.0, 20.0);
+        let t = w.create(ObjectId(0), Arc::new(thing), false);
+        w.enter_cell(t, cell_of(at));
+        if let Some(o) = w.get_mut(t) {
+            o.set_frame(Frame::new(at, Quat::IDENTITY));
+            o.position = Position::new(cell_of(at), Frame::new(at, Quat::IDENTITY));
+        }
+        w.calc_cross_cells_static(t);
+        let me = w.create(ObjectId(1), Arc::new(SetupGeometry::default()), true);
+        let cell = cell_of(from);
+        w.enter_cell(me, cell);
+        let (a, b) = (
+            Position::new(cell, Frame::new(from, Quat::IDENTITY)),
+            Position::new(cell, Frame::new(to, Quat::IDENTITY)),
+        );
+        let sphere = Sphere::new(Vec3::ZERO, pyreal_physics::globals::VIEWER_SPHERE_RADIUS);
+        let state = pyreal_physics::globals::VIEWER_OBJECT_INFO_STATE;
+        let swept = if camera {
+            w.sweep_camera(me, state, sphere, cell, &a, &b)
+        } else {
+            w.sweep_sphere(me, state, sphere, cell, &a, &b)
+        };
+        swept
+            .expect("the sweep runs")
+            .sphere_path
+            .curr_pos
+            .frame
+            .origin
+    }
+
+    // Oracle: the retail portal dat's setup 0x02000B3A (giant mushroom): one stem cylinder
+    // 0.619 m round, and a cap drawn 4.76 to 7.36 m up and up to 3.97 m out with no collision. The
+    // pack's stem (0.4.x-0.5.7, trees/0x02000B3A) is 0.92 m round at its foot.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_giant_mushrooms_cap_stops_the_camera_and_bodies_walk_as_in_retail() {
+        let store = pyreal_dat::testing::open_store().unwrap_or_else(|| {
+            panic!(
+                "the retail dats are this test's oracle and they are not under {} -- \
+                 set PYREAL_TEST_DAT_DIR",
+                pyreal_dat::testing::dat_dir().display()
+            )
+        });
+        let id = DataId(0x0200_0B3A);
+        let mut stats = crate::setup::SetupPartStats::default();
+        let retail = static_geometry(&store, id, &mut stats).expect("the mushroom");
+        let g =
+            (*load_static_geometry(&store, id, true, &mut stats).expect("the mushroom")).clone();
+        // Bodies meet retail's stem alone, though the pack draws it wider (0.92 m at its foot).
+        assert_eq!(g.cyl_spheres, retail.cyl_spheres);
+        let wide = DrawnTrunk {
+            bands: [
+                (0.0, 0.0, 0.92),
+                (0.0, 0.0, 0.81),
+                (0.0, 0.0, 0.75),
+                (0.0, 0.0, 0.68),
+            ],
+        };
+        assert!(
+            with_drawn_trunk(&retail, wide).is_some(),
+            "it would add bands"
+        );
+        let drawn = with_drawn_shapes(retail.clone(), Some(wide), g.camera_cyl_spheres.clone());
+        assert!(drawn.added_cyl_spheres.is_empty() && drawn.cyl_spheres == retail.cyl_spheres);
+        assert!((g.cyl_spheres[0].radius - 0.619).abs() < 1e-3);
+        assert!(g.added_cyl_spheres.is_empty() && retail.camera_cyl_spheres.is_empty());
+        // The camera meets the cap, cut into bands from its rim to its top.
+        let caps = &g.camera_cyl_spheres;
+        assert!(
+            (2..=crate::camera_caps::MAX_BANDS).contains(&caps.len()),
+            "{caps:?}"
+        );
+        let bottom = caps
+            .iter()
+            .map(|c| c.low_pt.z)
+            .fold(f32::INFINITY, f32::min);
+        let top = caps
+            .iter()
+            .map(|c| c.low_pt.z + c.height)
+            .fold(0.0, f32::max);
+        let widest = caps.iter().map(|c| c.radius).fold(0.0, f32::max);
+        assert!(
+            (bottom - 4.76).abs() < 0.05 && (top - 7.36).abs() < 0.05,
+            "{caps:?}"
+        );
+        assert!(widest > 3.6 && widest < 4.0, "{caps:?}");
+
+        // A camera pulled up past the stem from a pivot 1.5 m over a player 2 m from it stops
+        // under the cap; a line of sight goes on through it.
+        let (from, to) = (Vec3::new(103.0, 101.5, 21.5), Vec3::new(100.0, 101.5, 27.0));
+        let cam = eye_past(g.clone(), from, to, true);
+        assert!(
+            cam.z < 20.0 + 4.76 - 0.29 && cam.z > 20.0 + 4.76 - 0.5,
+            "the camera stops under the cap: {cam:?}"
+        );
+        let sight = eye_past(g.clone(), from, to, false);
+        assert!(sight.z > 26.95, "a line of sight passes: {sight:?}");
+        let old = eye_past(retail.clone(), from, to, true);
+        assert!(
+            old.z > 26.95,
+            "with retail's shapes the camera went in: {old:?}"
+        );
+
+        // A body walks under the cap and round the stem exactly as with retail's shapes.
+        let path = walk(g, (106.0, 100.4), Vec3::new(-0.1, 0.0, 0.0));
+        assert_eq!(
+            path,
+            walk(retail, (106.0, 100.4), Vec3::new(-0.1, 0.0, 0.0))
+        );
+        assert!(path.iter().any(|p| (p.x - 101.0).abs() < 1.0));
+        assert!(path.last().expect("a path").x < 96.0, "it walked on");
     }
 
     // Oracle: `client_cell_1.dat`, through the environment-cell and environment decoders (whose

@@ -1,9 +1,9 @@
 //! The RynthAi window: RynthAi's dashboard ([`pyreal_rynthai_panel`]) as one of the interface's
-//! windows, beside the Automation window, over the same run controller.
+//! windows, over the run controller.
 //!
 //! The panel draws and says what the player pressed; this file is its host. It fills the panel's
-//! [`View`] from the Automation window's view and the game, and turns its [`Request`]s into the
-//! Automation window's requests, the windows it opens and the settings it changes. What the
+//! [`View`] from the run controller's view and the game, and turns its [`Request`]s into
+//! automation requests, the windows it opens and the settings it changes. What the
 //! panel has a control for and Pyreal has nothing behind is left out of the view, so the panel
 //! greys it and says so.
 
@@ -15,12 +15,14 @@ use panel::{
     View, Window,
 };
 
+use super::automation::combat::Tune;
 use super::automation::{
     AutomationRequest, CombatRequest, HuntAsk, LootAsk, MetaRequest, NamedAct, NamedKind, ReachAsk,
-    RechargeAsk, RunState, Tab, RECHARGE_VITALS,
+    RechargeAsk, RunState, RECHARGE_VITALS,
 };
+use super::rynth_settings::{Code, Val};
 
-/// A Loaded files row as the Automation window's requests name it.
+/// A Loaded files row as the automation requests name it.
 #[must_use]
 pub const fn named_kind(k: FileKind) -> NamedKind {
     match k {
@@ -69,11 +71,11 @@ pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> 
             let (save, new) = match k {
                 FileKind::Nav => (
                     "Routes are kept as they are recorded: there is nothing unsaved.",
-                    "Record a route on the Automation window's Auto-Combat tab to make a new one.",
+                    "Record a route in the Navigation window to make a new one.",
                 ),
                 FileKind::Loot => (
-                    "Pyreal has no loot editor yet: a loot profile is saved by the tool that made it.",
-                    "Pyreal has no loot editor yet: make a loot profile in VTClassic or RynthAi and put it in the Loot folder.",
+                    "A loot profile is edited and saved in the Loot Editor.",
+                    "A new loot profile is made with New in the Loot Editor.",
                 ),
                 _ => (
                     "Pyreal doesn't edit metas: a meta is saved by the tool that made it.",
@@ -91,7 +93,7 @@ pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> 
             ]
         }
         FileKind::Buffs => {
-            let entries = "Buff profiles are entries of the buff-profiles list, not files of their own: edit them on the Automation window's Play Assistance tab.";
+            let entries = "Buff profiles are entries in one list in the character's settings, so they have no file of their own. Pyreal has no buff profile editor yet.";
             vec![
                 not(FileVerb::Save, entries),
                 not(FileVerb::SaveAs, entries),
@@ -111,7 +113,7 @@ use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
-/// Metres in a yard: the panel speaks RynthAi's yards, the Automation window metres.
+/// Metres in a yard: the panel speaks RynthAi's yards, the engine metres.
 pub(super) const METRES_PER_YARD: f32 = 0.9144;
 
 /// The window's state between frames.
@@ -131,6 +133,15 @@ pub struct RynthAiWindow {
     /// for. Only with the `hot-reload` feature.
     #[cfg(feature = "hot-reload")]
     hot: Option<Option<pyreal_rynthai_hot::HotPanel>>,
+    /// Popped out: how far its window is to move right, in its pixels, for a drawer that opened
+    /// or closed on the left.
+    pub(super) popped_shift: f32,
+    /// Popped out: the player took hold of its header this frame.
+    pub(super) popped_hold: bool,
+    /// Popped out: where its open menu or list reaches to, right and down, in layout units.
+    pub(super) popped_reach: Option<(f32, f32)>,
+    /// It was last drawn popped out.
+    was_popped: bool,
 }
 
 /// Whether the dashboard stands in the interface's own window frame, with its title bar. It
@@ -138,6 +149,44 @@ pub struct RynthAiWindow {
 /// X, as RynthAi draws it. Set this to `true` for the standard frame round it; nothing else needs
 /// to change.
 pub const FRAMED: bool = false;
+
+/// The glyph on the title strip of a window RynthSuite draws in its own look; `None` for the
+/// windows in the interface's frame.
+#[must_use]
+pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
+    use pyreal_rynthai_panel::glyphs::Glyph;
+    Some(match id {
+        WindowId::Monsters => Glyph::Skull,
+        WindowId::Navigation => Glyph::Footprints,
+        WindowId::DungeonMap => Glyph::MapPin,
+        WindowId::Items => Glyph::Backpack,
+        WindowId::LootEditor => Glyph::TreasureChest,
+        WindowId::RynthSettings => Glyph::Gear,
+        WindowId::CommandButtons => Glyph::SquaresFour,
+        _ => return None,
+    })
+}
+
+/// The setting of the looter's Loot Mode.
+const LOOT_MODE: &str = "rynth.loot_mode";
+
+/// The setting of the looter's corpse range, in yards.
+const CORPSE_RANGE: &str = "rynth.range_max_yards";
+
+/// Whether window `id` is drawn at the dashboard's Size, its frame and its size with it.
+#[must_use]
+pub const fn follows_size(id: WindowId) -> bool {
+    matches!(
+        id,
+        WindowId::Monsters
+            | WindowId::Navigation
+            | WindowId::DungeonMap
+            | WindowId::Items
+            | WindowId::LootEditor
+            | WindowId::RynthSettings
+            | WindowId::CommandButtons
+    )
+}
 
 /// The panel's file in the settings folder.
 pub const FILE: &str = "rynthai-panel.txt";
@@ -197,32 +246,38 @@ impl RynthAiWindow {
     }
 }
 
-/// Where a panel window opens in the interface: the window, and the Automation tab it shows.
-const fn place(w: Window) -> Option<(WindowId, Option<Tab>)> {
+/// The interface window a panel window opens.
+const fn place(w: Window) -> Option<WindowId> {
     Some(match w {
-        Window::Monsters => (WindowId::Monsters, None),
-        Window::Routes => (WindowId::Navigation, None),
-        Window::LootRules => (WindowId::LootEditor, None),
-        Window::Buffing => (WindowId::Automation, Some(Tab::PlayAssistance)),
-        Window::Meta => (WindowId::Automation, Some(Tab::Metas)),
-        Window::CommandButtons => (WindowId::Automation, Some(Tab::CommandButtons)),
-        Window::TradeShop => (WindowId::Automation, Some(Tab::Shop)),
-        Window::Automation => (WindowId::Automation, None),
-        Window::Sorting => (WindowId::LootSorting, None),
-        Window::Settings => (WindowId::RynthSettings, None),
-        Window::DungeonMap | Window::WorldMap => (WindowId::Map, None),
-        Window::Inventory => (WindowId::Inventory, None),
-        Window::Items => (WindowId::Items, None),
-        Window::Character | Window::Skills => (WindowId::Character, None),
-        Window::Spells => (WindowId::Actions, None),
-        Window::Quests => (WindowId::Journal, None),
-        Window::Fellowship => (WindowId::Social, None),
-        Window::ReportProblem => (WindowId::BugReport, None),
-        Window::Plugins | Window::ItemCounts | Window::Characters => return None,
+        Window::Monsters => WindowId::Monsters,
+        Window::Routes => WindowId::Navigation,
+        Window::LootRules => WindowId::LootEditor,
+        Window::CommandButtons => WindowId::CommandButtons,
+        Window::DreamWeave => WindowId::DreamWeave,
+        Window::Sorting => WindowId::LootSorting,
+        Window::Settings => WindowId::RynthSettings,
+        Window::DungeonMap => WindowId::DungeonMap,
+        Window::WorldMap => WindowId::Map,
+        Window::Inventory => WindowId::Inventory,
+        Window::Items | Window::Pets => WindowId::Items,
+        Window::Character | Window::Skills => WindowId::Character,
+        Window::Spells => WindowId::Actions,
+        Window::Quests | Window::QuestTimers => WindowId::Journal,
+        Window::DirtyFighting | Window::Buffing => WindowId::RynthSettings,
+        Window::Fellowship => WindowId::Social,
+        Window::ReportProblem => WindowId::BugReport,
+        // Meta and Trade shop opened the Automation window, which is gone. Item Counts, the
+        // Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
+        Window::Meta
+        | Window::TradeShop
+        | Window::ExperienceTracker
+        | Window::Plugins
+        | Window::ItemCounts
+        | Window::Characters => return None,
     })
 }
 
-const ALL_WINDOWS: [Window; 23] = [
+const ALL_WINDOWS: [Window; 27] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -245,7 +300,11 @@ const ALL_WINDOWS: [Window; 23] = [
     Window::ReportProblem,
     Window::CommandButtons,
     Window::TradeShop,
-    Window::Automation,
+    Window::ExperienceTracker,
+    Window::QuestTimers,
+    Window::DirtyFighting,
+    Window::Pets,
+    Window::DreamWeave,
 ];
 
 /// The feature behind each of the panel's keys that has one.
@@ -281,23 +340,48 @@ const RECHARGE_LINES: [(Setting, &str); 14] = [
 /// The Recharge drawer's one line in milliseconds, not a percent.
 const RECOVERY_RETRY: &str = "recovery_retry_ms";
 
-/// The Recharge drawer's No recharge for now boxes, in [`RECHARGE_VITALS`]' order.
-const RECHARGE_HOLDS: [(Setting, &str); 3] = [
-    (Setting::NoHealthRecharge, RECHARGE_VITALS[0]),
-    (Setting::NoStaminaRecharge, RECHARGE_VITALS[1]),
-    (Setting::NoManaRecharge, RECHARGE_VITALS[2]),
+/// The first line of the route list, which follows no route.
+const NO_ROUTE: &str = "(none)";
+/// Why the Navigation key is greyed while no route is chosen.
+pub const NO_ROUTE_CHOSEN: &str =
+    "No route is chosen. Pick one in the route list, or save one in the Navigation window.";
+
+/// Why the dashboard can't pop out while Allow Window Pop-Outs is off.
+const NO_POP_OUTS: &str =
+    "Allow Window Pop-Outs is off. It is on the Interface tab of the Settings.";
+/// Why it can't on a system Pyreal has no popped-out windows on.
+const NO_POP_OUT_HERE: &str = "Pyreal doesn't pop windows out on this system yet.";
+
+/// What the route list shows while a dungeon patrol runs in a route's place.
+const PATROL_ROW: &str = "Dungeon patrol";
+
+/// What it shows while a dungeon explore, which the Patrol key starts with Explore chosen, runs.
+const EXPLORE_ROW: &str = "Dungeon explore";
+
+/// The Patrol drawer's and the Options menu's settings that are engine settings, as the Settings
+/// window binds them: each one's key and how its value is written.
+const KNOB_SETTINGS: [(Setting, &str, Code); 5] = [
+    (Setting::ApproachRange, "combat.approach", Code::Num),
+    (Setting::AvoidHazards, "hunt.avoid_floors", Code::Flag),
+    (Setting::DistanceFromWalls, "hunt.wall_metres", Code::Num),
+    (Setting::FightSelected, "combat.selected_first", Code::Flag),
+    (Setting::DebuffAll, "combat.debuff_all", Code::Flag),
 ];
 
-/// The activities, by the activity ids RynthAi's line knows, in the order the turn goes to them.
-const ACTIVITIES: [(BotFeature, &str); 8] = [
-    (BotFeature::Vitals, "auto-heal"),
-    (BotFeature::Combat, "auto-combat"),
-    (BotFeature::Loot, "auto-loot"),
-    (BotFeature::SelfBuff, "auto-buff"),
-    (BotFeature::CombatRoute, "hunt-route"),
-    (BotFeature::CombatRoam, "hunt-area"),
-    (BotFeature::Follow, "follow"),
-    (BotFeature::VendorTrip, "auto-sell"),
+/// The Patrol drawer's settings that Where to Hunt has.
+const PATROL_TUNES: [(Setting, Tune); 4] = [
+    (Setting::Coverage, Tune::Coverage),
+    (Setting::SightDistance, Tune::Sight),
+    (Setting::SkipDeadEnds, Tune::DeadEnds),
+    (Setting::WalkIntoRooms, Tune::LookIn),
+];
+
+/// The Recharge drawer's Replenish boxes, ticked while a vital isn't held, in [`RECHARGE_VITALS`]'
+/// order.
+const RECHARGE_HOLDS: [(Setting, &str); 3] = [
+    (Setting::ReplenishHealth, RECHARGE_VITALS[0]),
+    (Setting::ReplenishStamina, RECHARGE_VITALS[1]),
+    (Setting::ReplenishMana, RECHARGE_VITALS[2]),
 ];
 
 /// Where the dashboard itself lies in its window, in screen pixels from the window's top left
@@ -382,7 +466,7 @@ pub(super) fn bare_window(
 
 impl Windows {
     /// What the panel is shown this frame.
-    fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
+    pub(super) fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
         let started = *self.rynthai.started.get_or_insert(now);
         let a = &self.automation.view;
         let on = |f: BotFeature| a.features.get(&f).is_some_and(|v| v.on);
@@ -419,11 +503,9 @@ impl Windows {
         } else {
             self.rynthai.run_since = None;
         }
-        let acting = ACTIVITIES.iter().find_map(|(f, id)| {
-            let v = a.features.get(f)?;
-            let doing = v.doing.clone().filter(|d| v.on && !d.trim().is_empty())?;
-            Some(((*id).to_owned(), Some(doing)))
-        });
+        // The activity the controller gave the turn, as RynthAi's dashboard shows its arbiter's
+        // `BotAction`: decided again with every choice, nothing when no activity wants it.
+        let acting = a.turn.clone();
         let metas = a.metas.as_ref();
         let meta_state = metas
             .and_then(|m| m.states.iter().find(|s| s.now).map(|s| s.name.clone()))
@@ -440,7 +522,13 @@ impl Windows {
         );
         let hunt = &a.combat.hunt;
         let route_line = hunt.route_line.to_lowercase();
-        let nav_kind = if on(BotFeature::CombatRoute) {
+        let patrolling = a.combat.hunt.patrol && on(BotFeature::CombatRoute);
+        // The cell the character stands in, when it is an inside one.
+        let indoors = state.cell.filter(|c| c & 0xFFFF >= 0x100);
+        // The patrol is walked as a route: said first.
+        let nav_kind = if patrolling {
+            NavKind::Patrol
+        } else if on(BotFeature::CombatRoute) {
             if route_line.contains("back and forth") {
                 NavKind::Linear
             } else if route_line.contains("once") {
@@ -462,14 +550,13 @@ impl Windows {
         };
         let has: Vec<Window> = ALL_WINDOWS
             .into_iter()
-            .filter(|w| place(*w).is_some_and(|(id, _)| self.offers(id)))
+            .filter(|w| self.rynthai_has(state, *w))
             .collect();
         let open: Vec<Window> = ALL_WINDOWS
             .into_iter()
-            .filter(|w| {
-                place(*w).is_some_and(|(id, tab)| {
-                    self.is_open(id) && tab.is_none_or(|t| self.automation.tab == t)
-                })
+            .filter(|w| match w {
+                Window::ExperienceTracker => self.xp_tracker.on,
+                _ => place(*w).is_some_and(|id| self.is_open(id)),
             })
             .collect();
         let mut files = Vec::new();
@@ -528,17 +615,34 @@ impl Windows {
             ));
         }
         if state.in_world {
+            let mut items = vec![NO_ROUTE.to_owned()];
+            items.extend(hunt.routes.iter().cloned());
+            let chosen = if patrolling {
+                let row = if route_line.starts_with("dungeon explore") {
+                    EXPLORE_ROW
+                } else {
+                    PATROL_ROW
+                };
+                items.push(row.to_owned());
+                Some(items.len() - 1)
+            } else {
+                hunt.route.map(|i| i + 1)
+            };
             files.push((
                 FileKind::Nav,
                 FileRow {
-                    items: hunt.routes.clone(),
-                    chosen: hunt.route,
+                    items,
+                    chosen,
                     not: hunt.meta_says.clone(),
-                    verbs: file_verbs(FileKind::Nav, hunt.route.is_some()),
+                    verbs: file_verbs(FileKind::Nav, hunt.route.is_some() && !patrolling),
                 },
             ));
         }
-        let settings = self.rynthai_settings();
+        let mut settings = self.rynthai_settings();
+        if state.in_world {
+            let on = self.automation.low_power_switch;
+            settings.push((Setting::LowPowerBackground, f32::from(u8::from(on))));
+        }
         if let Some(b) = &a.buffs {
             files.push((
                 FileKind::Buffs,
@@ -575,21 +679,42 @@ impl Windows {
             }),
             can_reset: rates.is_some(),
             target: state.target.as_ref().map(|t| (t.name.clone(), None)),
-            pet: None,
+            pet: pet_name(a.pet.as_ref()),
+            pet_note: pet_note(a.pet.as_ref()),
+            pet_summon: a.pet.as_ref().filter(|_| state.in_world).map(|p| p.summon),
         };
         let sort_refused = super::sort::refusal(state);
+        // The looter's Loot Mode, for the star by the loot profile.
+        let loot_rares = a.loot.as_ref().map(|_| Switch {
+            on: a.knobs.get(LOOT_MODE).is_some_and(|v| v == "rares"),
+            not: switch(BotFeature::Loot).not,
+        });
         View {
+            colours: self.options_page.rynth_colours.custom().copied(),
             in_world: state.in_world,
             run,
+            // With nothing on, Run starts Auto-Heal alone: the bot runs, healing and recharging
+            // items, with none of the keys on.
             run_not: match a.run {
-                RunState::Off => Some("Nothing is on: turn a feature on with its key.".to_owned()),
+                RunState::Off | RunState::Stopped => switch(BotFeature::Vitals).not,
                 _ => None,
             },
             run_line: a.run_line.clone(),
             acting,
             combat: switch(BotFeature::Combat),
             buffing: switch(BotFeature::SelfBuff),
-            navigation: switch(BotFeature::CombatRoute),
+            navigation: {
+                let mut nav = switch(BotFeature::CombatRoute);
+                // Turned on with no route it would walk nothing; while on it can still go off.
+                if !nav.on && nav.not.is_none() && !hunt.has_route && hunt.meta_says.is_none() {
+                    nav.not = Some(if hunt.route.is_some() {
+                        hunt.route_line.clone()
+                    } else {
+                        NO_ROUTE_CHOSEN.to_owned()
+                    });
+                }
+                nav
+            },
             looting: switch(BotFeature::Loot),
             meta,
             sort: Some(Switch {
@@ -597,10 +722,21 @@ impl Windows {
                 not: sort_refused,
             }),
             sorting: self.sorting_loot(state) && state.item_run.is_some(),
-            hunt: switch(BotFeature::CombatRoam),
-            patrol_start: Switch::not(
-                "RynthAi's dungeon patrol isn't in Pyreal yet. The Hunt key's Roam an Area visits a dungeon's rooms.",
-            ),
+            hunt: {
+                let mut hunt = switch(BotFeature::CombatRoam);
+                hunt.on &= !patrolling;
+                hunt
+            },
+            patrol_start: {
+                let mut start = switch(BotFeature::CombatRoute);
+                start.on = patrolling;
+                if !patrolling && indoors.is_none() {
+                    start.not = start
+                        .not
+                        .or_else(|| Some("You're not in a dungeon.".to_owned()));
+                }
+                start
+            },
             stance,
             nav_kind,
             nav_priority: false,
@@ -613,14 +749,45 @@ impl Windows {
             run_since: self.rynthai.run_since,
             client_since: started,
             files,
+            loot_rares,
             settings,
             remote,
             patrol: panel::Patrol {
-                dungeon: None,
+                dungeon: indoors.map(|c| format!("{:04X}", c >> 16)),
                 routes: hunt.routes.clone(),
             },
             selected: state.target.as_ref().map(|t| t.name.clone()),
             hunt_window: self.hunt_window(state),
+            pop_out: self.rynthai_pop_out(),
+            unported: self.rynth_unported.0,
+        }
+    }
+
+    /// Whether the dashboard is out in a window of its own, or why it can't be.
+    fn rynthai_pop_out(&self) -> Switch {
+        if self.can_pop_out(WindowId::RynthAi) {
+            Switch::on(self.is_popped(WindowId::RynthAi))
+        } else if self.options_page.popouts_host {
+            Switch::not(NO_POP_OUTS)
+        } else {
+            Switch::not(NO_POP_OUT_HERE)
+        }
+    }
+
+    /// Whether the panel's window `w` has something behind it now.
+    fn rynthai_has(&self, state: &GameState, w: Window) -> bool {
+        match w {
+            Window::ItemCounts => {
+                state.in_world && state.allows_feature(super::item_counts::FEATURE)
+            }
+            Window::ExperienceTracker => {
+                state.in_world && state.allows_feature(crate::ui::session_rates::FEATURE)
+            }
+            // The Lua button opens the plugin panel, which is always there.
+            Window::Plugins => true,
+            // Only on DreamWeave.
+            Window::DreamWeave => state.in_world && super::dreamweave::on_dreamweave(state),
+            _ => place(w).is_some_and(|id| self.offers(id)),
         }
     }
 
@@ -637,11 +804,13 @@ impl Windows {
             settings.push((Setting::RingRange, shown(r.ring)));
             settings.push((Setting::Blast, shown(r.blast)));
         }
-        if let Some(l) = &a.loot {
-            #[allow(clippy::cast_precision_loss)]
-            // LINT-OK: a range in metres, well under f32's whole numbers.
-            let metres = l.range as f32;
-            settings.push((Setting::CorpseRange, metres / METRES_PER_YARD));
+        // The looter keeps its corpse range in yards, as RynthAi does.
+        if let Some(yards) = a
+            .knobs
+            .get(CORPSE_RANGE)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+        {
+            settings.push((Setting::CorpseRange, yards));
         }
         if let Some(r) = &a.recharge {
             for (s, key) in RECHARGE_LINES {
@@ -652,12 +821,35 @@ impl Windows {
                 }
             }
             for (s, held) in RECHARGE_HOLDS.into_iter().zip(r.held) {
-                settings.push((s.0, if held { 1.0 } else { 0.0 }));
+                settings.push((s.0, if held { 0.0 } else { 1.0 }));
             }
             settings.push((
                 Setting::FailsafeRecall,
                 if r.failsafe_recall { 1.0 } else { 0.0 },
             ));
+        }
+        let walking = a.combat.hunt.walking;
+        for (s, tune) in PATROL_TUNES {
+            let Some(v) = Tune::ALL
+                .iter()
+                .position(|t| *t == tune)
+                .map(|i| walking[i])
+            else {
+                continue;
+            };
+            #[allow(clippy::cast_precision_loss)]
+            // LINT-OK: hundredths of a setting in the hundreds at most.
+            settings.push((s, v as f32 / 100.0));
+        }
+        for (s, key, code) in KNOB_SETTINGS {
+            #[allow(clippy::cast_possible_truncation)]
+            // LINT-OK: a setting well within f32.
+            let v = match a.knobs.get(key).and_then(|w| code.read(w)) {
+                Some(Val::Bool(on)) => f32::from(u8::from(on)),
+                Some(Val::Num(n)) => n as f32,
+                _ => continue,
+            };
+            settings.push((s, v));
         }
         settings
     }
@@ -721,6 +913,13 @@ impl Windows {
         out: &mut Outcome,
     ) {
         let view = self.rynthai_view(state, ctx.time);
+        let popped = self.is_popped(WindowId::RynthAi);
+        // Drawn first, or first in the other window, its drawers are laid out anew there.
+        let fresh = self.rynthai.state.dash_size.0 <= 0.0 || popped != self.rynthai.was_popped;
+        self.rynthai.was_popped = popped;
+        if !popped {
+            self.rynthai.popped_reach = None;
+        }
         #[cfg(feature = "hot-reload")]
         let o = {
             let w = &mut self.rynthai;
@@ -759,8 +958,15 @@ impl Windows {
                     pos.0 += o.shift;
                 }
             }
-            // Bare, it is held by its header: the grab is where in it the pointer took hold.
-            if o.drag && !FRAMED {
+            // Popped out, its own window moves and is held instead; one first drawn there opens
+            // where it was left.
+            if popped {
+                if !fresh {
+                    self.rynthai.popped_shift += o.shift;
+                }
+                self.rynthai.popped_hold = o.drag && !self.rynthai.state.prefs.locked;
+            } else if o.drag && !FRAMED {
+                // Bare, it is held by its header: the grab is where in it the pointer took hold.
                 if let Some((x, y)) = s.pos {
                     s.grab = Some((ctx.input.mouse.0 - x, ctx.input.mouse.1 - y));
                 }
@@ -814,6 +1020,28 @@ impl Windows {
         self.automation.combat_request(CombatRequest::Reach(ask));
     }
 
+    /// Loot Mode's star: the looter's mode, shown at once and asked of the client.
+    fn rynthai_loot_rares(&mut self, on: bool) {
+        let value = if on { "rares" } else { "profile" };
+        self.automation
+            .view
+            .knobs
+            .insert(LOOT_MODE, value.to_owned());
+        self.automation
+            .request(AutomationRequest::Knob(LOOT_MODE, value.to_owned()));
+    }
+
+    /// The looter's corpse range in yards: shown at once and asked of the client.
+    pub(super) fn rynthai_corpse_range(&mut self, yards: f32) {
+        let yards = (yards.clamp(1.0, 60.0) * 10.0).round() / 10.0;
+        self.automation
+            .view
+            .knobs
+            .insert(CORPSE_RANGE, yards.to_string());
+        self.automation
+            .request(AutomationRequest::Knob(CORPSE_RANGE, yards.to_string()));
+    }
+
     /// A change in the Outdoor Hunt window: shown at once, and asked of the client.
     pub(super) fn rynthai_hunt(&mut self, set: panel::HuntSet) {
         let metres = |v: f32| u32::try_from(pyreal_primitives::num::to_i32(v.round())).unwrap_or(0);
@@ -846,10 +1074,115 @@ impl Windows {
             }
             panel::HuntSet::OnLogin(on) => {
                 hunt.on_login = on;
+                hunt.patrol_on_login &= !on;
                 HuntAsk::OnLogin(on)
             }
         };
         self.automation.combat_request(CombatRequest::Hunt(ask));
+    }
+
+    /// Turn `f` off if it is on.
+    fn switch_off(&mut self, f: BotFeature) {
+        if let Some(v) = self.automation.view.features.get_mut(&f).filter(|v| v.on) {
+            v.on = false;
+            self.automation.request(AutomationRequest::Switch {
+                feature: f,
+                on: false,
+            });
+        }
+    }
+
+    /// Whether automation walks a route or a dungeon patrol now.
+    #[must_use]
+    pub fn navigating(&self) -> bool {
+        let a = &self.automation.view;
+        let on = |f: BotFeature| a.features.get(&f).is_some_and(|v| v.on);
+        on(BotFeature::CombatRoute) || (a.combat.hunt.patrol && on(BotFeature::CombatRoam))
+    }
+
+    /// End Navigation on the Navigation card: a route or a dungeon patrol that automation walks
+    /// stopped, as the RynthAi panel's Patrol key and route list stop them; the waypoint is kept.
+    pub(crate) fn end_navigation(&mut self) {
+        if self.automation.view.combat.hunt.patrol {
+            self.patrol_chosen(false);
+        }
+        self.no_route();
+    }
+
+    /// Set the route list to none and stop the route being walked, shown at once and asked of
+    /// the client.
+    fn no_route(&mut self) {
+        // A place past the list's end is no route, and drops To Waypoint too.
+        let hunt = &mut self.automation.view.combat.hunt;
+        if hunt.route.take().is_some() || std::mem::take(&mut hunt.has_route) {
+            self.automation
+                .combat_request(CombatRequest::Hunt(HuntAsk::Route(usize::MAX)));
+        }
+        self.switch_off(BotFeature::CombatRoute);
+    }
+
+    /// Line `i` of the route list was picked. A pick ends a patrol: a route takes its place,
+    /// walked by Hunting a route as the patrol was, and no route stops the walking.
+    fn rynthai_route(&mut self, i: usize) {
+        let hunt = &self.automation.view.combat.hunt;
+        let routes = hunt.routes.len();
+        let patrolling = hunt.patrol
+            && self
+                .automation
+                .view
+                .features
+                .get(&BotFeature::CombatRoute)
+                .is_some_and(|v| v.on);
+        // The patrol's own line.
+        if i > routes {
+            return;
+        }
+        if patrolling {
+            self.patrol_chosen(false);
+        }
+        let Some(at) = i.checked_sub(1) else {
+            self.no_route();
+            return;
+        };
+        self.automation.view.combat.hunt.route = Some(at);
+        self.automation
+            .combat_request(CombatRequest::Hunt(HuntAsk::Route(at)));
+    }
+
+    /// Whether the Patrol key is on, shown at once and asked of the client.
+    fn patrol_chosen(&mut self, on: bool) {
+        self.automation.view.combat.hunt.patrol = on;
+        self.automation
+            .combat_request(CombatRequest::Hunt(HuntAsk::Patrol(on)));
+    }
+
+    /// The Patrol key (RynthAi's Dungeon Patrol). Starting asks the client to lay the patrol from
+    /// where the character stands, which turns on Auto-Combat and Hunting a route to walk it.
+    /// Stopping turns Hunting a route off, and the patrol waits to go on.
+    fn rynthai_patrol(&mut self, on: bool) {
+        self.patrol_chosen(on);
+        if on {
+            // The patrol takes the route's place, and an area isn't hunted with a route.
+            if self.automation.view.combat.hunt.route.take().is_some() {
+                self.automation
+                    .combat_request(CombatRequest::Hunt(HuntAsk::Route(usize::MAX)));
+            }
+            self.switch_off(BotFeature::CombatRoam);
+        } else {
+            self.switch_off(BotFeature::CombatRoute);
+        }
+    }
+
+    /// A setting of [`KNOB_SETTINGS`] changed: shown at once, and asked of the client.
+    fn rynthai_knob(&mut self, s: Setting, v: f32) {
+        let Some((_, key, code)) = KNOB_SETTINGS.into_iter().find(|(k, _, _)| *k == s) else {
+            return;
+        };
+        let Some(word) = code.write(&Val::Num(f64::from(v))) else {
+            return;
+        };
+        self.automation.view.knobs.insert(key, word.clone());
+        self.automation.request(AutomationRequest::Knob(key, word));
     }
 
     /// A Recharge drawer setting changed: shown at once, and asked of the client.
@@ -868,10 +1201,12 @@ impl Windows {
                 },
             )
         } else if let Some(i) = hold {
-            RechargeAsk::Hold(RECHARGE_HOLDS[i].1, on)
+            RechargeAsk::Hold(RECHARGE_HOLDS[i].1, !on)
         } else if s == Setting::FailsafeRecall {
             RechargeAsk::FailsafeRecall(on)
         } else {
+            // A drawer setting kept as a client setting (Approach range from the Settings window).
+            self.rynthai_knob(s, v);
             return;
         };
         if let Some(r) = &mut self.automation.view.recharge {
@@ -894,9 +1229,32 @@ impl Windows {
         self.automation.request(AutomationRequest::Recharge(ask));
     }
 
-    fn rynthai_request(&mut self, state: &GameState, now: f64, r: Request, out: &mut Outcome) {
+    /// Report a Bug opened from here starts with the automation logs ticked.
+    fn note_from_automation(&mut self, w: Window) {
+        if w == Window::ReportProblem && !self.is_open(WindowId::BugReport) {
+            self.bug_report.from_automation = true;
+        }
+    }
+
+    pub(super) fn rynthai_request(
+        &mut self,
+        state: &GameState,
+        now: f64,
+        r: Request,
+        out: &mut Outcome,
+    ) {
         match r {
-            Request::Run(true) => self.automation.request(AutomationRequest::Resume),
+            Request::Run(true) => {
+                if matches!(self.automation.view.run, RunState::Off | RunState::Stopped) {
+                    let f = BotFeature::Vitals;
+                    self.automation.view.features.entry(f).or_default().on = true;
+                    self.automation.request(AutomationRequest::Switch {
+                        feature: f,
+                        on: true,
+                    });
+                }
+                self.automation.request(AutomationRequest::Resume);
+            }
             Request::Run(false) => self.automation.request(AutomationRequest::Pause),
             Request::Switch(Key::Meta, on) => {
                 self.automation
@@ -906,29 +1264,74 @@ impl Windows {
                 out.settings
                     .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
             }
+            Request::Switch(Key::Patrol, on) => self.rynthai_patrol(on),
             Request::Switch(key, on) => {
+                // The Hunt key hunts an area as Where to Hunt says, a patrol no longer.
+                if key == Key::Hunt && on {
+                    self.patrol_chosen(false);
+                    self.no_route();
+                }
+                // A route and an area aren't hunted at once, so the key pressed takes over.
+                if key == Key::Navigation && on {
+                    self.switch_off(BotFeature::CombatRoam);
+                }
                 if let Some(f) = feature(key) {
                     self.automation.view.features.entry(f).or_default().on = on;
                     self.automation
                         .request(AutomationRequest::Switch { feature: f, on });
                 }
             }
+            // The Lua button opens the plugin panel, the plugin host's own window, which lists
+            // the Lua scripts and plugins found and turns them on and off.
+            Request::Toggle(Window::Plugins) => {
+                self.automation.request(AutomationRequest::PluginPanel);
+            }
+            Request::Toggle(Window::ExperienceTracker) => {
+                let on = !self.xp_tracker.on;
+                self.xp_tracker.on = on;
+                out.settings
+                    .push((super::xp_tracker::ON_KEY.into(), on.to_string()));
+            }
+            // The Buffing key's right-click: the Settings window on its Buffing tab, closed again
+            // from there.
+            Request::Toggle(Window::Buffing) => {
+                self.note_from_automation(Window::Buffing);
+                let tabs = super::rynth_settings::tabs();
+                let on_tab = tabs
+                    .get(self.rynth_settings.tab)
+                    .is_some_and(|t| t.name == "Buffing");
+                if self.is_open(WindowId::RynthSettings) && on_tab {
+                    self.toggle(WindowId::RynthSettings, now);
+                } else {
+                    self.rynth_settings.show_tab("Buffing");
+                    self.open(WindowId::RynthSettings, now);
+                }
+            }
             Request::Toggle(w) => {
-                if let Some((id, tab)) = place(w) {
-                    match tab {
-                        // Shown on the tab asked for; closed only when it is already on it.
-                        Some(t) if self.is_open(id) && self.automation.tab != t => {
-                            self.automation.tab = t;
-                        }
-                        Some(t) => {
-                            self.automation.tab = t;
-                            self.toggle(id, now);
-                        }
-                        None => self.toggle(id, now),
+                self.note_from_automation(w);
+                if let Some(id) = place(w) {
+                    self.toggle(id, now);
+                }
+            }
+            // As the Settings window's Item Counts button does.
+            Request::Open(Window::ItemCounts) => {
+                if !self.show_item_counts {
+                    out.settings.push(("item-counts".into(), "true".into()));
+                }
+                self.open(WindowId::Inventory, now);
+            }
+            Request::Open(w) => {
+                match w {
+                    Window::QuestTimers => self.show_journal_tab(super::JournalTab::Timers),
+                    Window::Pets => self.item_rules.show_pets(),
+                    Window::DirtyFighting => {
+                        self.rynth_settings.show_tab("Combat");
                     }
-                    if w == Window::LootRules {
-                        self.automation.loot_rules_shown = true;
-                    }
+                    _ => {}
+                }
+                self.note_from_automation(w);
+                if let Some(id) = place(w) {
+                    self.open(id, now);
                 }
             }
             Request::Why => {
@@ -966,10 +1369,7 @@ impl Windows {
                         .request(AutomationRequest::Meta(MetaRequest::Choose(n)));
                 }
             }
-            Request::Choose(FileKind::Nav, i) => {
-                self.automation
-                    .combat_request(CombatRequest::Hunt(HuntAsk::Route(i)));
-            }
+            Request::Choose(FileKind::Nav, i) => self.rynthai_route(i),
             Request::OpenFolder(FileKind::Meta) => {
                 self.automation
                     .request(AutomationRequest::Meta(MetaRequest::OpenFolder));
@@ -978,12 +1378,10 @@ impl Windows {
                 self.automation
                     .request(AutomationRequest::Meta(MetaRequest::Reload));
             }
-            Request::Set(Setting::CorpseRange, yards) => {
-                let metres = pyreal_primitives::num::to_i32((yards * METRES_PER_YARD).round());
-                let metres = u32::try_from(metres.max(1)).unwrap_or(1);
-                self.automation
-                    .request(AutomationRequest::Loot(LootAsk::Range(metres)));
+            Request::Set(Setting::LowPowerBackground, v) => {
+                self.automation.set_low_power_switch(v > 0.5);
             }
+            Request::Set(Setting::CorpseRange, yards) => self.rynthai_corpse_range(yards),
             Request::Set(
                 s @ (Setting::MonsterRange
                 | Setting::NavReach
@@ -991,13 +1389,27 @@ impl Windows {
                 | Setting::Blast),
                 v,
             ) => self.rynthai_reach(s, v),
-            Request::Set(s, v) => self.rynthai_recharge(s, v),
-            Request::NoRecharge(on) => {
+            Request::Set(s, v) if KNOB_SETTINGS.iter().any(|(k, _, _)| *k == s) => {
+                self.rynthai_knob(s, v);
+            }
+            Request::Set(s, v) => match PATROL_TUNES.into_iter().find(|(k, _)| *k == s) {
+                Some((_, tune)) => {
+                    let n = pyreal_primitives::num::to_i32((v * 100.0).round());
+                    let n = u32::try_from(n.max(0)).unwrap_or(0);
+                    if let Some(i) = Tune::ALL.iter().position(|t| *t == tune) {
+                        self.automation.view.combat.hunt.walking[i] = n;
+                    }
+                    self.automation
+                        .combat_request(CombatRequest::Hunt(HuntAsk::Walking(tune, n)));
+                }
+                None => self.rynthai_recharge(s, v),
+            },
+            Request::Replenish(on) => {
                 if let Some(r) = &mut self.automation.view.recharge {
-                    r.held = [on; 3];
+                    r.held = [!on; 3];
                 }
                 self.automation
-                    .request(AutomationRequest::Recharge(RechargeAsk::Hold("all", on)));
+                    .request(AutomationRequest::Recharge(RechargeAsk::Hold("all", !on)));
             }
             Request::ForceRebuff(on) => {
                 self.automation.request(AutomationRequest::Rebuff(on));
@@ -1012,6 +1424,25 @@ impl Windows {
             }
             Request::ResetRates => self.xp_tracker.rates.reset(now),
             Request::Hunt(set) => self.rynthai_hunt(set),
+            Request::LootRares(on) => self.rynthai_loot_rares(on),
+            Request::PopOut(true) => self.pop_out(WindowId::RynthAi),
+            Request::PopOut(false) => self.dock(WindowId::RynthAi),
+            Request::SummonPets(on) => {
+                let a = super::automation::PetsAsk::Summon(on);
+                if let Some(p) = &mut self.automation.view.pet {
+                    p.summon = on;
+                }
+                if let Some(p) = &mut self.item_rules.view.pets {
+                    p.summon = on;
+                }
+                self.monster_rules.note_pets(&a);
+                self.automation
+                    .combat_request(super::automation::CombatRequest::Pets(a));
+            }
+            // The cell is read from the next frame's game, as a typed command reads it.
+            Request::Hazard(mark) => {
+                self.automation_word(&["hazard", if mark { "add" } else { "del" }]);
+            }
             Request::Choose(k @ (FileKind::Profile | FileKind::Layout), i) => {
                 let name = self
                     .rynthai
@@ -1047,4 +1478,56 @@ impl Windows {
             }
         }
     }
+}
+
+/// The Mini Remote's pet: the one out, else the next combat essence.
+fn pet_name(p: Option<&super::automation::PetRemoteView>) -> Option<String> {
+    let p = p?;
+    p.out
+        .as_ref()
+        .map(|o| o.name.clone())
+        .or_else(|| p.line.as_ref().map(|(n, _)| n.clone()))
+}
+
+/// A time as RynthAi's Mini Remote shows it: `1:05`, or `1:02:05` past an hour.
+fn pet_clock(secs: u32) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Beside the pet's name: the time it has left, or how long it has been out while the server has
+/// not said; how the next essence stands with none out.
+fn pet_note(p: Option<&super::automation::PetRemoteView>) -> Option<(String, panel::PetTone)> {
+    use panel::PetTone;
+    let p = p?;
+    let healing = p.line.as_ref().is_some_and(|(_, s)| s == "Healing");
+    if let Some(o) = &p.out {
+        if healing {
+            return Some(("Healing".to_owned(), PetTone::Busy));
+        }
+        return Some(match o.left {
+            Some(left) => {
+                let tone = if left <= 30 {
+                    PetTone::Low
+                } else if left <= 90 {
+                    PetTone::Busy
+                } else {
+                    PetTone::Good
+                };
+                (format!("{} left", pet_clock(left)), tone)
+            }
+            None => (format!("Out {}", pet_clock(o.out_for)), PetTone::Quiet),
+        });
+    }
+    let (_, state) = p.line.as_ref()?;
+    let tone = match state.as_str() {
+        "Ready" | "Out" => PetTone::Good,
+        "Healing" => PetTone::Busy,
+        _ => PetTone::Low,
+    };
+    Some((state.clone(), tone))
 }

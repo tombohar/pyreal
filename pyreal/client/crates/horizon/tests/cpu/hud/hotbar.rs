@@ -70,6 +70,58 @@ fn a_shortcut_keeps_its_cooldown_sweep_until_the_game_ends_the_cooldown() {
 }
 
 #[test]
+fn a_locked_shortcut_bar_selects_on_a_press_and_keeps_its_shortcut_where_it_is() {
+    let state = player_with_a_shortcut_in_slot(2);
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        bars_locked: true,
+        ..Default::default()
+    });
+    h.frame(&state);
+    h.frame(&state);
+    let (x, y) = centre(slot_rect(&h, 2));
+    let (tx, ty) = centre(slot_rect(&h, 5));
+    h.move_to(x, y);
+    h.press();
+    let mut requests = h.frame(&state).requests;
+    h.move_to(tx, ty);
+    requests.extend(h.frame(&state).requests);
+    h.frame(&state);
+    h.release();
+    requests.extend(h.frame(&state).requests);
+    assert_eq!(requests, vec![UiRequest::Select(SWORD)]);
+}
+
+#[test]
+fn a_shift_drag_moves_a_shortcut_along_a_locked_shortcut_bar() {
+    let state = player_with_a_shortcut_in_slot(2);
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        bars_locked: true,
+        ..Default::default()
+    });
+    h.frame(&state);
+    let (x, y) = centre(slot_rect(&h, 2));
+    let (tx, ty) = centre(slot_rect(&h, 7));
+    h.input.shift = true;
+    h.move_to(x, y);
+    h.press();
+    assert!(h.frame(&state).requests.is_empty());
+    h.move_to(x + 20.0, y);
+    let picked = h.frame(&state);
+    assert_eq!(picked.requests, vec![UiRequest::RemoveShortcut(SWORD)]);
+    h.input.shift = false;
+    h.move_to(tx, ty);
+    h.frame(&state);
+    h.release();
+    assert_eq!(
+        h.frame(&state).requests,
+        vec![UiRequest::DragDrop {
+            item: SWORD,
+            target: DropTarget::ShortcutAlias { slot: 7, from: 2 },
+        }]
+    );
+}
+
+#[test]
 fn a_click_on_a_shortcut_selects_the_item_and_a_double_click_uses_it() {
     let state = player_with_a_shortcut_in_slot(2);
     let mut h = Harness::new(Default::default());
@@ -695,21 +747,25 @@ fn caster_with_tabs(tabs: usize) -> GameState {
 }
 
 #[test]
-fn a_click_on_a_spell_bar_tab_turns_the_bar_to_it() {
+fn the_spell_bar_s_tabs_share_its_width_and_a_click_on_one_turns_the_bar_to_it() {
     use pyreal_horizon::ui::kit::Drop;
     let state = caster_with_tabs(8);
     let mut h = Harness::new(Default::default());
     h.frame(&state);
-    // With no art a slot is its own frame: the plate stands six past it, and the tabs, twenty
-    // four apart, stand sixteen tall on the plate's top edge from six in.
-    let first = spell_slot(&h, 0);
-    let third = (first.x + 2.0 * 24.0 + 11.0, first.y - 6.0 - 8.0);
-    h.move_to(third.0, third.1);
-    h.press();
-    h.frame(&state);
-    h.release();
-    h.frame(&state);
-    assert_eq!(h.ui.hud.spell_tab(), 2);
+    // With no art a slot is its own frame: the plate stands six past it, and the tabs, sixteen
+    // tall on the plate's top edge, run from one end of it to the other.
+    let (first, last) = (spell_slot(&h, 0), spell_slot(&h, 11));
+    let (left, right) = (first.x - 6.0, last.right() + 6.0);
+    let y = first.y - 6.0 - 8.0;
+    let third = left + (right - left) * 2.5 / 8.0;
+    for (x, tab) in [(right - 2.0, 7), (left + 2.0, 0), (third, 2)] {
+        h.move_to(x, y);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+        assert_eq!(h.ui.hud.spell_tab(), tab, "at {x}");
+    }
     assert!(h
         .ui
         .drops
@@ -782,13 +838,14 @@ fn a_world_with_one_bar_of_favorites_shows_no_tabs_over_the_spell_bar() {
         let mut h = Harness::new(Default::default());
         h.frame(state);
         let first = spell_slot(&h, 0);
-        // A tab stands where the first one would, over the plate's top edge.
+        // A tab's side stands where the first one's would, under its round corner.
         h.list.quads.iter().any(|q| {
             q.dst.y < first.y - 6.0
                 && q.dst.bottom() > first.y - 7.0
-                && q.dst.x >= first.x
-                && q.dst.right() <= first.x + 30.0
-                && (q.dst.h - 16.0).abs() < 0.01
+                && q.dst.x >= first.x - 6.01
+                && q.dst.right() <= first.x + 80.0
+                && (q.dst.w - 1.0).abs() < 0.01
+                && (q.dst.h - 9.0).abs() < 0.01
         })
     };
     assert!(tabs(&caster_with_tabs(8)));
@@ -798,13 +855,17 @@ fn a_world_with_one_bar_of_favorites_shows_no_tabs_over_the_spell_bar() {
 #[test]
 fn the_spell_bar_s_whole_edge_dims_and_comes_back() {
     let state = caster_with_tabs(8);
-    // The plate's edge lines, longer than any tab's: the outer one is the strongest.
+    // The plate's edge lines, thicker than any tab's: the outer one is the strongest.
     let edge = |h: &Harness| -> Vec<u32> {
         let a: Vec<u32> = h
             .list
             .quads
             .iter()
-            .filter(|q| q.colour & 0x00FF_FFFF == 0x0070_A8F0 && q.dst.w.max(q.dst.h) > 40.0)
+            .filter(|q| {
+                q.colour & 0x00FF_FFFF == 0x0070_A8F0
+                    && q.dst.w.max(q.dst.h) > 40.0
+                    && q.dst.w.min(q.dst.h) > 1.2
+            })
             .map(|q| q.colour >> 24)
             .collect();
         let most = a.iter().copied().max().unwrap_or(0);
@@ -816,6 +877,26 @@ fn the_spell_bar_s_whole_edge_dims_and_comes_back() {
         h.frame(&state);
         let a = edge(&h);
         assert_eq!(a.len(), 4, "the four sides dim as one: {a:?}");
+        // The top and foot of the seven tabs not shown, a pixel thick, dim as the plate does.
+        let tabs: Vec<u32> = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| q.colour & 0x00FF_FFFF == 0x0070_A8F0)
+            .filter(|q| (q.dst.h - 1.0).abs() < 0.01 && q.dst.w > 40.0 && q.dst.w < 100.0)
+            .map(|q| q.colour >> 24)
+            .collect();
+        assert_eq!(tabs, vec![a[0]; 14]);
+        // So do their round corners, seven pixels square.
+        let corners: Vec<u32> = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| q.colour & 0x00FF_FFFF == 0x0070_A8F0)
+            .filter(|q| (q.dst.w - 7.0).abs() < 0.01 && (q.dst.h - 7.0).abs() < 0.01)
+            .map(|q| q.colour >> 24)
+            .collect();
+        assert_eq!(corners, vec![a[0]; 14]);
         seen.push(a[0]);
     }
     let (low, high) = (seen.iter().min().unwrap(), seen.iter().max().unwrap());

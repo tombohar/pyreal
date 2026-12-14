@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::command::Command;
-use crate::heal::{KitRules, Restorative, Vital, VitalEffect, VitalSpell};
+use crate::heal::{DispelSpell, KitRules, Restorative, Vital, VitalEffect, VitalSpell};
 
 /// A school of magic, as the spell table numbers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -129,6 +129,11 @@ pub struct Catalogue {
     pub vital_spells: BTreeMap<u32, VitalSpell>,
     /// The Life Magic spells that restore another character's vital, by id.
     pub other_vital_spells: BTreeMap<u32, VitalSpell>,
+    /// The self dispels Cast Dispel Self casts, by id.
+    pub dispels: BTreeMap<u32, DispelSpell>,
+    /// The ids in `spells` that are a fellowship's: in no family, so cast only in the place of
+    /// a self buff.
+    pub fellowship: BTreeSet<u32>,
 }
 
 /// A spell name without its level: "Strength Self VI" is "Strength Self", "Incantation of
@@ -246,6 +251,23 @@ impl Catalogue {
     #[must_use]
     pub fn with_other_vital_spells(mut self, spells: Vec<VitalSpell>) -> Self {
         self.other_vital_spells = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// With the era's self dispels.
+    #[must_use]
+    pub fn with_dispels(mut self, spells: Vec<DispelSpell>) -> Self {
+        self.dispels = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// With the era's lasting spells that reach a whole fellowship.
+    #[must_use]
+    pub fn with_fellowship_spells(mut self, spells: Vec<Spell>) -> Self {
+        for s in spells {
+            self.fellowship.insert(s.id);
+            self.spells.insert(s.id, s);
+        }
         self
     }
 
@@ -407,9 +429,31 @@ pub struct Character {
     pub fighting: bool,
     /// The client is still finishing an action (a cast, a use).
     pub busy: bool,
+    /// The player, not automation, cast a spell in the last few seconds.
+    pub cast_lately: bool,
     /// The client is ready for an item to be used or moved: no attack swing and no other item
     /// request under way. The stance does not matter.
     pub items_ready: bool,
+    /// What the character has to fight with; none when that isn't known.
+    pub arms: Option<Arms>,
+    /// The buff items in the pack ([`crate::buff::BUFF_ITEMS`]), by id and name.
+    pub buff_items: Vec<(u32, String)>,
+    /// The Cooking Pot, dried rations and field rations in the pack, by id, name and stack
+    /// count, to cook field rations with.
+    pub ration_items: Vec<(u32, String, u32)>,
+    /// The dispel items in the pack ([`crate::heal::DISPEL_ITEMS`]), by id and name.
+    pub dispel_items: Vec<(u32, String)>,
+    /// The character is in a fellowship.
+    pub in_fellowship: bool,
+}
+
+/// The kinds of weapon a character has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Arms {
+    /// A melee or missile weapon in hand, or carried and listed to fight with.
+    pub physical: bool,
+    /// A wand, staff or orb in hand or carried.
+    pub caster: bool,
 }
 
 /// A weapon of either kind, in the item type.
@@ -431,10 +475,6 @@ impl Hands {
     pub fn take(&mut self, c: &Character) {
         self.main = c.weapon.or(self.main);
         self.off = c.off_hand.or(self.off);
-    }
-
-    pub const fn is_empty(self) -> bool {
-        self.main.is_none() && self.off.is_none()
     }
 
     pub fn ids(self) -> impl Iterator<Item = u32> {
@@ -539,13 +579,16 @@ impl Character {
             .copied()
     }
 
-    /// The mana kept for Stamina to Mana: 1.5 times what the best one costs, at most half the
-    /// most mana; 0 with none to cast.
+    /// The mana kept for Stamina to Mana, as RynthAi's: 1.5 times what the best one costs, at
+    /// most halfway from its cost to the most mana. It is 0 with none to cast or when it costs
+    /// the most mana or more.
     #[must_use]
     pub fn mana_reserve(&self) -> u32 {
         let most = self.mana.1;
         match self.stamina_to_mana().map(|sp| sp.mana) {
-            Some(cost) if cost > 0 && most > 0 => (cost * 3).div_ceil(2).min(most / 2),
+            Some(cost) if cost > 0 && most > cost => {
+                (cost * 3).div_ceil(2).min(cost + (most - cost) / 2)
+            }
             _ => 0,
         }
     }

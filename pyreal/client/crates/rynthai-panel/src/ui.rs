@@ -80,11 +80,17 @@ pub struct Ui<'x, 'p, 'a> {
     tip: Option<(String, Vec<String>)>,
     controls: Vec<(String, Rect)>,
     texts: Vec<String>,
+    spans: Vec<(String, Rect)>,
 }
 
 impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
-    pub fn new(p: &'x mut Painter<'p>, ctx: &'x mut Ctx<'a>, size: u32) -> Self {
-        let t = Theme::of(p.art.palette(), ctx);
+    pub fn new(
+        p: &'x mut Painter<'p>,
+        ctx: &'x mut Ctx<'a>,
+        size: u32,
+        custom: Option<&crate::theme::Custom>,
+    ) -> Self {
+        let t = Theme::of(ctx, custom);
         let size = f32::from(u16::try_from(size.clamp(50, 200)).unwrap_or(100)) / 100.0;
         let k = p.scale * size;
         Self {
@@ -97,6 +103,25 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
             tip: None,
             controls: Vec::new(),
             texts: Vec::new(),
+            spans: Vec::new(),
+        }
+    }
+
+    /// A frame in the colours `t`, at `size` percent: for a window that has its theme already.
+    pub fn with_theme(p: &'x mut Painter<'p>, ctx: &'x mut Ctx<'a>, size: u32, t: Theme) -> Self {
+        let size = f32::from(u16::try_from(size.clamp(50, 200)).unwrap_or(100)) / 100.0;
+        let k = p.scale * size;
+        Self {
+            p,
+            ctx,
+            t,
+            k,
+            size,
+            lines: Vec::new(),
+            tip: None,
+            controls: Vec::new(),
+            texts: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -117,7 +142,18 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
     pub fn style(&self, face: Face, colour: Argb, track: f32) -> TextStyle {
         let (family, points) = face.of();
         let points = points * self.size;
-        TextStyle::new(family, points, colour).tracking(track * points)
+        TextStyle::new(family, points, self.t.text_colour(self.p.art, colour))
+            .tracking(track * points)
+            .as_is(self.t.as_is)
+    }
+
+    /// `r` filled with `colour`, in the theme's way (recoloured to the scheme, or as it is).
+    pub fn fill(&mut self, r: Rect, colour: Argb) {
+        if self.t.fills_as_is(colour) {
+            self.p.fill_as_is(r, colour);
+        } else {
+            self.p.fill(r, colour);
+        }
     }
 
     /// How wide `text` is in `style`, in screen pixels.
@@ -137,7 +173,10 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
             clip: None,
         });
         self.texts.push(text.to_owned());
-        self.p.measure(&style, text)
+        let w = self.p.measure(&style, text);
+        self.spans
+            .push((text.to_owned(), Rect::new(x.round(), y, w, h)));
+        w
     }
 
     /// [`Self::text`] cut to `clip`.
@@ -154,6 +193,15 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         if let Some(l) = self.lines.last_mut() {
             l.clip = Some(clip);
         }
+    }
+
+    /// The text queued so far and its colour, for tests.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> Vec<(String, Argb)> {
+        self.lines
+            .iter()
+            .map(|l| (l.text.clone(), l.style.colour))
+            .collect()
     }
 
     /// The text queued so far, drawn now (over the shapes drawn before it).
@@ -206,6 +254,12 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         }
     }
 
+    /// The tooltip asked for so far this frame.
+    #[must_use]
+    pub const fn tooltip(&self) -> Option<&(String, Vec<String>)> {
+        self.tip.as_ref()
+    }
+
     /// A tooltip whose text RynthAi gives as lines joined by `\n`: its first line the title.
     pub fn tip_text(&mut self, text: &str) {
         let mut it = text.split('\n');
@@ -214,6 +268,11 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         if self.tip.is_none() {
             self.tip = Some((title, rest));
         }
+    }
+
+    /// Each line so far and where it lies: its width along its band, for tests.
+    pub fn take_spans(&mut self) -> Vec<(String, Rect)> {
+        std::mem::take(&mut self.spans)
     }
 
     /// The controls, the lines and the tooltip of the frame.

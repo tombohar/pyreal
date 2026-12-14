@@ -17,15 +17,16 @@
 //!
 //! **Must never** reach the game, the runtime, the automation or the platform: what it shows
 //! comes in a [`View`] and what it asks goes out as a [`Request`], so the interface decides what
-//! each control does; and it keeps nothing in globals (the hot reload's library has globals of
-//! its own), all of its state being the [`State`] its host holds.
+//! each control does; and it keeps nothing in globals, all of its state being the [`State`] its
+//! host holds.
 //!
 //! [`icons`] holds the keys' icons, [`glyphs`] the small line icons, [`theme`] the colours,
-//! [`dash`] the panel, [`drawers`] its drawers, [`menus`] its popups and [`hunt`] the Outdoor
+//! [`flat`] the look every RynthSuite view shares, [`dash`] the panel, [`drawers`] its drawers, [`menus`] its popups and [`hunt`] the Outdoor
 //! Hunt window.
 
 pub mod dash;
 pub mod drawers;
+pub mod flat;
 pub mod glyphs;
 pub mod hunt;
 pub mod icons;
@@ -35,11 +36,26 @@ pub mod theme;
 pub mod ui;
 
 pub use interface::{
-    Drawer, FileAct, FileKind, FileRow, FileVerb, HuntSet, HuntWindow, Key, Masked, NavKind, Output, Patrol, Popup,
-    Prefs, Remote, Request, Run, Setting, Side, Stance, State, Switch, View, Window,
+    Drawer, FileAct, FileKind, FileRow, FileVerb, HuntSet, HuntWindow, Key, Masked, NavKind,
+    Output, Patrol, PetTone, Popup, Prefs, Remote, Request, Run, Setting, Side, Stance, State,
+    Switch, View, Window,
 };
 
 use pyreal_ui_kit::draw::Rect;
+
+/// Whether the RynthSuite windows show what Pyreal hasn't ported yet: greyed rows and controls,
+/// the counts of what is ported, and menu items with nothing behind them. Its default is this
+/// build's `unported` feature; tests turn it either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unported(pub bool);
+
+#[allow(clippy::derivable_impls)]
+// LINT-OK: derivable only in builds without the feature.
+impl Default for Unported {
+    fn default() -> Self {
+        Self(cfg!(feature = "unported"))
+    }
+}
 use pyreal_ui_kit::paint::Painter;
 use pyreal_ui_kit::widgets::Ctx;
 
@@ -106,8 +122,9 @@ pub fn frame(
             state.popup_close = Some(popup);
         }
     }
-    let mut ui = ui::Ui::new(p, ctx, state.prefs.size);
+    let mut ui = ui::Ui::new(p, ctx, state.prefs.size, view.colours.as_ref());
     dash::frame(&mut ui, body, view, state, &mut out);
+    state.text_spans = ui.take_spans();
     let (controls, texts, tip) = ui.finish();
     state.controls = controls;
     state.texts = texts;

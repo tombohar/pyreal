@@ -12,13 +12,12 @@ use crate::platform::host::Host;
 use crate::present::ClientPresentation;
 
 mod automation;
-mod automation_files;
 mod horizon;
 mod horizon_keys;
-mod navigation;
 mod loot_editor;
 pub mod low_power;
 mod nav_marks;
+mod navigation;
 mod plugins;
 mod scripted_run;
 
@@ -234,7 +233,8 @@ impl<H: Host> ClientShell<H> {
         };
         tracing::info!("device input started on the newly opened data files");
         if let Some(ui) = self.horizon.ui.as_mut() {
-            input.set_horizon_layout(ui.ui.options.key_layout.unwrap_or_default());
+            input.set_horizon_layout(ui.ui.options.key_layout_in_effect());
+            input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys);
             input.activate_horizon(true);
             self.horizon.keys.invalidate();
             ui.reread_option_rows(cx);
@@ -257,7 +257,8 @@ impl<H: Host> ClientShell<H> {
     fn enter_horizon(&mut self, cx: &mut Cx<'_, H>) {
         if let Some(input) = self.shared.input.as_mut() {
             if let Some(ui) = self.horizon.ui.as_ref() {
-                input.set_horizon_layout(ui.ui.options.key_layout.unwrap_or_default());
+                input.set_horizon_layout(ui.ui.options.key_layout_in_effect());
+                input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys);
             }
             input.activate_horizon(true);
         }
@@ -283,7 +284,10 @@ impl<H: Host> ClientShell<H> {
         }
         if let Some(input) = self.shared.input.as_mut() {
             // The key layout chosen in Settings, or by a new player's answer.
-            if input.set_horizon_layout(ui.ui.options.key_layout.unwrap_or_default()) {
+            if input.set_horizon_layout(ui.ui.options.key_layout_in_effect()) {
+                self.horizon.keys.invalidate();
+            }
+            if input.set_inverted_camera_keys(ui.ui.options.inverted_camera_keys) {
                 self.horizon.keys.invalidate();
             }
             // The key bindings page: what it asked last frame, the key it waits for, and the
@@ -310,18 +314,11 @@ impl<H: Host> ClientShell<H> {
             input.set_character_session_input_maps(game);
             input.set_explore_input_maps(ui.exploring());
             input.set_mode_input_maps(if game { &[] } else { &[9] });
-            input.set_focused_input_maps(if ui.ui.typing() {
-                &crate::input::FOCUSED_TEXT_MAP_REGISTRATIONS
-            } else {
-                &[]
-            });
+            follow_text_focus(input, ui.ui.text_focus);
             input.set_target_input_map(
                 cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None,
             );
             input.finish_session_retirement(|released| cx.accept_actions(released));
-            if input.manager.text.text_mode != ui.ui.typing() {
-                input.set_text_mode(ui.ui.typing());
-            }
             input.use_time(now);
             let events = input.take_events();
             let rest = ui.take_actions(cx, events, input.mouse_pos(), now);
@@ -365,6 +362,19 @@ impl<H: Host> ClientShell<H> {
     }
 }
 
+/// The text box's input maps and the text mode while the interface's text box has the keyboard,
+/// and neither while none does.
+fn follow_text_focus(input: &mut crate::input::InputShell, text_focus: bool) {
+    input.set_focused_input_maps(if text_focus {
+        &crate::input::FOCUSED_TEXT_MAP_REGISTRATIONS
+    } else {
+        &[]
+    });
+    if input.manager.text.text_mode != text_focus {
+        input.set_text_mode(text_focus);
+    }
+}
+
 impl<H: Host> Shell for ClientShell<H> {
     type Hud = crate::hud::Hud;
     type Present = dyn ClientPresentation;
@@ -405,6 +415,11 @@ impl<H: Host> Shell for ClientShell<H> {
         let events: Vec<_> = self.shared.window_events.borrow_mut().drain(..).collect();
         let pad = self.shared.gamepad.poll();
         let pad = self.shared.scripted_pad.or(pad);
+        // The keys are walked with the text box's maps as the keyboard stands now, so the first
+        // Enter after a box lets go is the game's.
+        if let (Some(input), Some(ui)) = (self.shared.input.as_mut(), self.horizon.ui.as_ref()) {
+            follow_text_focus(input, ui.ui.text_focus);
+        }
         // A drag that ended after the last frame's events.
         self.follow_pointer_drag(cx, time_ms);
         for event in &events {
@@ -603,6 +618,12 @@ impl<H: Host> Shell for ClientShell<H> {
     ) {
         service_journal(cx);
         cx.service_kept_appraisals();
+        let backup = self
+            .horizon
+            .ui
+            .as_ref()
+            .is_none_or(|h| h.ui.options.character_backup);
+        cx.service_character_backup(backup);
         self.bring_up(cx);
         self.reread_files_when_patched(cx);
         self.start_input_on_new_files(cx);
@@ -690,6 +711,18 @@ impl<H: Host> Shell for ClientShell<H> {
                     found,
                 ),
         };
+        // The cursor is drawn at the interface's scale, or at the player's Cursor Size.
+        if let Some(ui) = self.horizon.ui.as_ref() {
+            let (w, h) = cx.present().size();
+            #[allow(clippy::cast_precision_loss)]
+            let screen = (w as f32, h as f32);
+            self.shared
+                .cursor
+                .set_scale(ui.ui.layout_scale(screen), ui.ui.options.cursor_size);
+        }
+        self.shared
+            .pointer
+            .keep_on_screen(pyreal_client_contract::options::pointer_fence::keeps_pointer());
         let store = std::sync::Arc::clone(cx.store());
         self.shared.cursor.update_cursor(&store, inputs);
     }

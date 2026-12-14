@@ -120,16 +120,12 @@ fn copy_new(from: &Path, to: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whether a loose file of the earlier folder is one the servers share: the defaults, the spend,
-/// and the settings, loot, route and Buff Others files of the versions before those, which the
-/// move into the new layout reads. Not the logs.
+/// Whether a loose file of the earlier folder is one the servers share: the defaults, and the
+/// settings, loot and route files of the versions before those, which the move into the new
+/// layout reads. Not the logs.
 fn shared_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == crate::automation::spend::FILE
-        || lower.ends_with(".toml")
-        || lower.ends_with(".utl")
-        || lower.ends_with(".nav")
-        || lower.ends_with(".buff-others.txt")
+    lower.ends_with(".toml") || lower.ends_with(".utl") || lower.ends_with(".nav")
 }
 
 /// What one pass copied, by what it was, and what could not be.
@@ -274,18 +270,13 @@ pub fn bring_across(f: &Files, old: &Path) -> Vec<String> {
             }
         }
     }
-    if !done.iter().any(|l| *l == who) {
+    if !done.contains(&who) {
         let mut c = Copied::default();
         let name = safe_name(&f.character);
         c.one(
             "character settings file",
             &old_world.join(format!("{name}.toml")),
             &f.character_path(),
-        );
-        c.one(
-            "shop ledger",
-            &old_world.join(format!("{name}.shop-ledger.txt")),
-            &f.trade_dir().join(format!("{name}.shop-ledger.txt")),
         );
         lines.extend(c.lines(old, &server.display().to_string()));
         if c.failed.is_empty() {

@@ -24,12 +24,25 @@ fn num(n: f64) -> String {
 pub fn type_of(row: &Row) -> String {
     match row.kind {
         Kind::Bool { default } => format!("On/off, default {}", if default { "on" } else { "off" }),
-        Kind::Int { default, min, max, .. } => format!("Whole number {min} to {max}, default {default}"),
-        Kind::Float { default, min, max, .. } => {
-            format!("Number {} to {}, default {}", num(f64::from(min)), num(f64::from(max)), num(f64::from(default)))
+        Kind::Int {
+            default, min, max, ..
+        } => format!("Whole number {min} to {max}, default {default}"),
+        Kind::Float {
+            default, min, max, ..
+        } => {
+            format!(
+                "Number {} to {}, default {}",
+                num(f64::from(min)),
+                num(f64::from(max)),
+                num(f64::from(default))
+            )
         }
         Kind::Combo { default, items } => {
-            let list = items.iter().map(|s| s.trim()).collect::<Vec<_>>().join(", ");
+            let list = items
+                .iter()
+                .map(|s| s.trim())
+                .collect::<Vec<_>>()
+                .join(", ");
             let list = if list.len() > 90 {
                 format!("{} choices", items.len())
             } else {
@@ -45,11 +58,10 @@ pub fn type_of(row: &Row) -> String {
                 format!("Text, default {default}")
             }
         }
-        Kind::Colour { default } => format!("Colour, default #{:06X}", default & 0x00FF_FFFF),
+        Kind::Colour { default } => format!("Color, default #{:06X}", default & 0x00FF_FFFF),
         Kind::Button { caption } => format!("Button \"{caption}\""),
-        Kind::Hotkeys => "Hotkeys editor".to_owned(),
-        Kind::Server => "Server list".to_owned(),
         Kind::Trace => "Trace categories".to_owned(),
+        Kind::Hotkeys => "Hotkeys editor".to_owned(),
         Kind::Section | Kind::Spacer | Kind::Note | Kind::Status => String::new(),
     }
 }
@@ -58,7 +70,9 @@ pub fn type_of(row: &Row) -> String {
 fn tab_table(out: &mut String, tab: &Tab) {
     let (p, t) = ports::counts(tab);
     let _ = writeln!(out, "## {} ({p} of {t} ported)\n", tab.name);
-    out.push_str("| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |\n");
+    out.push_str(
+        "| Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |\n",
+    );
     out.push_str("| --- | --- | --- | --- |\n");
     let mut section = String::new();
     for row in tab.rows {
@@ -82,11 +96,13 @@ fn tab_table(out: &mut String, tab: &Tab) {
                     says.push_str(port.note);
                 }
                 for (i, why) in port.greyed_items {
+                    // Pyreal's own choices where the row has them, else RynthAi's.
                     let item = match row.kind {
+                        _ if !port.items.is_empty() => port.items.get(*i).copied().unwrap_or(""),
                         Kind::Combo { items, .. } => items.get(*i).copied().unwrap_or(""),
                         _ => "",
                     };
-                    let _ = write!(says, " Greyed choice {item}: {why}");
+                    let _ = write!(says, " Greyed choice {}: {why}", item.trim());
                 }
                 ("yes", says)
             }
@@ -114,8 +130,9 @@ pub fn markdown() -> String {
     out.push_str(
         "Written by the `rynth_settings` window's audit from the tables the window draws from, so it \
          matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal \
-         setting that the window reads and writes live; every other row is drawn greyed with NOT \
-         PORTED YET and the sentence below says what Pyreal is missing.\n\n",
+         setting that the window reads and writes live. Every other row is drawn greyed with Not \
+         ported yet, and the sentence below says what Pyreal is missing. Stable releases, built \
+         without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).\n\n",
     );
     let _ = writeln!(
         out,
@@ -132,25 +149,16 @@ pub fn markdown() -> String {
         tab_table(&mut out, tab);
     }
     out.push_str("## What to build next\n\nGrouped by feature, the largest first. Each says what the rows need.\n\n");
-    let mut groups: BTreeMap<&str, (&str, Vec<String>)> = BTreeMap::new();
+    // Each group's sentences (one for each way its rows fall short) and its rows.
+    let mut groups: BTreeMap<&str, (Vec<&str>, Vec<String>)> = BTreeMap::new();
     for tab in tabs() {
-        let mut section = String::new();
-        for row in tab.rows {
-            if matches!(row.kind, Kind::Section) {
-                section = row.label.to_owned();
-                continue;
-            }
-            if !row.is_setting() {
-                continue;
-            }
+        for row in tab.rows.iter().filter(|r| r.is_setting()) {
             if let Some(Status::Missing(g)) = ports::status(row.id) {
-                let name = format!("{}: {}", tab.name, row.label.trim());
-                let _ = &section;
-                groups
-                    .entry(g.group)
-                    .or_insert((g.missing, Vec::new()))
-                    .1
-                    .push(name);
+                let group = groups.entry(g.group).or_default();
+                if !group.0.contains(&g.missing) {
+                    group.0.push(g.missing);
+                }
+                group.1.push(format!("{}: {}", tab.name, row.label.trim()));
             }
         }
     }
@@ -158,7 +166,7 @@ pub fn markdown() -> String {
     ordered.sort_by(|a, b| b.1 .1.len().cmp(&a.1 .1.len()).then(a.0.cmp(b.0)));
     for (group, (missing, rows)) in ordered {
         let _ = writeln!(out, "### {group} ({} rows)\n", rows.len());
-        let _ = writeln!(out, "{}\n", cell(missing));
+        let _ = writeln!(out, "{}\n", cell(&missing.join(" ")));
         let shown: Vec<&str> = rows.iter().take(12).map(String::as_str).collect();
         let _ = write!(out, "Rows: {}", shown.join("; "));
         if rows.len() > shown.len() {

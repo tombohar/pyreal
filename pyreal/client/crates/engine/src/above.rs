@@ -100,6 +100,7 @@ impl Engine {
         r.world_origin = main.world_origin;
         r.bed = main.bed;
         r.cliff_rock = main.cliff_rock;
+        r.weathering = main.weathering;
         r.water_on = main.water_on;
         r.cut_ground = main.cut_ground;
         // Every near level, wherever it stands: from this high the game's distances drop it all.
@@ -146,6 +147,7 @@ impl Engine {
                 format: FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             }),
         };
         let lod = crate::renderer::room_scale(&camera, r.lod_bias);

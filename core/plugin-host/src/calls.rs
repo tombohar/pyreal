@@ -132,7 +132,8 @@ pub const TOAST_MAX_SECS: f64 = 30.0;
 /// The client's own commands that open a file the line names: never a plugin's line.
 const FILE_VERBS: [&str; 4] = ["log", "loadfile", "loadui", "saveui"];
 
-/// The bots' command words (VTank, RynthAi, Mag-Tools, UtilityBelt): never sent to the world.
+/// The bots' command words (VTank, RynthAi, Mag-Tools, UtilityBelt): never sent to the world, and
+/// kept for the client's automation (no plugin claims one).
 pub const BOT_VERBS: [&str; 4] = ["vt", "ra", "mt", "ub"];
 
 /// What a line a plugin sends asks of the game, by the client command it runs.
@@ -241,6 +242,7 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
                 share
             }
         },
+        ends_when_stuck: false,
     };
     Ok((allow, show))
 }
@@ -404,8 +406,8 @@ impl Call<'_, '_> {
             "icon" => Value::from(d.icon_id),
             "type" => Value::from(d.obj_type),
             "wcid" => Value::from(d.wcid),
-            "container" => Value::from(d.container_id.map(|c| c.0)),
-            "wielder" => Value::from(d.wielder_id.map(|c| c.0)),
+            "container" => Value::from(crate::reads::holder(d.container_id).map(|c| c.0)),
+            "wielder" => Value::from(crate::reads::holder(d.wielder_id).map(|c| c.0)),
             "stack" => Value::from(d.stack_size.map(u32::from)),
             "value" => Value::from(d.value),
             "burden" => Value::from(d.burden.map(u32::from)),
@@ -419,7 +421,7 @@ impl Call<'_, '_> {
             "uses" => Value::from(d.structure.map(u32::from)),
             "max_uses" => Value::from(d.max_structure.map(u32::from)),
             "max_stack" => Value::from(d.max_stack_size.map(u32::from)),
-            "slot" => Value::from(d.location),
+            "slot" => Value::from(crate::reads::slot(d.location)),
             "material" => Value::from(d.material_type),
             "workmanship" => Value::from(d.workmanship.map(f64::from)),
             "plural" => Value::from(d.plural_name.clone()),
@@ -521,10 +523,14 @@ impl Call<'_, '_> {
                     && contains
                         .as_deref()
                         .is_none_or(|c| d.name.to_lowercase().contains(c))
-                    && container.is_none_or(|c| d.container_id.map(|x| i64::from(x.0)) == Some(c))
+                    && container.is_none_or(|c| {
+                        crate::reads::holder(d.container_id).map(|x| i64::from(x.0)) == Some(c)
+                    })
                     && kind.is_none_or(|t| i64::from(d.obj_type) == t)
                     && wcid.is_none_or(|c| i64::from(d.wcid) == c)
-                    && wielder.is_none_or(|c| d.wielder_id.map(|x| i64::from(x.0)) == Some(c))
+                    && wielder.is_none_or(|c| {
+                        crate::reads::holder(d.wielder_id).map(|x| i64::from(x.0)) == Some(c)
+                    })
                     && match class {
                         Value::Nil => true,
                         Value::Str(s) => crate::reads::class_of(w).1.eq_ignore_ascii_case(s),
@@ -541,6 +547,8 @@ impl Call<'_, '_> {
                     })
             })
             .filter(|(k, _)| Some(*k) != player || monster.is_none())
+            // What is out of the world is not drawn, and is not found until it stands in it again.
+            .filter(|(k, _)| !f.places.out_of_world(*k))
             .filter(|(k, _)| parity.as_ref().is_none_or(|p| p.contains(k)))
             .filter(|(k, _)| {
                 within.is_none_or(|r| {
@@ -610,7 +618,7 @@ impl Call<'_, '_> {
             .as_ref()
             .and_then(|n| n.engine.lease_gate(&n.world, &me, domain));
         if self.world_allows(domain) && leased.is_none() {
-            Ok(None)
+            Ok(self.yield_to_automation(name, domain, true))
         } else {
             let me = self.slot.manifest.id.to_string();
             Ok(Some(self.shared.actions.refuse(
@@ -619,6 +627,31 @@ impl Call<'_, '_> {
                 "denied_by_world",
             )))
         }
+    }
+
+    /// An action no gesture asked for in `domain`, while the client's own automation works in it
+    /// or holds it: refused (`automation_running`, `automation_paused`, `player_moving`; see
+    /// [`pyreal_automation::Automation::plugin_wait`]). A movement is refused too while the
+    /// client's automation moves the character. The client's own meta runner is part of it.
+    fn yield_to_automation(
+        &mut self,
+        name: &'static str,
+        domain: AutoDomain,
+        yields: bool,
+    ) -> Option<i64> {
+        if self.slot.activation_until >= self.now() || self.slot.is_runner() {
+            return None;
+        }
+        let me = self.slot.manifest.id.to_string();
+        let native_moves =
+            domain == AutoDomain::Nav && self.shared.nav.owner() == Some(crate::automation::NATIVE);
+        let why = self
+            .shared
+            .automation
+            .as_ref()
+            .and_then(|n| n.engine.plugin_wait(&me, domain, yields))
+            .or(native_moves.then_some("automation_running"))?;
+        Some(self.shared.actions.refuse(&me, name, why))
     }
 
     /// A movement no gesture asked for, just after the player moved the character themselves:
@@ -700,7 +733,7 @@ impl Call<'_, '_> {
                     health: None,
                     max_health: None,
                     place: None,
-                    wcid: Some(u32::from(w.pwd.wcid)),
+                    wcid: Some(w.pwd.wcid),
                     species: None,
                     in_sight: None,
                     lob: None,
@@ -711,7 +744,7 @@ impl Call<'_, '_> {
             }
             // A line for the automation log, of the meta's (the runner's alone).
             "automation.metas_note" => {
-                if me != crate::automation::metas::RUNNER {
+                if !self.slot.is_runner() {
                     return Err(CallError::Unknown(op.to_owned()));
                 }
                 let text: String = arg_str(args, 0, "the line")?.chars().take(300).collect();
@@ -768,7 +801,7 @@ impl Call<'_, '_> {
                     let opt = arg_str(args, 0, "the option")?;
                     // The hunt's own options (its fence, Where to Hunt's outdoor settings).
                     if crate::automation::hunt::is_option(opt) {
-                        if me != crate::automation::metas::RUNNER {
+                        if !self.slot.is_runner() {
                             permitted(self.slot, BotFeature::CombatRoam)?;
                         }
                         let value = match args.get(1) {
@@ -810,7 +843,7 @@ impl Call<'_, '_> {
                     };
                     (f, on)
                 };
-                let runner = me == crate::automation::metas::RUNNER;
+                let runner = self.slot.is_runner();
                 if !runner {
                     permitted(self.slot, f)?;
                 }
@@ -823,6 +856,13 @@ impl Call<'_, '_> {
                 }
                 Ok(answer(n.engine.switch_by(&mut n.world, &me, &name, f, on)))
             }
+            // RynthAi's ranav[]: the route walked, as one JSON line.
+            "automation.nav" => Ok(Value::from(
+                self.shared
+                    .automation
+                    .as_ref()
+                    .map_or_else(|| "{}".to_owned(), |n| n.ranav()),
+            )),
             "automation.running" => Ok(Value::from(
                 match self.shared.automation.as_ref().map(|n| n.engine.phase()) {
                     Some(pyreal_automation::Phase::Running) => "running",
@@ -835,7 +875,7 @@ impl Call<'_, '_> {
             | "automation.metas_publish"
             | "automation.metas_state"
             | "automation.metas_route" => {
-                if me != crate::automation::metas::RUNNER {
+                if !self.slot.is_runner() {
                     return Err(CallError::Unknown(op.to_owned()));
                 }
                 let Some(n) = self.shared.automation.as_mut() else {
@@ -879,7 +919,7 @@ impl Call<'_, '_> {
     /// it (the client's meta runner, or a plugin with the feature's permissions), and carried out.
     fn automation_word(&mut self, verb: &str, words: &[String]) -> Result<Value, CallError> {
         use crate::automation::metawords::{asker, Asker};
-        let runner = self.slot.manifest.id.to_string() == crate::automation::metas::RUNNER;
+        let runner = self.slot.is_runner();
         let no = |why: &str| Ok(Value::map().with("ok", false).with("why", why));
         let word = match crate::botwords::read(verb, words) {
             Ok(w) => w,
@@ -918,6 +958,8 @@ impl Call<'_, '_> {
             }
         }
         Ok(match n.answer_word(verb, word, runner) {
+            // Empty: what comes of it is said as it happens.
+            Ok(said) if said.is_empty() => Value::map().with("ok", true),
             Ok(said) => Value::map().with("ok", true).with("said", said.as_str()),
             Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
         })
@@ -1060,6 +1102,7 @@ impl Call<'_, '_> {
                         }
                     }),
                 },
+                settle: false,
             },
             "nav.motion" => crate::nav::Goal::Motion {
                 key: match args.get("kind").as_str() {
@@ -1493,6 +1536,10 @@ impl Call<'_, '_> {
                     .refuse(&me, plan.kind.name(), "denied_by_world");
                 return Ok(Value::Int(id));
             }
+            let yields = plan.kind.yields_to_player();
+            if let Some(id) = self.yield_to_automation(plan.kind.name(), d, yields) {
+                return Ok(Value::Int(id));
+            }
         }
         if let (true, Some(d)) = (interactive, plan.domain) {
             if !self.config.policy.allows(d, true) {
@@ -1555,6 +1602,9 @@ impl HostCalls for Call<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn call(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
         match op {
+            // A Lua handler is handed an event's bytes as its argument; the compiled plugin's
+            // engine answers this itself while it delivers.
+            "events.bytes" => Ok(Value::Bytes(Vec::new())),
             "events.subscribe" => {
                 let name = arg_str(args, 0, "the event name")?;
                 if name.starts_with(event::MESSAGES_PREFIX) {
@@ -1637,6 +1687,11 @@ impl HostCalls for Call<'_, '_> {
                 }
                 if name == crate::HOST_VERB {
                     return Err(bad(format!("/{name} is the host's own command")));
+                }
+                if BOT_VERBS.contains(&name.as_str()) {
+                    return Err(bad(format!(
+                        "/{name} is a bot's command word, kept for the client's automation"
+                    )));
                 }
                 if let Some(f) = self.frame {
                     if f.is_client_command(&name) {

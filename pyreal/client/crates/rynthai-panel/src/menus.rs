@@ -6,10 +6,10 @@
 //! behind is greyed and says so.
 
 use pyreal_ui_kit::draw::Rect;
-use pyreal_ui_kit::widgets;
 
 use crate::dash::{show, slot};
 use crate::drawers::{self, NOT_YET};
+use crate::flat::{self, Look};
 use crate::glyphs::Glyph;
 use crate::icons::Canvas;
 use crate::interface::{
@@ -21,10 +21,10 @@ use crate::ui::{Face, Ui};
 
 const PAD: f32 = 5.0;
 const ITEM_H: f32 = 24.0;
-
-/// Pop-out's tooltip line: the window opens docked until the client can pop windows out.
-pub const NOT_YET_POP_OUT: &str =
-    "Not in Pyreal yet: windows open docked in the game's window; popping out comes later.";
+/// Where a row's label starts, the room right of its column, and the least gap between the two.
+const LABEL_X: f32 = 26.0;
+const HINT_RIGHT: f32 = 8.0;
+const HINT_GAP: f32 = 12.0;
 
 /// What a menu row does.
 #[derive(Debug, Clone)]
@@ -36,6 +36,8 @@ enum Act {
     Open(Popup, String),
     /// Nothing behind it here.
     None,
+    /// Not ported to Pyreal yet: greyed, and left out of builds without the `unported` feature.
+    Unported,
     /// Not usable now, and why (its tooltip).
     Not(String),
 }
@@ -86,7 +88,14 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
     ui.clear_tip();
     let rect = match popup {
         Popup::Options => options(ui, view, state, out, at),
-        Popup::Char => list(ui, state, out, at, 200.0, &char_items(view)),
+        Popup::Char => list(
+            ui,
+            state,
+            out,
+            at,
+            200.0,
+            &ported_only(view, char_items(view)),
+        ),
         Popup::Side(d) => {
             let right = drawers::side_of(state, d) == Side::Right;
             let items = [Item::new(
@@ -113,6 +122,13 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
         Popup::Pins => pins(ui, state, out, at),
         Popup::Hunt => crate::hunt::window(ui, view, state, out, at),
     };
+    // Escape closes a menu or list that didn't take it itself; the Outdoor Hunt window's number
+    // boxes see it without taking it.
+    if popup != Popup::Hunt && ui.ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE) {
+        state.popup = None;
+        state.popup_rect = None;
+        return;
+    }
     ui.ctx.input.popup(rect);
     state.popup_rect = Some(rect);
 }
@@ -132,11 +148,11 @@ fn ground(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, r: Rect) {
     let t = ui.t;
     let round = ui.px(4.0).ceil();
     let solid = t.bg | 0xFF00_0000;
-    ui.p.fill(
+    ui.fill(
         Rect::new(r.x + round, r.y + 1.0, r.w - 2.0 * round, r.h - 2.0),
         solid,
     );
-    ui.p.fill(
+    ui.fill(
         Rect::new(r.x + 1.0, r.y + round, r.w - 2.0, r.h - 2.0 * round),
         solid,
     );
@@ -154,7 +170,7 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
     let t = ui.t;
     let h = ui.px(ITEM_H);
     let r = Rect::new(x, y, w, h);
-    let usable = !matches!(it.act, Act::None | Act::Not(_));
+    let usable = !matches!(it.act, Act::None | Act::Not(_) | Act::Unported);
     let hit = ui.hit(&format!("menu {}", it.label), r, usable);
     if hit.over {
         if usable {
@@ -185,13 +201,31 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
     };
     ui.glyph(c, it.icon, (x + ui.px(6.0), y), (ui.px(14.0), h), 13.0, fg);
     let lf = ui.style(Face::Narrow11, if usable { t.text } else { t.faint }, 0.0);
-    ui.text(lf, x + ui.px(26.0), y, h, &it.label);
+    ui.text(lf, x + ui.px(LABEL_X), y, h, &it.label);
     if !it.hint.is_empty() {
         let hf = ui.style(Face::Dash9, t.faint, 0.0);
         let hw = ui.measure(&hf, &it.hint);
-        ui.text(hf, x + w - ui.px(8.0) - hw, y, h, &it.hint);
+        ui.text(hf, x + w - ui.px(HINT_RIGHT) - hw, y, h, &it.hint);
     }
     hit.click && usable
+}
+
+/// A menu's width: `w` RynthAi pixels, or wider where a row's label and its column need it.
+fn fit_width<'i>(ui: &Ui<'_, '_, '_>, w: f32, items: impl IntoIterator<Item = &'i Item>) -> f32 {
+    let lf = ui.style(Face::Narrow11, ui.t.text, 0.0);
+    let hf = ui.style(Face::Dash9, ui.t.faint, 0.0);
+    let widest = items
+        .into_iter()
+        .map(|it| {
+            let hint = if it.hint.is_empty() {
+                0.0
+            } else {
+                ui.px(HINT_GAP) + ui.measure(&hf, &it.hint)
+            };
+            ui.px(LABEL_X) + ui.measure(&lf, &it.label) + hint + ui.px(HINT_RIGHT)
+        })
+        .fold(0.0, f32::max);
+    ui.px(w).max((widest + 2.0 * ui.px(PAD)).ceil())
 }
 
 fn separator(ui: &Ui<'_, '_, '_>, c: &mut Canvas, x: f32, y: f32, w: f32) -> f32 {
@@ -228,11 +262,19 @@ fn act(state: &mut State, out: &mut Output, a: Act) {
                 drawers::toggle(state, d, out);
             }
         }
-        Act::None | Act::Not(_) => {}
+        Act::None | Act::Not(_) | Act::Unported => {}
     }
 }
 
-/// A plain menu of `items`, `w` RynthAi pixels wide.
+/// `items` without the ones not ported yet, unless the host shows them.
+fn ported_only(view: &View, mut items: Vec<Item>) -> Vec<Item> {
+    if !view.unported {
+        items.retain(|i| !matches!(i.act, Act::Unported));
+    }
+    items
+}
+
+/// A plain menu of `items`, `w` RynthAi pixels wide or as wide as its rows need.
 fn list(
     ui: &mut Ui<'_, '_, '_>,
     state: &mut State,
@@ -241,7 +283,7 @@ fn list(
     w: f32,
     items: &[Item],
 ) -> Rect {
-    let w = ui.px(w);
+    let w = fit_width(ui, w, items);
     let pad = ui.px(PAD);
     let n = f32::from(u16::try_from(items.len()).unwrap_or(u16::MAX));
     let h = 2.0 * pad + n * ui.px(ITEM_H);
@@ -274,6 +316,34 @@ fn list(
 
 // ── Options ───────────────────────────────────────────────────────────
 
+/// The options menu's Pop out row, or its Dock row while the dashboard is out.
+fn pop_out_item(view: &View) -> Item {
+    let tip = "Pop the dashboard out into a window of its own.";
+    match (&view.pop_out.not, view.pop_out.on) {
+        (Some(why), _) => Item::new(
+            Glyph::ArrowSquareOut,
+            "Pop Out",
+            "",
+            tip,
+            Act::Not(why.clone()),
+        ),
+        (None, true) => Item::new(
+            Glyph::ArrowSquareOut,
+            "Dock",
+            "",
+            "Put the dashboard back in the game's window.",
+            Act::Ask(Request::PopOut(false)),
+        ),
+        (None, false) => Item::new(
+            Glyph::ArrowSquareOut,
+            "Pop Out",
+            "",
+            tip,
+            Act::Ask(Request::PopOut(true)),
+        ),
+    }
+}
+
 fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
     let has = |w| view.has(w);
     let open_or_none = |w: Window| {
@@ -283,98 +353,85 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Act::None
         }
     };
+    let open_or_unported = |w: Window| {
+        if has(w) {
+            Act::Ask(Request::Toggle(w))
+        } else {
+            Act::Unported
+        }
+    };
     let main = vec![
         Item::new(
             Glyph::Magnifier,
-            "Find a feature",
-            "/ra find",
+            "Find a Feature",
+            "",
             "Find a feature: search every setting and window by name.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::Code,
-            "Classic look",
+            "Classic Look",
             "",
             "The Classic look: RynthAi's tabbed window.",
-            Act::None,
+            Act::Unported,
         ),
-        Item::new(
-            Glyph::ArrowSquareOut,
-            "Pop out",
-            "",
-            &format!("Pop the dashboard out into a window of its own.\n{NOT_YET_POP_OUT}"),
-            Act::None,
-        ),
+        pop_out_item(view),
         Item::new(
             Glyph::Info,
-            "Why is it doing that?",
-            "/ra why",
+            "Why Is It Doing That?",
+            "",
             "Says in chat what the bot is doing and why.",
             Act::Ask(Request::Why),
         ),
-        Item::new(
-            Glyph::Crosshair,
-            "Fight the monster I select",
-            "OFF",
-            "Combat fights the monster you select first.",
-            Act::None,
-        ),
-        Item::new(
-            Glyph::Flask,
-            "Debuff every monster first",
-            "OFF",
-            "Combat debuffs each monster before attacking it.",
-            Act::None,
-        ),
-        no_recharge_item(view),
+        switch_item(view, Glyph::Crosshair, Setting::FightSelected),
+        switch_item(view, Glyph::Flask, Setting::DebuffAll),
+        replenish_item(view),
+        switch_item(view, Glyph::Battery, Setting::LowPowerBackground),
         Item::new(
             Glyph::Knife,
-            "Active gear",
+            "Active Gear",
             "",
-            "The weapons and wands Combat uses.",
-            Act::None,
-        ),
-        Item::new(
-            Glyph::MapTrifold,
-            "ACMAPS maps",
-            "",
-            "Your own ACMAPS maps of dungeons.",
-            Act::None,
+            "Opens the Items window, which lists the weapons, wands and consumables Combat uses.",
+            open_or_none(Window::Items),
         ),
         Item::new(
             Glyph::Hourglass,
-            "Timed commands",
+            "Timed Commands",
             "",
             "Commands said on a timer.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::SquaresFour,
-            "Command buttons",
+            "Command Buttons",
             "",
             "Buttons that say a command.",
             open_or_none(Window::CommandButtons),
         ),
         Item::new(
             Glyph::Coins,
-            "Trade shop",
+            "Trade Shop",
             "",
             "Sell from a shop of your own.",
-            open_or_none(Window::TradeShop),
+            open_or_unported(Window::TradeShop),
         ),
         Item::new(
             Glyph::Sword,
-            "Dirty Fighting heights",
+            "Dirty Fighting Heights",
             "",
-            "The attack heights Dirty Fighting uses.",
-            Act::None,
+            "Opens the Settings window on its Combat tab, where the Dirty Fighting rows set the attack heights.",
+            if has(Window::DirtyFighting) {
+                Act::Ask(Request::Open(Window::DirtyFighting))
+            } else {
+                Act::None
+            },
         ),
         Item::new(
             Glyph::X,
-            "Clear busy",
+            "Clear Busy",
             "",
             "Clear the client's busy state when it sticks.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::Warning,
@@ -388,21 +445,21 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
     let shows = vec![
         Item::new(
             Glyph::Info,
-            "Show bot activity",
+            "Show Bot Activity",
             on(state.prefs.show_activity),
             "The line under the header: what the bot does now.",
             Act::Prefs(|s| s.prefs.show_activity = !s.prefs.show_activity),
         ),
         Item::new(
             Glyph::Hourglass,
-            "Show FPS and timers",
+            "Show FPS and Timers",
             on(state.prefs.show_footer),
             "The footer: frame rate, version and uptimes.",
             Act::Prefs(|s| s.prefs.show_footer = !s.prefs.show_footer),
         ),
         Item::new(
             Glyph::Warning,
-            "Show Report button",
+            "Show Report Button",
             on(state.prefs.show_report),
             "The Report a Problem key at the foot.",
             Act::Prefs(|s| s.prefs.show_report = !s.prefs.show_report),
@@ -411,34 +468,54 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
     (main, shows)
 }
 
-/// No recharge for now: health, stamina and mana held together, as RynthAi's menu does. SOME
-/// when the Recharge drawer holds only some of them.
-fn no_recharge_item(view: &View) -> Item {
-    let held: Vec<bool> = [
-        Setting::NoHealthRecharge,
-        Setting::NoStaminaRecharge,
-        Setting::NoManaRecharge,
+/// A setting of the Settings window as an ON or OFF row: greyed while the host hasn't it.
+fn switch_item(view: &View, icon: Glyph, s: Setting) -> Item {
+    let (label, _, tip) = drawers::spec(s);
+    let on = view.setting(s).map(|v| v > 0.5);
+    Item::new(
+        icon,
+        label,
+        match on {
+            Some(true) => "ON",
+            Some(false) => "OFF",
+            None => "",
+        },
+        &format!("{tip}\nThe same switch is in the Settings window."),
+        on.map_or_else(
+            || Act::Not("It is set once a character is in the world.".to_owned()),
+            |on| Act::Ask(Request::Set(s, if on { 0.0 } else { 1.0 })),
+        ),
+    )
+}
+
+/// Replenish Vitals: health, stamina and mana switched together. SOME when the Recharge drawer
+/// has only some of them on.
+fn replenish_item(view: &View) -> Item {
+    let ticked: Vec<bool> = [
+        Setting::ReplenishHealth,
+        Setting::ReplenishStamina,
+        Setting::ReplenishMana,
     ]
     .into_iter()
     .filter_map(|s| view.setting(s))
     .map(|v| v > 0.5)
     .collect();
-    let all = !held.is_empty() && held.iter().all(|h| *h);
-    let hint = match (held.is_empty(), all, held.contains(&true)) {
+    let all = !ticked.is_empty() && ticked.iter().all(|t| *t);
+    let hint = match (ticked.is_empty(), all, ticked.contains(&true)) {
         (true, ..) => "",
         (_, true, _) => "ON",
         (_, _, true) => "SOME",
         _ => "OFF",
     };
     Item::new(
-        Glyph::Battery,
-        "No recharge for now",
+        Glyph::Cross,
+        "Replenish Vitals",
         hint,
-        "Health, stamina and mana aren't recharged until this is turned off. The settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer holds each on its own.",
-        if held.is_empty() {
+        "Health, stamina and mana are restored as your settings say. Turned off, none of them are until you turn it back on. Your settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer has a box for each.",
+        if ticked.is_empty() {
             Act::None
         } else {
-            Act::Ask(Request::NoRecharge(!all))
+            Act::Ask(Request::Replenish(!all))
         },
     )
 }
@@ -451,9 +528,10 @@ fn options(
     at: (f32, f32),
 ) -> Rect {
     let t = ui.t;
-    let w = ui.px(232.0);
     let pad = ui.px(PAD);
     let (main, shows) = options_items(view, state);
+    let main = ported_only(view, main);
+    let w = fit_width(ui, 232.0, main.iter().chain(&shows));
     let step_h = ui.px(24.0);
     let n = f32::from(u16::try_from(main.len() + shows.len()).unwrap_or(u16::MAX));
     let h = 2.0 * pad + 2.0 * step_h + 2.0 * ui.px(9.0) + n * ui.px(ITEM_H);
@@ -589,6 +667,8 @@ fn char_items(view: &View) -> Vec<Item> {
     let win = |icon, label: &str, w: Window| {
         let act = if view.has(w) {
             Act::Ask(Request::Toggle(w))
+        } else if w == Window::Characters {
+            Act::Unported
         } else {
             Act::None
         };
@@ -600,7 +680,7 @@ fn char_items(view: &View) -> Vec<Item> {
             act,
         )
     };
-    vec![
+    let mut items = vec![
         win(Glyph::User, "Character", Window::Character),
         Item::new(
             Glyph::SquaresFour,
@@ -615,36 +695,65 @@ fn char_items(view: &View) -> Vec<Item> {
             Glyph::Hourglass,
             "Quest Timers",
             "",
-            "When each quest can be done again.",
-            Act::None,
+            "Opens the Journal on its Timers tab, which says when each quest can be done again.",
+            if view.has(Window::QuestTimers) {
+                Act::Ask(Request::Open(Window::QuestTimers))
+            } else {
+                Act::None
+            },
         ),
         Item::new(
             Glyph::Heart,
             "Pets",
-            "",
-            "Your pets and summons.",
-            Act::None,
+            "/ra pets",
+            "Opens the Items window at its Pets section, with the essences you carry, the combat pets' summon order and the healing and cosmetic pets.",
+            if view.has(Window::Pets) {
+                Act::Ask(Request::Open(Window::Pets))
+            } else {
+                Act::None
+            },
         ),
         Item::new(
             Glyph::Flask,
             "Crafting",
             "",
             "Recipes and what you can make.",
-            Act::None,
+            Act::Unported,
         ),
         win(Glyph::User, "Fellowship", Window::Fellowship),
         win(Glyph::Star, "Skills", Window::Skills),
         win(Glyph::Backpack, "Inventory", Window::Inventory),
-        win(Glyph::SortAscending, "Item Count", Window::ItemCounts),
+        Item::new(
+            Glyph::SortAscending,
+            "Item Count",
+            "",
+            "Turns on Item Counts and opens the Inventory. Right-click an item there and choose to count it on the screen.",
+            if view.has(Window::ItemCounts) {
+                Act::Ask(Request::Open(Window::ItemCounts))
+            } else {
+                Act::None
+            },
+        ),
         Item::new(
             Glyph::Globe,
             "Global Inventory",
             "",
             "Every character's items.",
-            Act::None,
+            Act::Unported,
         ),
         win(Glyph::User, "Characters", Window::Characters),
-    ]
+    ];
+    // A server's own window shows only on its server.
+    if view.has(Window::DreamWeave) {
+        items.push(Item::new(
+            Glyph::Globe,
+            "DreamWeave",
+            if view.is_open(Window::DreamWeave) { "OPEN" } else { "" },
+            "DreamWeave's own window: the server, its bank, your offline bonus, the leaderboards and your class ability points.",
+            Act::Ask(Request::Toggle(Window::DreamWeave)),
+        ));
+    }
+    items
 }
 
 // ── Loaded files ──────────────────────────────────────────────────────
@@ -841,10 +950,9 @@ fn two_keys(
     let gap = ui.px(6.0);
     let no_r = Rect::new(x + w - kw, y, kw, h);
     let yes_r = Rect::new(no_r.x - gap - kw, y, kw, h);
-    let yes_hit = widgets::button(ui.p, ui.ctx, yes_r, yes, can);
-    ui.note("file yes", yes_r);
-    let no_hit = widgets::button(ui.p, ui.ctx, no_r, no, true);
-    ui.note("file no", no_r);
+    let look = if can { Look::Plain } else { Look::Off("") };
+    let yes_hit = flat::key(ui, "file yes", yes_r, yes, look);
+    let no_hit = flat::key(ui, "file no", no_r, no, Look::Plain);
     (yes_hit && can, no_hit)
 }
 
@@ -888,15 +996,15 @@ fn name_box(
     ui.text(tf, x + pad, iy, line_h, &title);
     iy += line_h;
     let field = Rect::new(x + pad, iy, iw, box_h);
-    let entered = widgets::text_box(
-        ui.p,
-        ui.ctx,
+    let entered = flat::entry(
+        ui,
+        "file name",
         field,
         &mut state.file_name,
         &mut state.file_focus,
         NAME_BOX,
+        flat::Entry::words(),
     );
-    ui.note("file name", field);
     iy += box_h;
     let check = name_check(&row, kind, verb, &state.file_name);
     let (said, colour) = match &check {
@@ -1093,19 +1201,15 @@ fn pick(
     ground(ui, &mut g, r);
     show(ui, state, slot::POPUP, &g.ops, r);
     let search = Rect::new(x + pad, y + pad, w - 2.0 * pad, sh);
-    let entered = widgets::text_box(
-        ui.p,
-        ui.ctx,
+    let entered = flat::entry(
+        ui,
+        "pick search",
         search,
         &mut state.pick_search,
         &mut state.pick_focus,
         PICK_SEARCH,
+        flat::Entry::filter("Search"),
     );
-    ui.note("pick search", search);
-    if state.pick_search.is_empty() && state.pick_focus != PICK_SEARCH {
-        let f = ui.style(Face::Narrow11, t.faint, 0.0);
-        ui.text(f, search.x + ui.px(7.0), search.y, sh, "Search");
-    }
     let rows = pick_rows(&row.items, &state.pick_search);
     let area = Rect::new(
         x + pad,
@@ -1114,7 +1218,10 @@ fn pick(
         h - 3.0 * pad - sh,
     );
     let content = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX)) * ih;
-    let off = widgets::scroll(ui.p, ui.ctx, area, content, &mut state.popup_scroll);
+    flat::scroll(ui, "list scroll", area, content, &mut state.popup_scroll);
+    let off = state.popup_scroll;
+    // The search box's words, before the list's clip.
+    ui.flush_text();
     let mut c = Canvas::new();
     ui.p.list.push_clip(area);
     let mut chosen = None;
@@ -1183,19 +1290,22 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
     ground(ui, &mut g, r);
     show(ui, state, slot::POPUP, &g.ops, r);
     let search = Rect::new(x + pad, y + pad, w - 2.0 * pad, ui.px(22.0));
-    widgets::text_box(
-        ui.p,
-        ui.ctx,
+    flat::entry(
+        ui,
+        "pin search",
         search,
         &mut state.search,
         &mut state.search_focus,
         0x5259_4e01,
+        flat::Entry::filter("Search"),
     );
-    ui.note("pin search", search);
     let mut c = Canvas::new();
     let area = Rect::new(x + pad, y + pad + ui.px(26.0), w - 2.0 * pad, n * ih);
     let content = f32::from(u16::try_from(shown.len()).unwrap_or(u16::MAX)) * ih;
-    let off = widgets::scroll(ui.p, ui.ctx, area, content, &mut state.popup_scroll);
+    flat::scroll(ui, "list scroll", area, content, &mut state.popup_scroll);
+    let off = state.popup_scroll;
+    // The search box's words, before the list's clip.
+    ui.flush_text();
     ui.p.list.push_clip(area);
     let mut iy = area.y - off;
     let mut toggled = None;
@@ -1282,6 +1392,23 @@ mod tests {
         assert_eq!(names(&items, "RO"), ["Mid route"]);
         assert_eq!(names(&items, " l "), ["alpha run", "Zebra loop"]);
         assert!(names(&items, "xyz").is_empty());
+    }
+
+    /// A server's own window is in the Character menu only where the host has it.
+    #[test]
+    fn the_dreamweave_entry_shows_only_on_dreamweave() {
+        use crate::interface::Window;
+        let entry = |view: &View| {
+            super::char_items(view)
+                .into_iter()
+                .any(|i| i.label == "DreamWeave")
+        };
+        assert!(!entry(&View::default()));
+        let on = View {
+            has: vec![Window::DreamWeave],
+            ..View::default()
+        };
+        assert!(entry(&on));
     }
 
     use super::{file_items, name_check, stem, Act};

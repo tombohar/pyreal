@@ -121,8 +121,19 @@ feedback,channel: 0x1A, text},
                     // Escape key's `(0, 0)` call below is one caller, and
                     // the toolbar header's `(0, 0)` tail call is another. The world's selection is
                     // an `Option`, so the `ulong` 0 is `None` here.
+                    let behalf = self.behalf_selects.iter().position(|b| *b == id);
                     let id = (id != ObjectId(0)).then_some(id);
+                    let before = game.selected;
                     game.set_selected_object(id, false, &mut out);
+                    // A plugin's selection is not the player looking at the item, nor the
+                    // player's pick of a monster.
+                    if let Some(i) = behalf {
+                        self.behalf_selects.swap_remove(i);
+                        game.appraisal.look_pending = None;
+                        game.selection_automatic |= game.selected != before && id.is_some();
+                    } else {
+                        game.selection_automatic = false;
+                    }
                     self.stats.selections += 1;
                 }
                 // The busy-count increment has one owner and is also read
@@ -190,7 +201,14 @@ feedback,channel: 0x1A, text},
                 // The toolbar's Use button sends
                 // `(id, 0, 0)` behind a null check — the same entry point the
                 // double-click uses, so it is routed the same way.
-                UiRequest::Use(id) => self.use_object(id, game, &mut req, &mut out, now),
+                UiRequest::Use(id) => {
+                    let behalf = self.behalf_uses.iter().position(|b| *b == id);
+                    self.use_object(id, game, &mut req, &mut out, now);
+                    if let Some(i) = behalf {
+                        self.behalf_uses.swap_remove(i);
+                        game.used_on_behalf = Some(id);
+                    }
+                }
                 UiRequest::ExecuteTargetItem(id) => {
                     self.execute_target_mode_for_item(id, game, &mut req, &mut out, now);
                 }
@@ -204,6 +222,16 @@ feedback,channel: 0x1A, text},
                                     items: items.iter().map(|i| i.0).collect(),
                                 },
                             ),
+                        );
+                    }
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
+                UiRequest::DreamWeaveMessage(blob) => {
+                    if game.server_feed.dreamweave {
+                        pyreal_client_model::RequestSink::send(
+                            &mut req,
+                            pyreal_client_model::Request::DreamWeave(blob),
                         );
                     }
                     self.stats.ui_requests_handled += 1;
@@ -224,6 +252,11 @@ feedback,channel: 0x1A, text},
                             ),
                         );
                     }
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
+                UiRequest::HealthBars(on) => {
+                    self.health_bars_off = !on;
                     self.stats.ui_requests_handled += 1;
                     continue;
                 }
@@ -345,6 +378,23 @@ feedback,channel: 0x1A, text},
                 }
                 UiRequest::DragDrop { item, target } => {
                     self.drag_drop(item, target, game, &mut req, &mut out, now);
+                }
+                // The item menu's Split: its own stack and amount, not the selection's splitter.
+                UiRequest::SplitStack {
+                    item,
+                    split,
+                    target,
+                } => {
+                    let max = game
+                        .weenie(item)
+                        .map_or(1, |w| u32::from(w.pwd.stack_size.unwrap_or(1)).max(1));
+                    let split = SplitState {
+                        split_size: split.clamp(1, max),
+                        max_split_size: max,
+                    };
+                    game.with_split_on(item, split, |game| {
+                        self.drag_drop(item, target, game, &mut req, &mut out, now);
+                    });
                 }
                 // The toolbar's item-list drag-start notice has one
                 // effect: remove the shortcut with server notification, which updates the retained
@@ -1251,6 +1301,10 @@ feedback,channel: 0x1A, text},
                     game.query_health(&mut req, id);
                     self.stats.vital_queries += 1;
                 }
+                UiRequest::QueryItemMana(id) => {
+                    game.query_item_mana(&mut req, id);
+                    self.stats.vital_queries += 1;
+                }
                 // ---- the allegiance panel's update request -------------------------------------
                 //
                 // The display path from `0x0020` to the roster depends on this send: nothing
@@ -1261,6 +1315,9 @@ feedback,channel: 0x1A, text},
                 UiRequest::AllegianceUpdateRequest { on } => {
                     game.allegiance_update_request(&mut req, on);
                     self.stats.allegiance_update_requests += 1;
+                }
+                UiRequest::AllegianceBranch { id, name } => {
+                    game.ask_allegiance_branch(&mut req, id, &name, now.0);
                 }
                 // ---- the allegiance panel's three buttons ---------------------------------
                 //
@@ -1452,6 +1509,22 @@ feedback,channel: 0x1A, text},
                         self.pending_link_confirmations.push(url);
                     }
                 }
+                // A website button opens its page at once; a failure says so without the
+                // address, which holds a sign-in code.
+                UiRequest::OpenWebsite(url) => {
+                    if url.starts_with("https://")
+                        && !url.contains(char::is_whitespace)
+                        && crate::app::launch_link(&url) <= 32
+                    {
+                        game.scroll.add_feedback_to_scroll(
+                            "Your browser could not be opened for the website.",
+                            pyreal_client_model::scroll::LOCAL_ERROR_TYPE,
+                            true,
+                            0,
+                            pyreal_client_contract::feedback::Feedback::LOCAL,
+                        );
+                    }
+                }
                 UiRequest::MiniGameQuitAnswer(confirmed) => {
                     game.minigame_quit_answer(confirmed, &mut req);
                     self.stats.minigame_gestures += 1;
@@ -1464,8 +1537,11 @@ feedback,channel: 0x1A, text},
             }
             self.stats.ui_requests_handled += 1;
         }
+        self.behalf_selects.clear();
+        self.behalf_uses.clear();
         // The Loot All run sends its next move once the last one is answered.
         game.loot_all_step(&mut req, &mut out, now);
+        self.follow_health_watch(game, &mut req);
         // So does an item run.
         game.item_run_step(&mut req, &mut out, now);
         self.absorb(game, out, req);
@@ -1631,6 +1707,9 @@ feedback,channel: 0x1A, text},
                 if !self.pick.find_object(self.cursor.0, self.cursor.1, rect) {
                     self.stats.drops_outside_the_viewport += 1;
                 }
+                // The picture's last answer is seldom at the release point, so the drop waits
+                // for it there: the sweep alone can name a corpse lying behind an NPC.
+                self.pick.wait_for_the_picture();
                 return;
             }
             DropTarget::Container(c) => {

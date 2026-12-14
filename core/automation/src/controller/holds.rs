@@ -1,5 +1,5 @@
 //! What the controller judges of the character each tick for every activity: whether it is in a
-//! fight, and whether it is down (dead or in portal space), when nothing acts.
+//! fight, and whether it is down (dead, or recalling after a death), when nothing acts.
 
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ use crate::world::Observation;
 
 /// How long a fall in health counts as a fight.
 const FELL_COUNTS: Duration = Duration::from_secs(5);
-/// How long automation waits after the character is alive and out of portal space.
+/// How long automation waits after a death, once the character is alive and out of portal space
+/// (RynthAi's DeathSettleMs). A portal by itself holds nothing: RynthAi has no portal hold.
 pub const BACK_AFTER: Duration = Duration::from_secs(5);
 
 /// Reads the fight from the character, the reachable monsters about and the fall of its health.
@@ -54,9 +55,10 @@ impl FightSense {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Down {
     Dead,
-    Portal,
     /// The client recalls the character after a death.
     Recall,
+    /// The player's own trip from Travel.
+    Trip,
 }
 
 /// What changed this tick.
@@ -67,7 +69,8 @@ pub(super) enum Change {
     Ended(Down),
 }
 
-/// The hold while the character is dead or in portal space, until [`BACK_AFTER`] after.
+/// The hold from a death until [`BACK_AFTER`] after the character is alive and out of portal
+/// space (RynthAiPlugin.Safety.cs, HoldForDeath).
 #[derive(Debug, Default)]
 pub(super) struct Downtime {
     deaths: Option<u32>,
@@ -89,21 +92,19 @@ impl Downtime {
                 Change::Started(Down::Dead)
             };
         }
+        // Portal space on the way back from a death keeps the hold. Portal space by itself
+        // starts none.
         if obs.portal_space || obs.recalling {
-            let why = if obs.portal_space {
-                Down::Portal
-            } else {
-                Down::Recall
-            };
             return match &mut self.hold {
                 Some((_, back)) => {
                     *back = None;
                     Change::None
                 }
-                None => {
-                    self.hold = Some((why, None));
-                    Change::Started(why)
+                None if obs.recalling => {
+                    self.hold = Some((Down::Recall, None));
+                    Change::Started(Down::Recall)
                 }
+                None => Change::None,
             };
         }
         let Some((down, back)) = &mut self.hold else {
@@ -120,6 +121,45 @@ impl Downtime {
     /// Why it holds now.
     pub(super) fn holding(&self) -> Option<Down> {
         self.hold.map(|(d, _)| d)
+    }
+}
+
+/// How long automation waits after the player's own trip from Travel ends, out of portal space.
+pub const AFTER_TRIP: Duration = Duration::from_secs(5);
+
+/// The hold while the player's own trip from Travel is under way, until [`AFTER_TRIP`] after it
+/// ends.
+#[derive(Debug, Default)]
+pub(super) struct TripHold {
+    /// Holding, and since when the trip has been over.
+    hold: Option<Option<Duration>>,
+}
+
+impl TripHold {
+    pub(super) fn see(&mut self, obs: &Observation, now: Duration) -> Change {
+        if obs.travelling {
+            return if self.hold.replace(None).is_some() {
+                Change::None
+            } else {
+                Change::Started(Down::Trip)
+            };
+        }
+        let Some(over) = &mut self.hold else {
+            return Change::None;
+        };
+        if obs.portal_space {
+            *over = None;
+            return Change::None;
+        }
+        if now.saturating_sub(*over.get_or_insert(now)) >= AFTER_TRIP {
+            self.hold = None;
+            return Change::Ended(Down::Trip);
+        }
+        Change::None
+    }
+
+    pub(super) fn holding(&self) -> bool {
+        self.hold.is_some()
     }
 }
 
@@ -162,6 +202,7 @@ impl HealHold {
         fight: bool,
         health: Option<(u32, u32)>,
         now: Duration,
+        under_way: bool,
     ) -> HealChange {
         let pct = match health {
             Some((cur, most)) if most > 0 => {
@@ -204,9 +245,11 @@ impl HealHold {
             self.since = Some(now);
             return HealChange::Ended("its 5 seconds are over");
         }
-        if self
-            .since
-            .is_some_and(|t| now.saturating_sub(t) >= HEAL_GIVE_UP)
+        // A kit whose use is out, or a caster on its way for a heal, puts the turn off.
+        if !under_way
+            && self
+                .since
+                .is_some_and(|t| now.saturating_sub(t) >= HEAL_GIVE_UP)
         {
             self.until = Some(now + HEAL_RELEASE);
             return HealChange::Started;

@@ -53,7 +53,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     r.world.set_policy(
         &[
             (BotFeature::Combat, BotRule::Attended),
-            (BotFeature::Shop, BotRule::Deny),
+            (BotFeature::VendorTrip, BotRule::Deny),
         ],
         &[],
     );
@@ -63,7 +63,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
         Some(action(ActionKind::Cast, "casting")),
     );
     r.add(
-        TestActivity::new("shop", Priority::Errands, Some(BotFeature::Shop)),
+        TestActivity::new("sell", Priority::Errands, Some(BotFeature::VendorTrip)),
         Some("a buyer"),
         None,
     );
@@ -73,7 +73,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
         None,
     );
     r.on(BotFeature::SelfBuff).unwrap();
-    let _ = r.on(BotFeature::Shop);
+    let _ = r.on(BotFeature::VendorTrip);
     r.on(BotFeature::Combat).unwrap();
     r.tick();
     let st = r.auto.status();
@@ -81,12 +81,12 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     assert!(buff.on);
     assert_eq!(buff.gate, GateKind::Allowed);
     assert_eq!(buff.state, ActivityState::WaitingForServer);
-    let shop = st.feature(BotFeature::Shop).unwrap();
+    let shop = st.feature(BotFeature::VendorTrip).unwrap();
     assert!(!shop.on);
     assert_eq!(shop.gate, GateKind::NotAllowed);
     assert_eq!(
         shop.state,
-        ActivityState::Refused("This server does not allow Shop.".into())
+        ActivityState::Refused("This server does not allow Auto-Sell.".into())
     );
     let combat = st.feature(BotFeature::Combat).unwrap();
     assert!(combat.on && !combat.away);
@@ -96,7 +96,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     assert!(!loot.on);
     assert_eq!(loot.state, ActivityState::Idle);
     assert_eq!(st.activities.len(), 3);
-    assert_eq!(st.activity("shop").unwrap().priority, Priority::Errands);
+    assert_eq!(st.activity("sell").unwrap().priority, Priority::Errands);
     assert!(!st.paused);
     assert_eq!(st.phase, Phase::Running);
 }
@@ -127,4 +127,36 @@ fn activity_state_names_are_the_plans() {
             "Failed"
         ]
     );
+}
+
+/// The turn names the activity the controller chose, as RynthAi's arbiter writes `BotAction`: the
+/// higher rank while both want it, the other once that lets go, and none when nothing wants it.
+#[test]
+fn the_turn_names_the_chosen_activity_and_none_when_nothing_wants_it() {
+    let mut r = Rig::new();
+    let heal = r.add(
+        TestActivity::new("auto-heal", Priority::Vitals, Some(BotFeature::Vitals)),
+        None,
+        None,
+    );
+    let fight = r.add(
+        TestActivity::new("auto-combat", Priority::Combat, Some(BotFeature::Combat)),
+        None,
+        None,
+    );
+    r.on(BotFeature::Vitals).unwrap();
+    r.on(BotFeature::Combat).unwrap();
+    let turn = |r: &Rig| r.auto.status().turn;
+    r.tick();
+    assert_eq!(turn(&r), None);
+    fight.borrow_mut().want = Some("A drudge is close.".into());
+    heal.borrow_mut().want = Some("Health is under its line.".into());
+    r.after(0.1);
+    assert_eq!(turn(&r).as_deref(), Some("auto-heal"));
+    heal.borrow_mut().want = None;
+    r.after(0.1);
+    assert_eq!(turn(&r).as_deref(), Some("auto-combat"));
+    fight.borrow_mut().want = None;
+    r.after(0.1);
+    assert_eq!(turn(&r), None);
 }

@@ -635,7 +635,7 @@ impl super::super::Native {
                     reload: true,
                     layout: None,
                 }),
-                _ => Err("Buff profiles are entries of the buff-profiles list, not files of their own: edit them on the Automation window's Play Assistance tab.".into()),
+                _ => Err("Buff profiles are entries in one list in the character's settings, so they have no file of their own. Pyreal has no buff profile editor yet.".into()),
             },
             Kind::Nav | Kind::Loot | Kind::Meta => self.plain_act(&f, kind, act),
         }
@@ -661,7 +661,7 @@ impl super::super::Native {
                 saved = format!(" Profile {left} was saved first.");
             }
         }
-        let new = apply(&self.doc, &table, name);
+        let mut new = apply(&self.doc, &table, name);
         doc_writable(&new, f)?;
         new.save(f)?;
         self.doc = new;
@@ -879,7 +879,7 @@ impl super::super::Native {
     fn chosen_file(&self, kind: Kind) -> Option<String> {
         match kind {
             Kind::Nav => self.where_to_hunt.route.clone(),
-            Kind::Loot => self.loot_choice().1,
+            Kind::Loot => self.loot_profile(),
             Kind::Meta => self.metas.chosen.clone(),
             _ => None,
         }
@@ -1066,7 +1066,7 @@ impl super::super::Native {
             }
             .into()),
             Act::New(_) => Err(match kind {
-                Kind::Nav => "Record a route on the Automation window's Auto-Combat tab to make a new one.",
+                Kind::Nav => "Record a route in the Navigation window to make a new one.",
                 Kind::Loot => "Pyreal has no loot editor yet: make a loot profile in VTClassic or RynthAi and put it in the Loot folder.",
                 _ => "Pyreal doesn't edit metas: make one in RynthScript or VTank and put it in the Meta folder.",
             }

@@ -4,37 +4,40 @@
 //! **Depends on** `pyreal-engine` (everything it draws), `pyreal-dat` (opening the dats),
 //! `pyreal-primitives` (the ids of objects a report names), `pyreal-world-data` (the region and
 //! the animation assets), `pyreal-animation` (motion commands), `pyreal-chargen` with
-//! `pyreal-assets` (a character dressed as creation dresses one), and `pyreal-machine-lock` (a
-//! headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
+//! `pyreal-assets` (a character dressed as creation dresses one), `pyreal-navigation` (the
+//! passable land overlay) and `pyreal-machine-lock` (a headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
 //! engine.
 //!
 //! **Must never** be depended on by the client: it is a development viewer.
 //!
 //! ```text
-//! engine-view --dat-dir <dir> [--later-dat-dir <dir>] [--overlay <dir>] [--block 0xA9B4 --at X,Y[,Z] --heading DEG --pitch DEG]
+//! engine-view --dat-dir <dir> [--later-dat-dir <dir>] [--overlay <dir>] [--snow-region all|TYPE,...] [--block 0xA9B4 --at X,Y[,Z] --heading DEG --pitch DEG]
 //!             [--report "<report line>" | --library <file> --name <place>]
 //!             [--objects SETUP,BLOCK,X,Y[,Z];...] [--statics]
 //!             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
 //!             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
-//!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3]
-//!             [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS] [--out place.png] [--window]
+//!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|mesh]
+//!             [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS] [--out place.png] [--window]
 //!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
-//!             [--landmarks off|landmarks|buildings]
+//!             [--landmarks off|landmarks|buildings] [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+//!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
 //! `--warm` runs them that long before the first frame with the bodies held, so a fall's cards are out;
+//! `--fps` sets how far apart the headless frames are (60 a second when not given);
 //! `--script` plays a script (a spell's effect) at a block-local place, `--body-script` on the
-//! asked-for bodies that far into the clip; `--oit` draws the
+//! asked-for bodies that far into the clip (at `--body-intensity`, as a server names a spell's
+//! level, and marked `--body-mark` as the client marks a spell it knows); `--oit` draws the
 //! translucent surfaces and particles order-independently rather than sorted.
 //!
 //! The world is drawn at `--render-scale` of the output (or at what holds `--budget` ms of GPU
@@ -47,7 +50,9 @@
 //! pick the object under an output pixel after the first frame and highlight it, a body with its
 //! target ring; `--tele` marks the surface under one as an administrator's teleport aims at it.
 //! `--waypoint` rings the first body with the waypoint's ring, its arrow pointing to
-//! a compass heading.
+//! a compass heading. `--nav` lays a navigation route on the ground at points ahead of and right
+//! of the camera, metres, the first walked to next; `--nav-guide` draws the guide line to it from
+//! another such point and `--nav-crumbs` a breadcrumb trail.
 //!
 //! The place is a landblock and a block-local position (the height defaults to the ground plus
 //! two metres), a compass heading and a pitch, or a report line's camera (the format of
@@ -60,15 +65,21 @@
 //! timings worth reading, run it under `cargo xtask lock --quiet --`, which has the machine to
 //! itself. `PYREAL_MACHINE_LOCK=off` skips the lock.
 //!
+//! For finding what hangs a card: a run stops with an error once the graphics device is lost.
+//! `PYREAL_DX12_REMOVAL_RECORD=1` has Direct3D 12 say where it stopped (slower), `--diagnose` reads
+//! the switches in a folder's `diagnose.txt` (`pyreal_engine::diagnose`), and
+//! `ENGINE_VIEW_TRACE=1` prints how long each headless frame took to finish.
+//!
 //! Bodies are animated: a library place's setups, each `--object` (a setup, with the motion table
 //! it moves by when not its own and the scale its weenie gives it) and each `--character` (an Aluvian dressed as character creation
-//! dresses one) stand where they are put, block-local in the view's block, or in a row in front
+//! dresses one, at its sex's scale) stand where they are put, block-local in the view's block, or in a row in front
 //! of the camera, facing it (or `--facing`, a compass heading), in `--stance` doing `--motion`,
 //! `--time-in-anim` seconds into it; `--dress` (repeated, each worn over the last), `--wear` (the
 //! items it wears, which cover its own dress and leave the setup's own parts elsewhere, or go over a
 //! character's creation dress) and
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
-//! settings (`stance`, `motion`, `facing`, `time`, `stride`, `dress`, `wear`, `script`,
+//! settings (`stance`, `motion`, `facing`, `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
+//! round where it was put, its length pointing out, as a weapon in a swing), `dress`, `wear`, `script`,
 //! `translucency`, `placement` (the description's, 103 for an item on a house hook), and `lift`, metres over the ground it keeps as it walks) win over those flags
 //! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
@@ -77,6 +88,7 @@
 //! `--pitch`, the body drawn only as its shadow, as the game's view from the character's eyes is.
 
 mod bodies;
+mod passing;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -104,6 +116,9 @@ struct Args {
     later_dat_dir: Option<PathBuf>,
     /// A world's overlay folder laid over the dats.
     overlay: Option<PathBuf>,
+    /// Terrain types laid with Snow's ground (rock with Ice's) as a winter region does; `all`
+    /// for every land type.
+    snow_region: Option<String>,
     block: u16,
     at: (f32, f32, Option<f32>),
     heading_deg: f32,
@@ -132,6 +147,13 @@ struct Args {
     /// Rain or snow by the land under it, and the same in a storm (a blizzard).
     snow: bool,
     blizzard: bool,
+    /// Light snow by the land under it, as a cloudy day's flurries.
+    flurries: bool,
+    /// The day group drawn renamed, so it is drawn as that weather ("Blizzard").
+    day_name: Option<String>,
+    /// The day group's fog drawn no farther than `(near, far)` metres, and its daytime fog this
+    /// colour (`0xRRGGBB`): a snowy day's white, as a server's Region may give it.
+    day_fog: Option<(f32, f32, u32)>,
     no_shadows: bool,
     /// How far the sun's shadows reach, metres; the renderer's own when `None`.
     shadow_distance: Option<f32>,
@@ -145,6 +167,8 @@ struct Args {
     surfaces: pyreal_engine::renderer::Surfaces,
     fog_density: Option<f32>,
     smoothing: u8,
+    /// The land's passability coloured round the place: `Some(true)` with the walkable ground.
+    land_shade: Option<bool>,
     cover_reach: f32,
     /// How far lamps are lit, as a multiple of the renderer's distance (Light Draw Distance).
     light_reach: Option<f32>,
@@ -225,6 +249,8 @@ struct Args {
     no_flames: bool,
     /// Cobwebs drawn as the dats' cards, not silk.
     no_webs: bool,
+    /// Dungeons and buildings drawn clean, without Wear Patterns' stains (as `--retail` draws them).
+    no_wear: bool,
     /// A file of ambiences drawn ahead of the pack's.
     ambience: Option<PathBuf>,
     /// Smoke, mist and creatures' liquid, vapour, glow, frost and lightning drawn as their
@@ -232,6 +258,12 @@ struct Args {
     no_volumes: bool,
     /// Portals drawn as retail draws their swirl, not as a vortex drawing in dust.
     retail_portals: bool,
+    /// Armour spells as retail's shields and glints.
+    retail_armor: bool,
+    /// The intensity `--body-script` scripts play at, as a server sends with a spell's effect.
+    body_intensity: Option<f32>,
+    /// The client's mark on them (1: a Bludgeoning spell).
+    body_mark: u8,
     /// The lighthouses' beacons drawn as retail's added pictures, not a magical white light.
     retail_beacons: bool,
     retail_beams: bool,
@@ -257,6 +289,8 @@ struct Args {
     roles: bool,
     /// Every body walked at this velocity, metres a second east and north.
     stride: Option<(f32, f32)>,
+    /// Seconds between the headless frames its bodies are drawn through (`--fps`), a sixtieth.
+    step: f64,
     /// The camera turned this many degrees a frame, clockwise.
     turn: f32,
     /// The camera carried round the first body this many degrees a frame, anticlockwise, turning
@@ -271,6 +305,8 @@ struct Args {
     preview: bool,
     /// Faces given their detail off the frame, as the game gives it, frame by frame.
     faces_async: bool,
+    /// The frame at which a sweep frees what nothing draws, as the game's pools past their budget.
+    evict_at: Option<usize>,
     /// Players' heads drawn as the dats draw them, with no face detail or modelled hair.
     no_face_detail: bool,
     /// Pyreal's weather off (Weather Effects): its rain and snow, fresh snow cover and footprints.
@@ -279,6 +315,8 @@ struct Args {
     moon_phase: Option<(f32, f32)>,
     /// Every this many frames written beside `--out`, numbered.
     save_every: usize,
+    /// Each frame's exposure, its target and the mean light printed as it is drawn.
+    exposure_trace: bool,
     /// Bodies show whole when they appear and go at once when they vanish, as retail's do.
     no_appear: bool,
     /// The day the pack's dated stand-ins go by (today in UTC unless named).
@@ -311,6 +349,11 @@ struct Args {
     tele: Option<(u32, u32)>,
     /// The waypoint's ring round the first body: the compass way to it and its radius.
     waypoint: Option<(f32, f32)>,
+    /// A navigation route's points, the guide line's start and the breadcrumb trail, each metres
+    /// ahead of and right of the camera on the ground.
+    nav: Vec<(f32, f32)>,
+    nav_guide: Option<(f32, f32)>,
+    nav_crumbs: Vec<(f32, f32)>,
 }
 
 impl Args {
@@ -332,6 +375,7 @@ impl Default for Args {
             dat_dir: PathBuf::new(),
             later_dat_dir: None,
             overlay: None,
+            snow_region: None,
             block: 0xA9B4,
             at: (96.0, 96.0, None),
             heading_deg: 0.0,
@@ -357,6 +401,7 @@ impl Default for Args {
             surfaces: pyreal_engine::renderer::Surfaces::ALL,
             fog_density: None,
             smoothing: 0,
+            land_shade: None,
             cover_reach: 1.0,
             light_reach: None,
             no_lamps: false,
@@ -391,6 +436,9 @@ impl Default for Args {
             cards_from: None,
             far: 24,
             fog_end: None,
+            flurries: false,
+            day_name: None,
+            day_fog: None,
             bodies: Vec::new(),
             stance: None,
             motion: None,
@@ -405,9 +453,13 @@ impl Default for Args {
             no_particles: false,
             no_flames: false,
             no_webs: false,
+            no_wear: false,
             ambience: None,
             no_volumes: false,
             retail_portals: false,
+            retail_armor: false,
+            body_intensity: None,
+            body_mark: 0,
             retail_beacons: false,
             retail_beams: false,
             retail_falls: false,
@@ -421,16 +473,19 @@ impl Default for Args {
             grey_studio: false,
             roles: false,
             stride: None,
+            step: 1.0 / 60.0,
             turn: 0.0,
             orbit: 0.0,
             eyes: false,
             tunnel: None,
             preview: false,
             faces_async: false,
+            evict_at: None,
             no_face_detail: false,
             no_weather: false,
             moon_phase: None,
             save_every: 0,
+            exposure_trace: false,
             no_appear: false,
             date: None,
             set_time: None,
@@ -447,6 +502,9 @@ impl Default for Args {
             ui_finish_runs: 0,
             select: None,
             waypoint: None,
+            nav: Vec::new(),
+            nav_guide: None,
+            nav_crumbs: Vec::new(),
             hover: None,
             tele: None,
         }
@@ -491,6 +549,17 @@ fn objects(spec: &str) -> Result<Vec<Placed>, String> {
 
 fn num(s: &str) -> Result<f32, String> {
     s.trim().parse::<f32>().map_err(|e| format!("{s}: {e}"))
+}
+
+/// Points as `AHEAD,RIGHT;AHEAD,RIGHT...`, metres.
+fn ground_points(s: &str) -> Result<Vec<(f32, f32)>, String> {
+    s.split(';')
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            let (f, r) = p.split_once(',').ok_or(format!("{p}: not AHEAD,RIGHT"))?;
+            Ok((num(f)?, num(r)?))
+        })
+        .collect()
 }
 
 /// The camera, time and field of view of a report line, or of the report line in a pasted
@@ -550,14 +619,19 @@ const USAGE: &str =
             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
-            [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS]
+            [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS]
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
+            [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
-            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--no-wind] [--stride VX,VY]
-            [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]";
+            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+            [--faces-async] [--evict-at FRAME]
+  --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
+  PYREAL_DX12_REMOVAL_RECORD=1    has Direct3D 12 say where a lost device stopped
+  ENGINE_VIEW_TRACE=1             prints how long each headless frame took to finish";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -572,6 +646,7 @@ fn parse() -> Result<Args, String> {
             "--dat-dir" => a.dat_dir = PathBuf::from(val()?),
             "--later-dat-dir" => a.later_dat_dir = Some(PathBuf::from(val()?)),
             "--overlay" => a.overlay = Some(PathBuf::from(val()?)),
+            "--snow-region" => a.snow_region = Some(val()?),
             "--block" => a.block = hex_u16(&val()?)?,
             "--at" => {
                 let v = val()?;
@@ -631,6 +706,13 @@ fn parse() -> Result<Args, String> {
             "--no-detail" => a.surfaces.detail = false,
             "--no-macro" => a.surfaces.macro_variation = false,
             "--smoothing" => a.smoothing = val()?.parse().map_err(|_| "--smoothing")?,
+            "--land-shade" => {
+                a.land_shade = Some(match val()?.as_str() {
+                    "terrain" => false,
+                    "mesh" => true,
+                    _ => return Err("--land-shade terrain|mesh".into()),
+                });
+            }
             "--fog-density" => a.fog_density = Some(num(&val()?)?),
             "--no-distant" => a.surfaces.distant = false,
             "--cover-reach" => a.cover_reach = num(&val()?)?,
@@ -652,6 +734,13 @@ fn parse() -> Result<Args, String> {
             "--day-group" => a.group_given = Some(val()?.parse().map_err(|_| "--day-group")?),
             "--clock" => a.clock = Some(val()?.parse().map_err(|_| "--clock")?),
             "--frames" => a.frames = val()?.parse().map_err(|_| "--frames")?,
+            "--fps" => {
+                let fps = num(&val()?)?;
+                if fps < 1.0 {
+                    return Err("--fps takes frames a second, 1 or more".to_owned());
+                }
+                a.step = 1.0 / f64::from(fps);
+            }
             "--warm" => a.warm = val()?.parse().map_err(|_| "--warm")?,
             "--out" => a.out = Some(PathBuf::from(val()?)),
             "--window" => a.window = true,
@@ -684,6 +773,18 @@ fn parse() -> Result<Args, String> {
                 });
             }
             "--fog-end" => a.fog_end = Some(num(&val()?)?),
+            "--flurries" => a.flurries = true,
+            "--day-name" => a.day_name = Some(val()?),
+            "--day-fog" => {
+                let v = val()?;
+                let parts: Vec<&str> = v.split(',').collect();
+                let [near, far, colour] = parts[..] else {
+                    return Err(format!("--day-fog {v}: NEAR,FAR,RRGGBB"));
+                };
+                let colour = u32::from_str_radix(colour.trim().trim_start_matches("0x"), 16)
+                    .map_err(|e| format!("--day-fog {v}: {e}"))?;
+                a.day_fog = Some((num(near)?, num(far)?, colour));
+            }
             "--report" => apply_report(&mut a, &val()?)?,
             "--library" => library = Some(PathBuf::from(val()?)),
             "--name" => name = Some(val()?),
@@ -705,9 +806,21 @@ fn parse() -> Result<Args, String> {
             "--no-particles" => a.no_particles = true,
             "--no-flames" => a.no_flames = true,
             "--no-webs" => a.no_webs = true,
+            "--no-wear" => a.no_wear = true,
             "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
+            "--diagnose" => {
+                // A folder holding a `diagnose.txt` (`pyreal_engine::diagnose`), read before the device.
+                let dir = PathBuf::from(val()?);
+                let file = dir.join(pyreal_engine::diagnose::FILE);
+                std::fs::read_to_string(&file)
+                    .map_err(|e| format!("--diagnose: {}: {e}", file.display()))?;
+                pyreal_engine::diagnose::read_in(&dir);
+            }
             "--retail-portals" => a.retail_portals = true,
+            "--retail-armor" => a.retail_armor = true,
+            "--body-intensity" => a.body_intensity = Some(num(&val()?)?),
+            "--body-mark" => a.body_mark = val()?.parse().map_err(|_| "--body-mark")?,
             "--retail-beacons" => a.retail_beacons = true,
             "--retail-beams" => a.retail_beams = true,
             "--retail-falls" => a.retail_falls = true,
@@ -740,6 +853,7 @@ fn parse() -> Result<Args, String> {
             "--tunnel" => a.tunnel = Some(num(&val()?)?),
             "--preview" => a.preview = true,
             "--faces-async" => a.faces_async = true,
+            "--evict-at" => a.evict_at = Some(val()?.parse().map_err(|_| "--evict-at")?),
             "--no-face-detail" => a.no_face_detail = true,
             "--no-weather" => a.no_weather = true,
             "--moon-phase" => {
@@ -747,6 +861,7 @@ fn parse() -> Result<Args, String> {
                 let (r, l) = v.split_once(',').ok_or("--moon-phase takes REZ,ALB")?;
                 a.moon_phase = Some((num(r)?, num(l)?));
             }
+            "--exposure-trace" => a.exposure_trace = true,
             "--save-every" => a.save_every = val()?.parse().map_err(|_| "--save-every")?,
             "--no-appear" => a.no_appear = true,
             "--date" => {
@@ -808,6 +923,9 @@ fn parse() -> Result<Args, String> {
                 let (deg, radius) = v.split_once(',').unwrap_or((&v, "1.6"));
                 a.waypoint = Some((num(deg)?, num(radius)?));
             }
+            "--nav" => a.nav = ground_points(&val()?)?,
+            "--nav-guide" => a.nav_guide = ground_points(&val()?)?.first().copied(),
+            "--nav-crumbs" => a.nav_crumbs = ground_points(&val()?)?,
             "--hover" => a.hover = Some(pixel(&val()?)?),
             "--tele" => a.tele = Some(pixel(&val()?)?),
             other => return Err(format!("unknown argument {other}")),
@@ -888,7 +1006,26 @@ fn view(a: &Args) -> Result<View, String> {
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let store = Arc::new(store);
-    let region = pyreal_world_data::landblock::load_region(&store).map_err(|e| e.to_string())?;
+    let mut region =
+        pyreal_world_data::landblock::load_region(&store).map_err(|e| e.to_string())?;
+    if let Some(spec) = &a.snow_region {
+        let types = if spec == "all" {
+            pyreal_engine::snowed::land_types(&region)
+        } else {
+            spec.split(',')
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|e| format!("--snow-region {t}: {e}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        pyreal_engine::snowed::lay_snow(&mut region, &types);
+        println!(
+            "snow region: types {types:?} laid with snow's ground, {:#010X} snowed",
+            pyreal_engine::snowed::snowed_types(&region)
+        );
+    }
     let (x, y, z) = a.at;
     let z = match z {
         Some(z) => z,
@@ -911,6 +1048,25 @@ fn view(a: &Args) -> Result<View, String> {
         }
         None => (a.time, a.group_given.unwrap_or(0)),
     };
+    if let Some(g) = region
+        .sky_info
+        .as_mut()
+        .and_then(|sky| sky.day_groups.get_mut(group))
+    {
+        if let Some(name) = &a.day_name {
+            g.day_name.clone_from(name);
+        }
+        if let Some((near, far, colour)) = a.day_fog {
+            for t in &mut g.sky_time {
+                t.min_world_fog = t.min_world_fog.min(near);
+                t.max_world_fog = t.max_world_fog.min(far);
+                // The full day's times, as a server whitening its snowy days' fog picks them.
+                if t.dir_bright >= 0.7 {
+                    t.world_fog_color = 0xFF00_0000 | colour;
+                }
+            }
+        }
+    }
     let mut light = SkyLight::at(&region, group, time);
     if let Some(end) = a.fog_end {
         light.fog_end = end;
@@ -946,9 +1102,6 @@ fn view(a: &Args) -> Result<View, String> {
         light,
     })
 }
-
-/// The frames a headless run draws its bodies through, a sixtieth of a second apart.
-const FRAME_STEP: f64 = 1.0 / 60.0;
 
 /// The loader, the bodies, and each body's own walk and scripts.
 type Loaded = (AssetLoader, Vec<Body>, Vec<bodies::Pose>);
@@ -1013,6 +1166,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     loader.faces_now = !a.faces_async;
     loader.polish = !a.retail;
     loader.round_rings = !a.retail;
+    loader.lit_hearths = !a.retail;
     if a.no_face_detail {
         pyreal_engine::face_detail::set_enabled(false);
     }
@@ -1032,6 +1186,14 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         studio_floor(engine, v.camera.position, a.grey_studio);
     } else {
         load_area_smoothed(engine, &mut loader, &v.store, &v.region, area, a.smoothing);
+        if let Some(floor) = a.land_shade {
+            let at = (a.block, (a.at.0, a.at.1));
+            let shade = &mut engine.renderer.land_shade;
+            match passing::lay(shade, &v.store, &v.region, area, at, 150.0, floor) {
+                Ok(n) => println!("land shade: {n} triangles"),
+                Err(e) => eprintln!("land shade: {e}"),
+            }
+        }
     }
     if let (Some(out), Some(land)) = (&a.bake_falls, engine.land.as_ref()) {
         if let Ok(probe) = std::env::var("PYREAL_PROBE") {
@@ -1195,6 +1357,11 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         // The finest far level reaches past the near square's corners.
         #[allow(clippy::cast_precision_loss)]
         let first = (a.radius as f32 + 0.5) * 192.0 * 1.5 + 384.0;
+        let rule = a.landmarks.unwrap_or(if a.retail {
+            pyreal_engine::landmarks::Rule::Off
+        } else {
+            pyreal_engine::landmarks::Rule::default()
+        });
         load_far(
             engine,
             &mut loader,
@@ -1204,6 +1371,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             a.far,
             first,
             a.smoothing > 0,
+            rule,
         );
         let rings = pyreal_engine::world::far_tree_rings(a.radius, a.far);
         let t = std::time::Instant::now();
@@ -1217,11 +1385,6 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         // Short of the loaded land's edge the trees are their cards, as the client draws them.
         engine.renderer.card_edge =
             pyreal_engine::stream::card_edge(a.radius, a.far, loader.pack().is_some());
-        let rule = a.landmarks.unwrap_or(if a.retail {
-            pyreal_engine::landmarks::Rule::Off
-        } else {
-            pyreal_engine::landmarks::Rule::default()
-        });
         let t = std::time::Instant::now();
         let n = pyreal_engine::world::load_far_landmarks(
             engine,
@@ -1348,7 +1511,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
                 }
                 // Drawn through the headless frames, the last one at the time asked for.
                 #[allow(clippy::cast_precision_loss)]
-                let lead = (a.frames.max(1) - 1) as f64 * FRAME_STEP;
+                let lead = (a.frames.max(1) - 1) as f64 * a.step;
                 bodies::run(&mut b, (own.time.unwrap_or(a.time_in_anim) - lead).max(0.0));
                 made_setups.push(match spec.kind {
                     bodies::Kind::Setup(s, _) => Some(DataId(s)),
@@ -1427,6 +1590,65 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     (loader, made, poses)
 }
 
+/// The navigation marks asked for, as the client lays a route with the guide line and the
+/// breadcrumb trail on at the usual thickness (horizon's `nav_marks`): the trail first, then the
+/// route's rings joined, the first the point walked to next, then the guide line to it.
+fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
+    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw};
+    // horizon's `colour::nav` NEXT, AHEAD and BREADCRUMB, packed 0xAABBGGRR.
+    const NEXT: u32 = 0xFFD2_F22E;
+    const AHEAD: u32 = 0xFFA6_B41F;
+    const CRUMB: u32 = 0xFF70_B0D8;
+    let f = v.camera.forward();
+    let fwd = Vec3::new(f.x, f.y, 0.0).normalize_or(Vec3::Y);
+    let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+    let at = |(ahead, side): (f32, f32)| {
+        let p = v.camera.position + fwd * ahead + right * side;
+        let z = engine
+            .land
+            .as_ref()
+            .and_then(|l| l.drawn_height(p.truncate()))
+            .or_else(|| render_ground(v, a, p))
+            .unwrap_or(p.z - 2.0);
+        Vec3::new(p.x, p.y, z)
+    };
+    let mark =
+        |p: Vec3, radius: f32, colour: u32, next: bool, joined: bool, trail: f32| NavMarkDraw {
+            at: p,
+            radius,
+            colour,
+            glyph: nav_glyph::POINT,
+            heading: 0.0,
+            next,
+            joined,
+            draped: false,
+            ring_weight: 1.0,
+            trail_weight: trail,
+        };
+    let mut laid = Vec::new();
+    for (i, &p) in a.nav_crumbs.iter().enumerate() {
+        laid.push(mark(at(p), 0.0, CRUMB, false, i > 0, 0.8));
+    }
+    for (i, &p) in a.nav.iter().enumerate() {
+        let (radius, colour) = if i == 0 { (1.2, NEXT) } else { (0.9, AHEAD) };
+        laid.push(mark(at(p), radius, colour, i == 0, i > 0, 1.0));
+    }
+    if let (Some(from), Some(&to)) = (a.nav_guide, a.nav.first()) {
+        laid.push(mark(at(from), 0.0, NEXT, false, false, 1.0));
+        // Outdoors the client lays the guide on the land.
+        laid.push(NavMarkDraw {
+            draped: true,
+            ..mark(at(to), 0.0, NEXT, false, true, 1.0)
+        });
+    }
+    engine.renderer.nav.clear();
+    for m in laid {
+        if !engine.renderer.nav.push(m) {
+            break;
+        }
+    }
+}
+
 /// The ground's height under render-space point `p`, in the view's area.
 fn render_ground(v: &View, a: &Args, p: Vec3) -> Option<f32> {
     let (cx, cy) = (i32::from(a.block >> 8), i32::from(a.block & 0xFF));
@@ -1442,15 +1664,16 @@ fn report(engine: &mut Engine, timings: &[(String, Vec<f64>)], spans: &[f64]) {
     let c = engine.scene.counts();
     let cull = engine.renderer.read_cull_stats(&engine.gpu);
     let w = &engine.renderer.weather;
-    if w.falling() || w.cover > 0.0 || !engine.renderer.trails.prints.is_empty() {
+    if w.falling() || w.cover > 0.0 || w.lie > 0.0 || !engine.renderer.trails.prints.is_empty() {
         println!(
-            "weather: {:?}, falling {:.2} (rain {:.2}, snow {:.2}), snowy land {:.2}, fresh snow {:.2}; {} prints, {} in the trail map",
+            "weather: {:?}, falling {:.2} (rain {:.2}, snow {:.2}), snowy land {:.2}, fresh snow {:.2}, lying snow {:.2}; {} prints, {} in the trail map",
             w.wanted,
             w.precip,
             w.rain,
             w.snow,
             w.snow_share,
             w.cover,
+            w.lie,
             engine.renderer.trails.prints.len(),
             engine.renderer.trails.drawn_count(),
         );
@@ -1596,12 +1819,37 @@ fn mib(b: u64) -> f64 {
     b as f64 / f64::from(1u32 << 20)
 }
 
+/// Why `gpu`'s device was lost, once it is.
+type Lost = Arc<std::sync::OnceLock<String>>;
+
+/// Keeps why `gpu`'s device is lost, for the frame loop to stop at.
+fn watch_lost(gpu: &Gpu) -> Lost {
+    let lost = Lost::default();
+    gpu.device.set_device_lost_callback({
+        let lost = Arc::clone(&lost);
+        move |reason, message| {
+            if reason == wgpu::DeviceLostReason::Unknown {
+                let _ = lost.set(message);
+            }
+        }
+    });
+    lost
+}
+
+/// `why` the device was lost, and Direct3D's record of where it stopped.
+fn lost_report(gpu: &Gpu, why: &str) -> String {
+    let record = pyreal_engine::gpu::removal_report(&gpu.device)
+        .unwrap_or_else(|| "no record of where it stopped".to_owned());
+    format!("{why}\n{record}")
+}
+
 fn headless(a: &Args) -> Result<(), String> {
     // A render is heavy work; a timing run is wrapped in a quiet hold, which this one then skips.
     let _lock = pyreal_machine_lock::acquire(pyreal_machine_lock::Mode::Heavy, "engine-view")
         .map_err(|e| e.to_string())?;
     let v = view(a)?;
     let gpu = Gpu::headless().map_err(|e| e.to_string())?;
+    let lost = watch_lost(&gpu);
     println!("adapter: {}", gpu.adapter.get_info().name);
     let mut engine = Engine::new(
         gpu,
@@ -1614,15 +1862,16 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
     engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
     settle_weather(&mut engine, a);
-    // Headless frames are a sixtieth of a second apart, whatever they take to draw.
+    // Headless frames are a sixtieth of a second apart (`--fps`), whatever they take to draw.
     #[allow(clippy::cast_possible_truncation)]
     {
-        engine.renderer.frame_seconds = Some(FRAME_STEP as f32);
+        engine.renderer.frame_seconds = Some(a.step as f32);
     }
     engine.renderer.cut_ground = !a.no_cut;
     engine.renderer.webs.on = !a.no_webs;
     engine.particles.smoke &= !a.no_volumes;
     engine.particles.portals &= !a.retail_portals;
+    engine.particles.armour &= !a.retail_armor;
     engine.particles.beacons &= !a.retail_beacons;
     engine.particles.fade_out = !a.no_appear;
     engine.particles.beams &= !a.retail_beams;
@@ -1638,8 +1887,16 @@ fn headless(a: &Args) -> Result<(), String> {
     }
     engine.renderer.caster_cull = !a.no_caster_cull;
     engine.renderer.particles_lit_once = !a.particles_every_pixel;
+    pyreal_engine::wear_patterns::set(&mut engine, !a.retail && !a.no_wear);
+    if let Ok(spec) = std::env::var("PYREAL_WEATHERING") {
+        engine.renderer.weathering[0] = load_weathering(&mut engine, &spec)?;
+    }
+    if let Ok(spec) = std::env::var("PYREAL_WEAR") {
+        wear_strengths(&mut engine, &spec)?;
+    }
     let (mut loader, mut bodies, poses) = load(&mut engine, &v, a);
     let statics = engine.lamps.len();
+    lay_nav(&mut engine, &v, a);
     engine.renderer.cover_reach = a.cover_reach;
     if let Some(path) = &a.ui {
         let view = load_ui(&engine, path, a.size)?;
@@ -1711,11 +1968,13 @@ fn headless(a: &Args) -> Result<(), String> {
     }
     // Frames drawn before the first, the particles running and the bodies held.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let warm = (a.warm.max(0.0) / FRAME_STEP).round() as usize;
+    let warm = (a.warm.max(0.0) / a.step).round() as usize;
+    // Where each body was put: a swung one goes round it.
+    let centres: Vec<pyreal_primitives::Vec3> = bodies.iter().map(|b| b.frame.origin).collect();
     for step in 0..warm + a.frames.max(1) {
         let frame = step.saturating_sub(warm);
         if step > 0 && frame == 0 {
-            engine.renderer.clock += FRAME_STEP;
+            engine.renderer.clock += a.step;
         }
         if let Some((at, time)) = a.set_time.filter(|&(at, _)| at == frame && step >= warm) {
             light = SkyLight::at(&v.region, light.group, time);
@@ -1723,10 +1982,32 @@ fn headless(a: &Args) -> Result<(), String> {
         }
         if frame > 0 {
             #[allow(clippy::cast_possible_truncation)]
-            let step = FRAME_STEP as f32;
+            let step = a.step as f32;
             #[allow(clippy::cast_precision_loss)]
-            let now = frame as f64 * FRAME_STEP;
-            for (b, pose) in bodies.iter_mut().zip(&poses) {
+            let now = frame as f64 * a.step;
+            for ((b, pose), centre) in bodies.iter_mut().zip(&poses).zip(&centres) {
+                if let Some((radius, rate)) = pose.swing {
+                    // Round its place, its length (its z) pointing out along the radius.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let turn = rate.to_radians() * now as f32;
+                    let q = glam::Quat::from_rotation_z(turn)
+                        * glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                    let (sin, cos) = (
+                        pyreal_primitives::num::math::sinf(turn),
+                        pyreal_primitives::num::math::cosf(turn),
+                    );
+                    b.frame.origin = pyreal_primitives::Vec3::new(
+                        centre.x + radius * cos,
+                        centre.y + radius * sin,
+                        centre.z,
+                    );
+                    b.frame.rotation = pyreal_primitives::Quat {
+                        w: q.w,
+                        x: q.x,
+                        y: q.y,
+                        z: q.z,
+                    };
+                }
                 // A deleted object moves no more, nor one that has hit.
                 let stride = pose.stride.filter(|_| {
                     pose.vanish.is_none_or(|v| now < v) && pose.hit.is_none_or(|h| now < h)
@@ -1749,25 +2030,28 @@ fn headless(a: &Args) -> Result<(), String> {
                 }
             }
             #[allow(clippy::cast_precision_loss)]
-            let t = frame as f64 * FRAME_STEP;
+            let t = frame as f64 * a.step;
             for (b, pose) in bodies.iter_mut().zip(&poses) {
                 for &(script, at) in &pose.scripts {
-                    if at <= t && at > t - FRAME_STEP {
-                        let _ = b
-                            .driver
-                            .play_script_internal(pyreal_primitives::DataId(script));
+                    if at <= t && at > t - a.step {
+                        let id = pyreal_primitives::DataId(script);
+                        if let Some(i) = a.body_intensity {
+                            b.driver.mark_next_script(a.body_mark);
+                            b.driver.note_intensity(id, i);
+                        }
+                        let _ = b.driver.play_script_internal(id);
                     }
                 }
-                if pose.hit.is_some_and(|at| at <= t && at > t - FRAME_STEP) {
+                if pose.hit.is_some_and(|at| at <= t && at > t - a.step) {
                     bodies::hit(b, !a.no_appear);
                 }
                 bodies::show(b, pose, t, !a.no_appear);
             }
-            bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, FRAME_STEP);
+            bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, a.step);
             if a.eyes {
                 eyes(&mut bodies, &mut camera, &mut engine);
             }
-            engine.renderer.clock += FRAME_STEP;
+            engine.renderer.clock += a.step;
             camera.yaw -= a.turn.to_radians();
             // Presentation only: where the camera stands, not anything the game computes.
             #[allow(clippy::disallowed_methods)]
@@ -1804,6 +2088,10 @@ fn headless(a: &Args) -> Result<(), String> {
             statics,
             camera.position,
         );
+        if a.evict_at == Some(frame) && step >= warm {
+            let gone = pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+            println!("frame {frame}: evicted {gone:?}");
+        }
         if a.faces_async {
             loader.tick_faces(&mut engine, &v.store);
             for b in &bodies {
@@ -1829,6 +2117,7 @@ fn headless(a: &Args) -> Result<(), String> {
             format: engine.renderer.output_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let started = Instant::now();
@@ -1843,7 +2132,39 @@ fn headless(a: &Args) -> Result<(), String> {
                 r.new_triangles, r.instances, r.waiting
             );
         }
+        // Read before the pixels, whose read-back needs a device. The loss may only show a frame
+        // after the one that hung, whose wait can pass.
+        let waited = engine.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let why = lost
+            .get()
+            .cloned()
+            .or_else(|| waited.err().map(|e| e.to_string()));
+        if let Some(why) = why {
+            let before = step.checked_sub(1).map_or_else(String::new, |p| {
+                format!(" (frame {p} may be the one that hung)")
+            });
+            return Err(format!(
+                "the graphics device was found lost at frame {step}{before}, {:.0} ms after it was begun: {}",
+                started.elapsed().as_secs_f64() * 1e3,
+                lost_report(&engine.gpu, &why)
+            ));
+        }
+        if std::env::var_os("ENGINE_VIEW_TRACE").is_some() {
+            println!(
+                "frame {step}: {:.1} ms to finish",
+                started.elapsed().as_secs_f64() * 1e3
+            );
+        }
         pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
+        if a.exposure_trace && step >= warm {
+            let e = engine.renderer.post.read_state(&engine.gpu);
+            println!(
+                "trace {frame:4} exposure {:.4} target {:.4} mean {:.3e}",
+                e.exposure,
+                e.target,
+                pyreal_primitives::num::math::powf(2.0, e.mean_log2)
+            );
+        }
         if let (Some(out), true) = (
             &a.out,
             step >= warm && a.save_every > 0 && frame % a.save_every.max(1) == 0,
@@ -1882,6 +2203,25 @@ fn headless(a: &Args) -> Result<(), String> {
         engine.renderer.particle_draws,
         engine.particles.cpu_ms
     );
+    // Each vapour body drawn: its kind, its balls and its share of the screen.
+    #[allow(clippy::cast_precision_loss)] // a picture's size
+    let view_proj = camera.view_projection(a.size.0 as f32 / a.size.1 as f32);
+    let vapour: Vec<String> = engine
+        .particles
+        .puff_runs
+        .iter()
+        .map(|&run| {
+            let balls = engine.particles.run_balls(run);
+            let share =
+                pyreal_engine::puffs::screen_share(&balls, camera.position, view_proj) * 100.0;
+            let kind = engine.particles.run_kind(run);
+            let name = pyreal_engine::puffs::KIND_NAMES
+                .get(usize::from(kind))
+                .unwrap_or(&"?");
+            format!("{name} {} {share:.0}%", balls.len())
+        })
+        .collect();
+    println!("vapour bodies: {} [{}]", vapour.len(), vapour.join(", "));
     if let Some(land) = engine.land.as_ref() {
         let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
         let h = pyreal_engine::falls::heard(
@@ -1978,11 +2318,17 @@ fn headless(a: &Args) -> Result<(), String> {
                 );
             }
             for e in b.driver.particles.iter() {
+                let id = pyreal_engine::particles::sprite_of(&e.info).0;
+                let look = engine
+                    .particles
+                    .sprites
+                    .get(&id)
+                    .and_then(Option::as_ref)
+                    .map(|s| pyreal_engine::particles::look_of(s, &e.info, true));
                 println!(
-                    "body {i} emitter (type {}, scale {:.2}) picture {:#010X}: {} live, role {:?}",
+                    "body {i} emitter (type {}, scale {:.2}) picture {id:#010X}: {} live, role {:?}, look {look:?}",
                     e.info.emitter_type,
                     e.info.start_scale,
-                    pyreal_engine::particles::sprite_of(&e.info).0,
                     e.live().count(),
                     engine.particles.role_now(e)
                 );
@@ -2207,16 +2553,20 @@ fn preview(
         }
     }
     // Their particles after the parts, as the client's preview spaces draw them.
-    let (mut fire, mut lamps) = (Vec::new(), Vec::new());
+    let (mut fire, mut lamps, mut crown) = (Vec::new(), Vec::new(), Vec::new());
     for b in bodies {
         for g in engine.particles.missing_sprites(&b.driver) {
             pyreal_engine::particles::prepare_sprite(engine, loader, store, g);
+        }
+        for g in engine.particles.missing_boxes(&b.driver) {
+            pyreal_engine::particles::prepare_box(&mut engine.particles, store, g);
         }
         let made =
             pyreal_engine::preview::particles(&mut engine.particles, &b.driver, camera.position);
         draws.extend(made.draws);
         fire.extend(made.fire);
         lamps.extend(made.lamps);
+        crown.extend(made.crown);
     }
     let _ = engine.upload();
     #[allow(clippy::cast_precision_loss)]
@@ -2245,6 +2595,7 @@ fn preview(
         format: pyreal_engine::overlay::FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut pass = PreviewPass::new(&engine.gpu, &engine.materials);
     pass.draw(
@@ -2254,9 +2605,15 @@ fn preview(
         &view,
         &draws,
         &fire,
+        &crown,
         &target,
     );
-    println!("preview: {} parts, {} flames", draws.len(), fire.len());
+    println!(
+        "preview: {} parts, {} flames, {} crown balls",
+        draws.len(),
+        fire.len(),
+        crown.len()
+    );
     pyreal_engine::read_texture(&engine.gpu, &target, 4)
 }
 
@@ -2281,6 +2638,7 @@ fn tunnel(engine: &Engine, a: &Args, seconds: f32) -> Vec<u8> {
         format: engine.renderer.output_format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let mut space = PortalSpace::new(&engine.gpu);
@@ -2357,6 +2715,66 @@ fn load_grounds(path: &std::path::Path) -> Result<Vec<pyreal_engine::frost::Back
             })
         })
         .collect()
+}
+
+/// The dungeons' stain from `PYREAL_WEATHERING` (`picture.png,strength,metres[,upright][,show]`):
+/// the picture's red as the stain's darkness, with its mips, and the renderer's setting; `show`
+/// paints it red for review.
+fn load_weathering(engine: &mut Engine, spec: &str) -> Result<(u32, f32, f32, u32), String> {
+    let parts: Vec<&str> = spec.split(',').collect();
+    let [path, strength, metres, flags @ ..] = parts.as_slice() else {
+        return Err(format!(
+            "PYREAL_WEATHERING {spec}: picture,strength,metres[,upright][,show]"
+        ));
+    };
+    let mut bits = 0;
+    for f in flags {
+        bits |= match *f {
+            "upright" => 1,
+            "show" => 2,
+            _ => {
+                return Err(format!(
+                    "PYREAL_WEATHERING {spec}: {f} is not upright or show"
+                ))
+            }
+        };
+    }
+    let number = |t: &str| t.trim().parse::<f32>().map_err(|e| format!("{t}: {e}"));
+    let (rgba, (w, h)) = read_rgba(std::path::Path::new(path))?;
+    let pixels = pyreal_engine::wear_patterns::pixels(w, h, rgba);
+    let slot = engine
+        .materials
+        .add_texture(&engine.gpu, &pixels)
+        .map_err(|e| e.to_string())?;
+    engine.materials.pin_texture(slot);
+    Ok((slot, number(strength)?, number(metres)?, bits))
+}
+
+/// Wear Patterns' stains as `PYREAL_WEAR` sets them, for review: `kind=strength[/metres]` for
+/// any of `dungeon`, `inside`, `outside` and `roofs`, comma-separated, and `show` to paint every
+/// stain red as deep as it would darken.
+fn wear_strengths(engine: &mut Engine, spec: &str) -> Result<(), String> {
+    const KINDS: [&str; 4] = ["dungeon", "inside", "outside", "roofs"];
+    for item in spec.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        if item == "show" {
+            for row in &mut engine.renderer.weathering {
+                row.3 |= 2;
+            }
+            continue;
+        }
+        let err = || format!("PYREAL_WEAR {item}: kind=strength[/metres], kind one of {KINDS:?}");
+        let (kind, value) = item.split_once('=').ok_or_else(err)?;
+        let k = KINDS.iter().position(|n| *n == kind).ok_or_else(err)?;
+        let (strength, metres) = value
+            .split_once('/')
+            .map_or((value, None), |(s, m)| (s, Some(m)));
+        let row = &mut engine.renderer.weathering[k];
+        row.1 = strength.parse().map_err(|_| err())?;
+        if let Some(m) = metres {
+            row.2 = m.parse().map_err(|_| err())?;
+        }
+    }
+    Ok(())
 }
 
 /// A PNG's straight RGBA pixels and its size.
@@ -2520,6 +2938,7 @@ fn load_ui(
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     engine.gpu.queue.write_texture(
         t.as_image_copy(),
@@ -2555,6 +2974,12 @@ fn apply_light(engine: &mut Engine, a: &Args) {
         // The day's own weather: snow over snowy land, rain elsewhere.
         r.weather
             .falls(pyreal_engine::weather::Fall::ByLand, a.blizzard);
+    }
+    if a.flurries {
+        r.weather.sends(pyreal_engine::weather::Downfall {
+            amount: pyreal_engine::weather::FLURRIES,
+            ..pyreal_engine::weather::Downfall::of(pyreal_engine::weather::Fall::ByLand, false)
+        });
     }
     if a.no_weather {
         r.weather.on = false;
@@ -2606,19 +3031,23 @@ fn settle_weather(engine: &mut Engine, a: &Args) {
     }
     let end = engine.renderer.clock;
     let w = &mut engine.renderer.weather;
-    let wanted = w.wanted;
-    let storm = w.storm;
+    let sent = pyreal_engine::weather::Downfall {
+        fall: w.wanted,
+        storm: w.storm,
+        amount: w.amount,
+        lightning: w.lightning,
+    };
     let mut t = end - a.rained.max(0.0) - a.dried.max(0.0);
     w.falls(pyreal_engine::weather::Fall::Nothing, false);
     w.step(t, glam::Vec3::ZERO);
     for (seconds, fall) in [
-        (a.rained, wanted),
+        (a.rained, sent.fall),
         (a.dried, pyreal_engine::weather::Fall::Nothing),
     ] {
         if seconds <= 0.0 {
             continue;
         }
-        w.falls(fall, storm);
+        w.sends(pyreal_engine::weather::Downfall { fall, ..sent });
         let until = t + seconds;
         while t < until {
             t = (t + 1.0).min(until);
@@ -2643,7 +3072,9 @@ fn write_png(path: &std::path::Path, (w, h): (u32, u32), rgba: &[u8]) -> Result<
 mod window {
     //! The window: a surface the engine draws to each frame, and a free camera.
 
-    use super::{bodies, load, report, view, Arc, Args, Body, Instant};
+    use super::{
+        bodies, load, lost_report, report, view, watch_lost, Arc, Args, Body, Instant, Lost,
+    };
     use pyreal_engine::{Engine, Gpu, PoolSizes};
     use winit::application::ApplicationHandler;
     use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
@@ -2656,6 +3087,7 @@ mod window {
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         engine: Engine,
+        lost: Lost,
         loader: super::AssetLoader,
         view: super::View,
         bodies: Vec<Body>,
@@ -2698,12 +3130,13 @@ mod window {
                 .create_surface(window.clone())
                 .map_err(|e| e.to_string())?;
             let gpu = Gpu::new(instance, Some(&surface)).map_err(|e| e.to_string())?;
+            let lost = watch_lost(&gpu);
             let caps = surface.get_capabilities(&gpu.adapter);
             let format = caps
                 .formats
                 .iter()
                 .copied()
-                .find(wgpu::TextureFormat::is_srgb)
+                .find(wgpu::TextureFormat::has_srgb_suffix)
                 .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
             let size = window.inner_size();
             let config = wgpu::SurfaceConfiguration {
@@ -2736,6 +3169,7 @@ mod window {
                 surface,
                 config,
                 engine,
+                lost,
                 loader,
                 view: v,
                 bodies,
@@ -2901,7 +3335,18 @@ mod window {
                     r.cursor = (position.x, position.y);
                 }
                 WindowEvent::RedrawRequested => {
-                    r.frame();
+                    // Before the frame too: a lost device's surface can't be set up again.
+                    if r.lost.get().is_none() {
+                        r.frame();
+                    }
+                    if let Some(why) = r.lost.get() {
+                        self.error = Some(format!(
+                            "the graphics device was lost: {}",
+                            lost_report(&r.engine.gpu, why)
+                        ));
+                        el.exit();
+                        return;
+                    }
                     r.window.request_redraw();
                 }
                 _ => {}
@@ -2951,6 +3396,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Direct3D's record of where a hang stopped, off unless asked for: it slows every pass.
+    if std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1") {
+        pyreal_engine::gpu::keep_removal_record();
+    }
     pyreal_engine::asset::texture::set_high_res_textures(!args.no_high_res);
     pyreal_engine::ground_tint::set_coloring(if args.tod_ground {
         pyreal_engine::ground_tint::GroundColoring::ThroneOfDestiny

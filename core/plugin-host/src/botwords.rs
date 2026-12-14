@@ -4,6 +4,7 @@
 
 use pyreal_plugin_api::BotFeature;
 
+use crate::automation::auto_vendor::{self, VendorWord};
 use crate::automation::metawords;
 
 /// The verbs, as [`crate::calls::BOT_VERBS`] names them.
@@ -37,13 +38,190 @@ pub enum Word {
     LootLoad(String),
     /// `/vt forcebuff` (true), `/vt cancelforcebuff` and `/vt cancelbuff` (false).
     ForceBuff(bool),
+    /// `/ra buff skipped`: the buffs left out because the character can't use them.
+    BuffsLeftOut,
     /// `/vt setattackbar <0 to 1>`.
     AttackBar(f64),
     /// `/vt opt set <option> <value>` for one of VTank's options that sets one of Pyreal's
     /// settings (see [`crate::automation::metawords::SETTINGS`]): its name and the value as given.
     Setting(String, String),
+    /// `/ub autovendor` and `/ub vendor`.
+    Vendor(VendorWord),
+    /// `/ub opt set` (with a value) or `get` of an AutoVendor option, by its setting.
+    VendorOption(&'static str, Option<String>),
     /// Taken with nothing to do; the sentence says why.
     Noted(String),
+    /// RynthAi's looting words, which the Rynth looter answers.
+    Loot(LootWord),
+    /// `/ra scribe ...`: level VIII scroll crafting.
+    Scribe(ScribeWord),
+    /// `/ub autotrade` and `/ra autotrade` with what follows them, and `/ub opt set` or `get` of
+    /// an `AutoTrade.` option as `opt ...`: read by [`crate::automation::autotrade`].
+    AutoTrade(String),
+    /// RynthAi's `/ra dunnav-explore` with what follows it (`explore`), or `/ra dunnav-patrol`.
+    DunNav { explore: bool, args: Vec<String> },
+    /// RynthAi's `/ra hazard` with what follows it: read by
+    /// [`crate::automation::hazard_words`].
+    Hazard(Vec<String>),
+    /// RynthAi's `/ra dunroute` with what follows it, or `/ra dunpatrol-save` (`patrol_save`):
+    /// read by [`crate::automation::dun_routes`].
+    DunRoute {
+        patrol_save: bool,
+        args: Vec<String>,
+    },
+    /// RynthAi's `/ra dunnav-to` with what follows it.
+    DunNavTo(Vec<String>),
+    /// RynthAi's `/ra nav`, `/ra navtrail` and `/ra navrec` (`verb`) with what follows them:
+    /// read by [`crate::automation::navwords`].
+    Nav { verb: String, args: Vec<String> },
+    /// RynthAi's `/ra norecharge` (`rechargehold`): Disable recharging, for health, stamina and
+    /// mana in that order where each is true. `on` is none for a toggle.
+    NoRecharge { vitals: [bool; 3], on: Option<bool> },
+    /// RynthAi's `/ra petelement`, the element combat pets are summoned for. `None` reads it and
+    /// what each listed essence deals. Else it is the word typed (`any`, or a damage type).
+    PetElement(Option<String>),
+    /// RynthAi's `/ra ammo` with the words after it, for missile ammunition crafting, Make ammo now
+    /// and Make ammo when low.
+    Ammo(Vec<String>),
+    /// RynthAi's `/ra pets [show|hide|toggle]`: the Items window at its Pets section.
+    PetsWindow(String),
+    /// A word Auto-Heal answers by its own setting `key` with `value`, saying later what came of
+    /// it: RynthAi's `/ra recharge` and its one-touch `/ra heal`, `/ra stam` and `/ra mana`.
+    Vitals {
+        key: &'static str,
+        value: &'static str,
+    },
+}
+
+/// How `/ra norecharge` is typed.
+pub const NO_RECHARGE_USAGE: &str = "/ra norecharge [hp|stam|mana|all] [on|off]";
+
+/// `/ra norecharge` and what follows it.
+fn no_recharge(words: &[String]) -> Result<Word, String> {
+    let w = |i: usize| {
+        words
+            .get(i)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let (mut which, mut on_off) = (w(1), w(2));
+    // "/ra norecharge on" and "off" are for all three.
+    if matches!(which.as_str(), "on" | "off" | "1" | "0" | "true" | "false") {
+        on_off = std::mem::replace(&mut which, "all".to_owned());
+    }
+    let vitals = match which.as_str() {
+        "" | "all" => [true; 3],
+        "hp" | "health" | "heal" => [true, false, false],
+        "st" | "stam" | "stamina" => [false, true, false],
+        "mn" | "mana" => [false, false, true],
+        _ => {
+            return Err(format!(
+                "{NO_RECHARGE_USAGE}. No recharge has no vital called {which}."
+            ))
+        }
+    };
+    let on = match on_off.as_str() {
+        "" | "toggle" => None,
+        "on" | "1" | "true" => Some(true),
+        "off" | "0" | "false" => Some(false),
+        _ => {
+            return Err(format!(
+                "{NO_RECHARGE_USAGE}. No recharge can't be set to {on_off}."
+            ))
+        }
+    };
+    Ok(Word::NoRecharge { vitals, on })
+}
+
+/// A word of level VIII scroll crafting (the scroll-scribe script's window and commands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScribeWord {
+    /// `/ra scribe`: what can be made and read, and what is running.
+    Status,
+    /// `/ra scribe list [part of a name]`: what can be made.
+    List(String),
+    /// `/ra scribe scrolls`: the scrolls carried.
+    Scrolls,
+    /// `/ra scribe missing [part of a name]`.
+    Missing(String),
+    /// `/ra scribe carry`: the pieces carried.
+    Carry,
+    /// `/ra scribe make <name>`.
+    Make(String),
+    /// `/ra scribe make all`: one of each spell not known; asks first.
+    MakeAll,
+    /// `/ra scribe read <name>`.
+    Read(String),
+    /// `/ra scribe read all`: every carried scroll whose spell is not known.
+    ReadAll,
+    /// `/ra scribe yes` and `no`: the answer to [`Self::MakeAll`].
+    Confirm(bool),
+    /// `/ra scribe stop`: after the step that is running.
+    Stop,
+    /// `/ra scribe readafter on|off`.
+    ReadAfter(bool),
+    /// `/ra scribe hideknown on|off`.
+    HideKnown(bool),
+}
+
+fn scribe_word(words: &[String]) -> Result<ScribeWord, String> {
+    const USAGE: &str = "/ra scribe, then list, scrolls, missing, carry, make <name>, make all, read <name>, read all, stop, readafter on|off or hideknown on|off.";
+    let w = |i: usize| {
+        words
+            .get(i)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let rest = || words.get(2..).map(|r| r.join(" ")).unwrap_or_default();
+    let onoff = || match w(2).as_str() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(USAGE.to_owned()),
+    };
+    Ok(match (w(1).as_str(), w(2).as_str()) {
+        ("" | "status", _) => ScribeWord::Status,
+        ("list", _) => ScribeWord::List(rest()),
+        ("scrolls", _) => ScribeWord::Scrolls,
+        ("missing", _) => ScribeWord::Missing(rest()),
+        ("carry", _) => ScribeWord::Carry,
+        ("make", "all") if words.len() == 3 => ScribeWord::MakeAll,
+        ("make", n) if !n.is_empty() => ScribeWord::Make(rest()),
+        ("read", "all") if words.len() == 3 => ScribeWord::ReadAll,
+        ("read", n) if !n.is_empty() => ScribeWord::Read(rest()),
+        ("yes", _) => ScribeWord::Confirm(true),
+        ("no" | "cancel", _) => ScribeWord::Confirm(false),
+        ("stop", _) => ScribeWord::Stop,
+        ("readafter", _) => ScribeWord::ReadAfter(onoff()?),
+        ("hideknown", _) => ScribeWord::HideKnown(onoff()?),
+        _ => return Err(USAGE.to_owned()),
+    })
+}
+
+/// One of RynthAi's looting words.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LootWord {
+    /// `/ra loot why`: about the selected item.
+    Why,
+    /// A setting of the Rynth looter: its key and the value.
+    Set(&'static str, String),
+    /// `/ra lootname add <name>`, and `remove` (`false`).
+    Name(String, bool),
+    /// `/ra lootname list`.
+    Names,
+    /// `/ra itemtool chest set` (the selected object is the chest) and `key`.
+    PickChest,
+    PickKey,
+    /// `/ra itemtool chest start` (`true`) and `stop`.
+    ChestRun(bool),
+    /// A pass done now: its command key.
+    Now(&'static str),
+    /// `/ub autosalvage` lists what carried items would be salvaged, and `force` (`true`)
+    /// salvages them.
+    SalvageCarried(bool),
+    /// `/ra salvstate`.
+    SalvageState,
+    /// `/ub opt get AutoSalvage.OnlyFromMainPack`.
+    SalvageMainOnly,
 }
 
 /// RynthAi's pause with no time, and its limits.
@@ -84,6 +262,37 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             Ok(Word::Pause(secs.clamp(1, PAUSE_MAX_SECS)))
         }
         ("ra", "panic") => Ok(Word::Panic),
+        ("ub" | "ra", "autotrade") => Ok(Word::AutoTrade(
+            words.get(1..).map(|w| w.join(" ")).unwrap_or_default(),
+        )),
+        ("vt" | "mt" | "ub", "opt") if crate::automation::autotrade::is_option(&w(2)) => {
+            match w(1).as_str() {
+                "get" | "set" => Ok(Word::AutoTrade(words.join(" "))),
+                _ => Err(format!("/{verb} opt set {} true or false.", words[2])),
+            }
+        }
+        ("ub" | "ra", "autosalvage") => match w(1).as_str() {
+            "" => Ok(Word::Loot(LootWord::SalvageCarried(false))),
+            "force" if words.len() == 2 => Ok(Word::Loot(LootWord::SalvageCarried(true))),
+            _ => Err(format!(
+                "/{verb} autosalvage lists, and /{verb} autosalvage force salvages."
+            )),
+        },
+        ("ra", "salvstate") => Ok(Word::Loot(LootWord::SalvageState)),
+        ("ub", "opt") if w(2) == "autosalvage.onlyfrommainpack" => {
+            let set = |v: &str| {
+                Ok(Word::Loot(LootWord::Set(
+                    "rynth_salvage_main_only",
+                    v.to_owned(),
+                )))
+            };
+            match (w(1).as_str(), w(3).as_str()) {
+                ("get", _) => Ok(Word::Loot(LootWord::SalvageMainOnly)),
+                ("set", "true" | "on" | "yes" | "1") => set("yes"),
+                ("set", "false" | "off" | "no" | "0") => set("no"),
+                _ => Err("/ub opt set AutoSalvage.OnlyFromMainPack true or false.".to_owned()),
+            }
+        }
         ("vt", "meta") if w(1) == "load" => {
             let name = words.get(2..).map(|w| w.join(" ")).unwrap_or_default();
             if name.trim().is_empty() {
@@ -98,6 +307,59 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             }
             Ok(Word::MetaState(state))
         }
+        (
+            "ra",
+            "loot" | "lootname" | "groundloot" | "itemtool" | "aetheria" | "autocram"
+            | "autostack",
+        ) => loot_word(words).map(Word::Loot),
+        ("ra", "scribe") => scribe_word(words).map(Word::Scribe),
+        ("ra", "dunnav-explore") => Ok(Word::DunNav {
+            explore: true,
+            args: words.get(1..).unwrap_or_default().to_vec(),
+        }),
+        ("ra", "dunnav-patrol") => Ok(Word::DunNav {
+            explore: false,
+            args: Vec::new(),
+        }),
+        ("ra", "hazard") => Ok(Word::Hazard(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "dunroute" | "dunpatrol-save") => Ok(Word::DunRoute {
+            patrol_save: w(0) == "dunpatrol-save",
+            args: words.get(1..).unwrap_or_default().to_vec(),
+        }),
+        ("ra", "dunnav-to") => Ok(Word::DunNavTo(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "nav") if w(1) == "load" => named(words, "/ra nav load takes the name of a route.")
+            .map(Word::NavLoad),
+        ("ra", "nav" | "navtrail" | "navrec") => Ok(Word::Nav {
+            verb: w(0),
+            args: words.get(1..).unwrap_or_default().to_vec(),
+        }),
+        ("ra", "buff") if w(1) == "skipped" => Ok(Word::BuffsLeftOut),
+        ("ra", "norecharge" | "rechargehold") => no_recharge(words),
+        ("ra", "ammo") => Ok(Word::Ammo(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "petelement") => Ok(Word::PetElement(
+            Some(w(1)).filter(|a| !a.is_empty() && a != "status"),
+        )),
+        ("ra", "pets" | "pet") => match w(1).as_str() {
+            "" => Ok(Word::PetsWindow("toggle".to_owned())),
+            a @ ("show" | "hide" | "toggle") => Ok(Word::PetsWindow(a.to_owned())),
+            _ => Err("/ra pets takes show, hide or toggle.".to_owned()),
+        },
+        ("ra", "recharge") => Ok(Word::Vitals {
+            key: "recharge_now",
+            value: "",
+        }),
+        ("ra", "heal" | "healme" | "onetouchheal") => Ok(Word::Vitals {
+            key: "one_touch",
+            value: "health",
+        }),
+        ("ra", "stam" | "stamina" | "restam") => Ok(Word::Vitals {
+            key: "one_touch",
+            value: "stamina",
+        }),
+        ("ra", "mana" | "remana") => Ok(Word::Vitals {
+            key: "one_touch",
+            value: "mana",
+        }),
         // RynthAi's `/ra hunt fence <x> <y> <radius> [walk]` and `/ra hunt fence off`.
         ("ra", "hunt") if w(1) == "fence" => Ok(Word::Hunt(
             "huntfence".into(),
@@ -112,6 +374,24 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             match (w(1).as_str(), words.get(3..)) {
                 ("set", Some(v)) if !v.is_empty() => Ok(Word::Hunt(w(2), v.join(" "))),
                 _ => Err(format!("/{verb} opt set {} <value>.", words[2])),
+            }
+        }
+        ("ub", "autovendor" | "vendor") => VendorWord::read(words).map(Word::Vendor),
+        ("ub", "opt") if w(2).starts_with("autovendor.") => {
+            let value = words.get(3..).map(|v| v.join(" ")).unwrap_or_default();
+            let (name, key) = auto_vendor::OPTIONS
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&words[2]))
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not an option this client's automation has.",
+                        words[2]
+                    )
+                })?;
+            match w(1).as_str() {
+                "get" => Ok(Word::VendorOption(key, None)),
+                "set" if !value.trim().is_empty() => Ok(Word::VendorOption(key, Some(value))),
+                _ => Err(format!("/ub opt set {name} <value>, or /ub opt get {name}.")),
             }
         }
         ("vt" | "mt" | "ub", "opt") => {
@@ -161,8 +441,9 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
                 )),
             }
         }
-        ("vt", "nav") if w(1) == "load" => named(words, "/vt nav load takes the name of a route.")
-            .map(Word::NavLoad),
+        ("vt", "nav") if w(1) == "load" => {
+            named(words, "/vt nav load takes the name of a route.").map(Word::NavLoad)
+        }
         ("vt", "loot" | "lootprofile" | "looting") if w(1) == "load" => {
             named(words, "/vt loot load takes the name of a loot profile.").map(Word::LootLoad)
         }
@@ -188,11 +469,81 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         _ => Err(format!(
             "The client's automation doesn't answer /{verb} {}. It answers /vt and /ra start, \
              stop and pause, /ra panic, /ra hunt fence, /vt opt set and get, /vt meta load, \
-             /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff \
-             and /vt setattackbar.",
+             /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff, \
+             /vt setattackbar, /ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana, \
+             /ra petelement, /ra pets, /ra ammo, /ub autovendor, /ub vendor and /ub autotrade.",
             words.join(" ")
         )
         .replace(" . It", ". It")),
+    }
+}
+
+/// RynthAi's looting words after `/ra`.
+fn loot_word(words: &[String]) -> Result<LootWord, String> {
+    let w = |i: usize| {
+        words
+            .get(i)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let rest = |i: usize| words.get(i..).map(|r| r.join(" ")).unwrap_or_default();
+    let onoff = |v: &str, usage: &str| match v {
+        "on" => Ok("yes".to_owned()),
+        "off" => Ok("no".to_owned()),
+        _ => Err(usage.to_owned()),
+    };
+    let set = |key, value: String| Ok(LootWord::Set(key, value));
+    match (w(0).as_str(), w(1).as_str()) {
+        ("loot", "why") => Ok(LootWord::Why),
+        ("loot", "mode") if matches!(w(2).as_str(), "profile" | "rares") => {
+            set("rynth_loot_mode", w(2))
+        }
+        ("loot", _) => Err("/ra loot why, or /ra loot mode profile|rares.".into()),
+        ("groundloot", v) => {
+            let v = onoff(v, "/ra groundloot on, or /ra groundloot off.")?;
+            set("rynth_ground_loot", v)
+        }
+        ("lootname", "add") if !rest(2).trim().is_empty() => Ok(LootWord::Name(rest(2), true)),
+        ("lootname", "remove" | "delete") if !rest(2).trim().is_empty() => {
+            Ok(LootWord::Name(rest(2), false))
+        }
+        ("lootname", "clear") => set("rynth_loot_names", String::new()),
+        ("lootname", "radius" | "range") if w(2).parse::<f32>().is_ok() => {
+            set("rynth_loot_name_radius_yards", w(2))
+        }
+        ("lootname", "" | "list" | "status") => Ok(LootWord::Names),
+        ("lootname", _) => {
+            Err("/ra lootname add|remove <name>, list, radius <yards> or clear.".into())
+        }
+        ("itemtool", "chest") => match w(2).as_str() {
+            "set" => Ok(LootWord::PickChest),
+            "key" => Ok(LootWord::PickKey),
+            "start" => Ok(LootWord::ChestRun(true)),
+            "stop" => Ok(LootWord::ChestRun(false)),
+            _ => Err("/ra itemtool chest set, key, start or stop.".into()),
+        },
+        ("itemtool", "relock") if w(2).parse::<u32>().is_ok() => {
+            set("rynth_chest_relock_seconds", w(2))
+        }
+        ("itemtool", _) => Err(
+            "/ra itemtool chest set, key, start or stop, and /ra itemtool relock <seconds>.".into(),
+        ),
+        ("aetheria", "unbox" | "now") => Ok(LootWord::Now("rynth_unbox_now")),
+        ("aetheria", v) => {
+            let v = onoff(v, "/ra aetheria unbox, on or off.")?;
+            set("rynth_unbox_aetheria", v)
+        }
+        ("autocram", "") => Ok(LootWord::Now("rynth_cram_now")),
+        ("autocram", v) => {
+            let v = onoff(v, "/ra autocram, /ra autocram on or off.")?;
+            set("rynth_auto_cram", v)
+        }
+        ("autostack", "") => Ok(LootWord::Now("rynth_stack_now")),
+        ("autostack", v) => {
+            let v = onoff(v, "/ra autostack, /ra autostack on or off.")?;
+            set("rynth_auto_stack", v)
+        }
+        _ => Err("The client's automation doesn't answer that /ra word.".into()),
     }
 }
 
@@ -249,7 +600,7 @@ fn is_use_word(first: &str) -> bool {
 pub fn not_here(verb: &str, first: &str) -> Option<&'static str> {
     Some(match (verb, first) {
         ("vt", "deletemonster") => "Pyreal keeps no list of monsters to delete from",
-        ("vt", "addnavpt") => "routes are recorded on the Automation window's Hunt tab",
+        ("vt", "addnavpt") => "routes are recorded in the Navigation window",
         ("vt", "reverseroute") => "Pyreal's routes are walked the way they were recorded",
         ("vt", "settings") => {
             "Pyreal keeps one set of settings per character; VTank's profiles are imported, not \
@@ -276,6 +627,318 @@ mod tests {
 
     fn words(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn the_scroll_crafting_words_read() {
+        use super::ScribeWord as S;
+        let scribe = |s: &str| read("ra", &words(s));
+        let ok = |w: S| Ok(Word::Scribe(w));
+        assert_eq!(scribe("scribe"), ok(S::Status));
+        assert_eq!(scribe("scribe make all"), ok(S::MakeAll));
+        assert_eq!(
+            scribe("scribe make Focus Self"),
+            ok(S::Make("Focus Self".into()))
+        );
+        assert_eq!(scribe("scribe read all"), ok(S::ReadAll));
+        assert_eq!(scribe("scribe yes"), ok(S::Confirm(true)));
+        assert_eq!(scribe("scribe stop"), ok(S::Stop));
+        assert_eq!(scribe("scribe readafter off"), ok(S::ReadAfter(false)));
+        assert!(scribe("scribe make").is_err());
+        assert!(scribe("scribe readafter maybe").is_err());
+    }
+
+    #[test]
+    fn the_left_out_buffs_word_reads() {
+        assert_eq!(read("ra", &words("buff skipped")), Ok(Word::BuffsLeftOut));
+    }
+
+    #[test]
+    fn the_no_recharge_word_reads_its_vitals_and_on_off_or_toggle() {
+        use crate::automation::metawords::{asker, Asker};
+        let no = |s: &str| read("ra", &words(s));
+        let word = |vitals, on| Ok(Word::NoRecharge { vitals, on });
+        let all = [true; 3];
+        assert_eq!(no("norecharge"), word(all, None));
+        assert_eq!(no("NoRecharge on"), word(all, Some(true)));
+        assert_eq!(no("norecharge 0"), word(all, Some(false)));
+        assert_eq!(no("norecharge all off"), word(all, Some(false)));
+        assert_eq!(no("rechargehold false"), word(all, Some(false)));
+        for (name, vitals) in [
+            ("hp", [true, false, false]),
+            ("health", [true, false, false]),
+            ("heal", [true, false, false]),
+            ("st", [false, true, false]),
+            ("stam", [false, true, false]),
+            ("stamina", [false, true, false]),
+            ("mn", [false, false, true]),
+            ("mana", [false, false, true]),
+        ] {
+            assert_eq!(
+                no(&format!("norecharge {name}")),
+                word(vitals, None),
+                "{name}"
+            );
+            assert_eq!(
+                no(&format!("norecharge {name} 1")),
+                word(vitals, Some(true)),
+                "{name}"
+            );
+            assert_eq!(
+                no(&format!("norecharge {name} toggle")),
+                word(vitals, None),
+                "{name}"
+            );
+        }
+        let e = no("norecharge wings").expect_err("no such vital");
+        assert!(e.starts_with(super::NO_RECHARGE_USAGE), "{e}");
+        let e = no("norecharge mana maybe").expect_err("no such value");
+        assert!(e.starts_with(super::NO_RECHARGE_USAGE), "{e}");
+        assert!(read("vt", &words("norecharge")).is_err());
+        let w = no("norecharge").expect("reads");
+        assert_eq!(asker(&w), Asker::Feature(BotFeature::Vitals));
+    }
+
+    #[test]
+    fn the_recharge_and_one_touch_words_read_as_auto_heals_settings() {
+        use crate::automation::metawords::{asker, Asker};
+        let vitals = |key, value| Ok(Word::Vitals { key, value });
+        for (typed, key, value) in [
+            ("recharge", "recharge_now", ""),
+            ("heal", "one_touch", "health"),
+            ("HealMe", "one_touch", "health"),
+            ("onetouchheal", "one_touch", "health"),
+            ("stam", "one_touch", "stamina"),
+            ("stamina", "one_touch", "stamina"),
+            ("restam", "one_touch", "stamina"),
+            ("mana", "one_touch", "mana"),
+            ("remana", "one_touch", "mana"),
+        ] {
+            let w = read("ra", &words(typed));
+            assert_eq!(w, vitals(key, value), "{typed}");
+            assert_eq!(
+                asker(&w.expect("reads")),
+                Asker::Feature(BotFeature::Vitals),
+                "{typed}"
+            );
+        }
+        assert!(read("vt", &words("recharge")).is_err());
+        let e = read("ra", &words("")).expect_err("no word");
+        assert!(
+            e.contains("/ra recharge, /ra norecharge, /ra heal, /ra stam, /ra mana"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn rynthais_pet_element_word_reads_or_sets_it() {
+        use crate::automation::metawords::{asker, Asker};
+        let pet = |s: &str| read("ra", &words(s));
+        for typed in ["petelement", "petelement status", "PetElement Status"] {
+            let w = pet(typed).expect("reads");
+            assert_eq!(w, Word::PetElement(None), "{typed}");
+            assert_eq!(asker(&w), Asker::Anyone, "{typed}");
+        }
+        let w = pet("petelement Fire").expect("reads");
+        assert_eq!(w, Word::PetElement(Some("fire".into())));
+        assert_eq!(asker(&w), Asker::Feature(BotFeature::Combat));
+        assert_eq!(
+            pet("petelement any"),
+            Ok(Word::PetElement(Some("any".into())))
+        );
+    }
+
+    #[test]
+    fn rynthais_ammo_word_reads_for_anyone_and_changes_for_auto_combat() {
+        use crate::automation::metawords::{asker, Asker};
+        let ammo = |s: &str| read("ra", &words(s)).expect("reads");
+        assert_eq!(ammo("ammo"), Word::Ammo(Vec::new()));
+        assert_eq!(
+            ammo("ammo auto below 250"),
+            Word::Ammo(words("auto below 250"))
+        );
+        for typed in [
+            "ammo",
+            "ammo status",
+            "ammo show",
+            "ammo kind",
+            "ammo auto",
+            "ammo auto status",
+            "ammo auto below",
+        ] {
+            assert_eq!(asker(&ammo(typed)), Asker::Anyone, "{typed}");
+        }
+        for typed in [
+            "ammo make",
+            "ammo stop",
+            "ammo kind deadly",
+            "ammo auto on",
+            "ammo auto upto 900",
+        ] {
+            assert_eq!(
+                asker(&ammo(typed)),
+                Asker::Feature(BotFeature::Combat),
+                "{typed}"
+            );
+        }
+        assert!(read("vt", &words("ammo")).is_err());
+    }
+
+    #[test]
+    fn rynthais_pets_word_shows_hides_or_toggles_the_pets_tab() {
+        use crate::automation::metawords::{asker, Asker};
+        let pets = |s: &str| read("ra", &words(s));
+        assert_eq!(pets("pets"), Ok(Word::PetsWindow("toggle".into())));
+        assert_eq!(pets("pets Show"), Ok(Word::PetsWindow("show".into())));
+        assert_eq!(pets("pet hide"), Ok(Word::PetsWindow("hide".into())));
+        assert_eq!(asker(&Word::PetsWindow("show".into())), Asker::Anyone);
+        assert!(pets("pets sideways").is_err());
+        assert!(read("vt", &words("pets")).is_err());
+    }
+
+    #[test]
+    fn rynthais_looting_words_read() {
+        use super::LootWord as L;
+        let loot = |s: &str| read("ra", &words(s));
+        let ok = |w: L| Ok(Word::Loot(w));
+        assert!(loot("looter rynth").is_err(), "there is one looter");
+        assert_eq!(loot("loot why"), ok(L::Why));
+        assert_eq!(
+            loot("loot mode rares"),
+            ok(L::Set("rynth_loot_mode", "rares".into()))
+        );
+        assert_eq!(
+            loot("lootname add Lead Scarab"),
+            ok(L::Name("Lead Scarab".into(), true))
+        );
+        assert_eq!(loot("lootname"), ok(L::Names));
+        assert_eq!(loot("itemtool chest set"), ok(L::PickChest));
+        assert_eq!(loot("itemtool chest start"), ok(L::ChestRun(true)));
+        assert_eq!(
+            loot("itemtool relock 60"),
+            ok(L::Set("rynth_chest_relock_seconds", "60".into()))
+        );
+        assert_eq!(loot("autostack"), ok(L::Now("rynth_stack_now")));
+        assert_eq!(
+            loot("groundloot on"),
+            ok(L::Set("rynth_ground_loot", "yes".into()))
+        );
+        assert!(loot("loot mode everything").is_err());
+        assert!(loot("itemtool relock soon").is_err());
+    }
+
+    #[test]
+    fn salvage_words_read_and_only_the_player_and_metas_may_salvage_with_them() {
+        use super::LootWord as L;
+        use crate::automation::metawords::{asker, Asker};
+        let ok = |w: L| Ok(Word::Loot(w));
+        let main = "opt set AutoSalvage.OnlyFromMainPack false";
+        assert_eq!(
+            read("ub", &words("autosalvage")),
+            ok(L::SalvageCarried(false))
+        );
+        assert_eq!(
+            read("ra", &words("autosalvage force")),
+            ok(L::SalvageCarried(true))
+        );
+        assert_eq!(read("ra", &words("salvstate")), ok(L::SalvageState));
+        assert_eq!(
+            read("ub", &words(main)),
+            ok(L::Set("rynth_salvage_main_only", "no".into()))
+        );
+        assert_eq!(
+            read("ub", &words("opt get autosalvage.onlyfrommainpack")),
+            ok(L::SalvageMainOnly)
+        );
+        assert!(read("ub", &words("autosalvage everything")).is_err());
+        for acts in ["autosalvage force", main] {
+            let word = read("ub", &words(acts)).expect("reads");
+            assert_eq!(asker(&word), Asker::Runner, "{acts}");
+        }
+    }
+
+    #[test]
+    fn the_dungeon_explore_and_patrol_words_read_with_what_follows() {
+        use crate::automation::metawords::{asker, Asker};
+        let explore = |s: &str| read("ra", &words(s));
+        assert_eq!(
+            explore("dunnav-explore lever 7001 door 7000 plate"),
+            Ok(Word::DunNav {
+                explore: true,
+                args: ["lever", "7001", "door", "7000", "plate"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            })
+        );
+        assert_eq!(
+            explore("dunnav-explore"),
+            Ok(Word::DunNav {
+                explore: true,
+                args: Vec::new(),
+            })
+        );
+        let patrol = explore("dunnav-patrol").expect("reads");
+        assert_eq!(
+            patrol,
+            Word::DunNav {
+                explore: false,
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(asker(&patrol), Asker::Feature(BotFeature::CombatRoute));
+        let status = explore("dunnav-explore status").expect("reads");
+        assert_eq!(asker(&status), Asker::Anyone);
+        assert!(read("vt", &words("dunnav-explore")).is_err());
+    }
+
+    #[test]
+    fn the_hazard_words_read_with_what_follows_and_only_the_changes_ask_for_the_route() {
+        use crate::automation::metawords::{asker, Asker};
+        assert_eq!(
+            read("ra", &words("hazard texture add 0x0500279C")),
+            Ok(Word::Hazard(
+                ["texture", "add", "0x0500279C"].map(str::to_owned).to_vec()
+            ))
+        );
+        assert_eq!(read("ra", &words("hazard")), Ok(Word::Hazard(Vec::new())));
+        assert_eq!(
+            read("ra", &words("nav load VirindiTank/Hive Loop")),
+            Ok(Word::NavLoad("VirindiTank/Hive Loop".into()))
+        );
+        assert_eq!(
+            read("ra", &words("NavTrail route Back home")),
+            Ok(Word::Nav {
+                verb: "navtrail".into(),
+                args: words("route Back home")
+            })
+        );
+        assert!(read("vt", &words("hazard add")).is_err());
+        for reads in [
+            "hazard",
+            "hazard list",
+            "hazard near",
+            "hazard surfaces",
+            "hazard texture",
+            "hazard texture list",
+            "hazard help",
+        ] {
+            let w = read("ra", &words(reads)).expect("reads");
+            assert_eq!(asker(&w), Asker::Anyone, "{reads}");
+        }
+        for changes in [
+            "hazard add",
+            "hazard del",
+            "hazard learnhere",
+            "hazard texture add 0x05000001",
+            "hazard tex rm 0x05000001",
+        ] {
+            let w = read("ra", &words(changes)).expect("reads");
+            assert_eq!(
+                asker(&w),
+                Asker::Feature(BotFeature::CombatRoute),
+                "{changes}"
+            );
+        }
     }
 
     #[test]
@@ -365,10 +1028,10 @@ mod tests {
 
     #[test]
     fn a_word_or_option_pyreal_has_nothing_for_says_it_is_not_available_here() {
-        let e = read("vt", &words("opt set OpenDoors true")).expect_err("no doors");
+        let e = read("vt", &words("opt set AutoStack true")).expect_err("no stacking");
         assert_eq!(
             e,
-            "OpenDoors is not available here: Pyreal's automation doesn't open doors."
+            "AutoStack is not available here: Auto-Loot doesn't stack items by itself."
         );
         let e = read("vt", &words("deletemonster")).expect_err("no list");
         assert!(

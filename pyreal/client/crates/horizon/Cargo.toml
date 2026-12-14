@@ -12,11 +12,15 @@ autotests = false
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR, and those that draw on the hardware GPU.
 retail-dats = []
+# RynthSuite's unported rows, counts and menu items shown (`pyreal-rynthai-panel`'s `unported`).
+rynth-unported = ["pyreal-rynthai-panel/unported"]
 # Off by default. The RynthAi window draws the panel from its library when it is rebuilt
 # (`pyreal-rynthai-hot`); without it, nothing of the loader is built.
 hot-reload = ["dep:pyreal-rynthai-hot"]
 
 [dependencies]
+# DreamWeave's quest catalog is checked by its SHA-256 hash.
+sha2.workspace = true
 pyreal-primitives.workspace = true
 pyreal-client-contract.workspace = true
 pyreal-client-runtime.workspace = true

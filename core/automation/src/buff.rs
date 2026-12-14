@@ -7,15 +7,25 @@
 //! before it runs out, or earlier while the character is idle. What can't be cast is skipped with
 //! the reason, and the components a round needs are counted before it starts.
 //!
-//! No new buff starts in a fight, and a round under way pauses until it is over; after two
-//! minutes of a fight that does not end a round goes in it. A round also waits until the corpses
-//! near are looted, unless a buff runs out within a minute. A cast that would leave mana under
-//! the reserve for Stamina to Mana waits up to a minute for a refill first.
+//! Buffs go in a fight as RynthAi's BuffManager.BuffsWaitForFight has them: no new cast starts
+//! while health is under Heal At, and with Recast dispelled buffs in a fight off a fight with only
+//! gone buffs due waits for its end. The early top up before a buff's time is only for quiet
+//! moments. Buffs go ahead of looting, as RynthAi's arbiter puts Buffing first. A cast that would
+//! leave mana under the reserve for Stamina to Mana waits up to a minute for a refill first.
 //!
 //! Worn items are read beside the turn, one every few seconds at most and none in a fight: each
 //! one's mana every 10 minutes, and what is on an item before a buff goes on it. A read never
 //! takes the turn.
+//!
+//! Recharge Items is RynthAi's ManaStoneManager refilling worn gear. A charged stone or a Mana
+//! Charge is used on the character, which refills every worn item at once. A stone is never used
+//! on an item, since an empty stone would drain it. The ordinary stones and the charges are used,
+//! a special stone only where the Items list names it, and an Eternal Mana Charge first. A stone
+//! is used only once its charge is read and is more than nothing. A Mana Charge needs no read. With
+//! the macro off it goes on while Auto-Buff and Auto-Heal are both off, as RynthAi's Mana tap with
+//! macro off has it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,15 +34,16 @@ use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
-    Activity, After, Answer, BuffRun, Fight, Priority, Report, Signal, Step, View, Want,
+    Activity, After, Answer, BuffRun, Priority, Report, Signal, Step, View, Want,
 };
 use crate::character::{
-    same_buff, Aim, Character, Effect, FamilyKey, Hands, Spell, Stance, PUT_BACK_TRIES,
-    PUT_BACK_WAIT,
+    same_buff, Aim, Arms, Character, Effect, FamilyKey, Hands, Skill, Spell, Stance,
+    PUT_BACK_TRIES, PUT_BACK_WAIT,
 };
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::components::{self, Cast};
+use crate::levels::SpellLevels;
 
 /// The built-in profile's name: the buffs for this character's own skills.
 pub const STANDARD: &str = "Standard";
@@ -55,6 +66,9 @@ pub struct Recharge {
     pub sources: Vec<String>,
     /// How often a worn item's mana is read again, beside the turn.
     pub read_every: Duration,
+    /// Refill with the macro off too, while Auto-Buff and Auto-Heal are both off (the Rynth
+    /// looter's `rynth_mana_tap_macro_off`, RynthAi's Mana tap with macro off).
+    pub macro_off: bool,
 }
 
 impl Default for Recharge {
@@ -64,6 +78,7 @@ impl Default for Recharge {
             below_percent: 25,
             sources: vec!["Mana Charge".into(), "Mana Stone".into()],
             read_every: Duration::from_secs(600),
+            macro_off: false,
         }
     }
 }
@@ -82,8 +97,11 @@ pub struct BuffSettings {
     /// Once a round is due, what has less than this left goes in it too (zero: only what is
     /// due). Never more than two thirds of a spell's time.
     pub refresh_under: Duration,
-    /// How far the character's skill must be over a spell's difficulty to cast it reliably.
+    /// How far the character's skill must be over a spell's difficulty to cast it reliably, where
+    /// [`Self::levels`] is none: casting for others.
     pub skill_margin: u32,
+    /// The skill each spell level asks for, on the character's own buffs.
+    pub levels: Option<SpellLevels>,
     /// The highest level cast; none for every level.
     pub max_level: Option<u32>,
     /// Buff the weapon, caster and armour worn.
@@ -99,6 +117,19 @@ pub struct BuffSettings {
     pub skip: Vec<String>,
     /// Items named for item buffs: which buffs each takes, or none.
     pub buffed: Vec<BuffedItem>,
+    /// Cast a dispelled buff again at once, a fight or not.
+    pub recast_dispelled: bool,
+    /// Leave out of the [`STANDARD`] profile the weapon buffs the character has nothing for.
+    pub skip_unusable: bool,
+    /// The least time between two buff casts.
+    pub cast_interval: Duration,
+    /// Use the [`BUFF_ITEMS`] carried while their buff isn't on.
+    pub use_items: bool,
+    /// In a fellowship, cast a buff's fellowship version in the place of the self buff.
+    pub fellowship: bool,
+    /// Cook field rations with the Cooking Pot while fewer than this are carried (RynthAi's
+    /// Make Field Rations Below); 0 cooks none.
+    pub make_rations_below: u32,
 }
 
 /// An item named for item buffs, by its name or object id.
@@ -126,7 +157,11 @@ impl BuffedItem {
 /// Marks the item named `name` in `rows` never buffed (`never`), or takes the mark off. A row
 /// naming its buffs is left as it is when the mark comes off; a marked row of that name goes.
 pub fn set_never(rows: &mut Vec<BuffedItem>, name: &str, never: bool) {
-    let named = |r: &BuffedItem| r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name));
+    let named = |r: &BuffedItem| {
+        r.name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
     if never {
         match rows.iter_mut().find(|r| named(r)) {
             Some(r) => {
@@ -153,6 +188,7 @@ impl Default for BuffSettings {
             idle_top_up: Duration::from_secs(900),
             refresh_under: Duration::from_secs(1200),
             skill_margin: 20,
+            levels: Some(SpellLevels::default()),
             max_level: None,
             items: true,
             cast_over_item_buffs: false,
@@ -161,8 +197,166 @@ impl Default for BuffSettings {
             extra: Vec::new(),
             skip: Vec::new(),
             buffed: Vec::new(),
+            recast_dispelled: true,
+            skip_unusable: true,
+            cast_interval: Duration::from_millis(400),
+            use_items: false,
+            fellowship: false,
+            make_rations_below: 5,
         }
     }
+}
+
+/// The Cooking Pot and the dried rations it cooks from, and the field rations they make.
+const COOKING_POT: &str = "Cooking Pot";
+/// The least time between two cooks.
+const RATION_EVERY: Duration = Duration::from_secs(6);
+/// Cooks in a row that didn't raise the count before cooking rests, and for how long.
+const RATION_TRIES: u32 = 3;
+const RATION_REST: Duration = Duration::from_secs(600);
+
+/// Whether an item named `name` counts for cooking field rations: the pot, dried or field rations.
+#[must_use]
+pub fn is_ration_item(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "cooking pot" || n.ends_with("dried rations") || n.ends_with("field rations")
+}
+
+/// What to cook field rations with: the Cooking Pot, the dried rations, and how many field
+/// rations of that kind are carried. Elaborate from Elaborate Dried Rations when there are any,
+/// else Simple from Simple ones; an Infinite stack goes before one that runs out. As RynthAi's
+/// TryMakeRations.
+#[must_use]
+pub fn ration_plan(c: &Character) -> Option<(u32, u32, u32)> {
+    let (mut pot, mut elaborate_dried, mut simple_dried) = (None, None, None);
+    let (mut elaborate, mut simple) = (0, 0);
+    let ends = |n: &str, end: &str| {
+        n.len() >= end.len() && n[n.len() - end.len()..].eq_ignore_ascii_case(end)
+    };
+    let infinite = |n: &str| n.len() >= 8 && n[..8].eq_ignore_ascii_case("Infinite");
+    for (id, name, count) in &c.ration_items {
+        let n = name.as_str();
+        let count = (*count).max(1);
+        if n.eq_ignore_ascii_case(COOKING_POT) {
+            pot = Some(*id);
+        } else if ends(n, "Elaborate Dried Rations") {
+            if elaborate_dried.is_none() || infinite(n) {
+                elaborate_dried = Some(*id);
+            }
+        } else if ends(n, "Simple Dried Rations") {
+            if simple_dried.is_none() || infinite(n) {
+                simple_dried = Some(*id);
+            }
+        } else if n.eq_ignore_ascii_case("Elaborate Field Rations") {
+            elaborate += count;
+        } else if n.eq_ignore_ascii_case("Simple Field Rations") {
+            simple += count;
+        }
+    }
+    let pot = pot?;
+    match (elaborate_dried, simple_dried) {
+        (Some(d), _) => Some((pot, d, elaborate)),
+        (None, Some(d)) => Some((pot, d, simple)),
+        (None, None) => None,
+    }
+}
+
+/// The items used for their buff, and the spells that mean it is on: either Benediction counts
+/// for both. RynthAi's built in list.
+pub const BUFF_ITEMS: [(&str, &[u32]); 3] = [
+    ("Asheron's Benediction", &[3810, 4024]),
+    ("Asheron's Lesser Benediction", &[3810, 4024]),
+    ("Blackmoor's Favor", &[3811]),
+];
+
+/// The least time between two uses of a buff item.
+const ITEM_EVERY: Duration = Duration::from_secs(3);
+/// The same item is not used again this soon, so its buff has time to show.
+const ITEM_AGAIN: Duration = Duration::from_secs(15);
+/// Uses whose buff never showed before an item is rested, and for how long.
+const ITEM_TRIES: u32 = 2;
+const ITEM_REST: Duration = Duration::from_secs(600);
+/// A buff gone with more than this left to run was dispelled.
+const DISPELLED_WITH: Duration = Duration::from_secs(5);
+
+/// What is known of one buff item's use.
+#[derive(Debug, Clone, Copy, Default)]
+struct Used {
+    at: Option<Duration>,
+    /// Uses in a row whose buff hasn't shown.
+    unshown: u32,
+    rest_until: Duration,
+}
+
+/// Why the [`STANDARD`] profile leaves the weapon buff `name` out for `arms`; none for one it
+/// casts.
+fn no_use_for(arms: Arms, name: &str) -> Option<&'static str> {
+    let is = |names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    if is(&["Blood Drinker", "Heart Seeker", "Swift Killer"]) {
+        (!arms.physical).then_some("with no melee or missile weapon")
+    } else if is(&["Spirit Drinker", "Hermetic Link"]) {
+        (!arms.caster).then_some("with no wand, staff or orb")
+    } else if is(&["Defender"]) {
+        (!arms.physical && !arms.caster).then_some("with no weapon, wand, staff or orb")
+    } else {
+        None
+    }
+}
+
+/// The buffs left out because the character can't use them, one line for each reason.
+#[must_use]
+pub fn left_out(c: &Character, s: &BuffSettings) -> Vec<String> {
+    if !s.chosen().families.is_empty() {
+        return vec![
+            "Your buff profile casts what it lists, so nothing is left out for you.".to_owned(),
+        ];
+    }
+    let cat = &c.book.catalogue;
+    let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
+    let mut add = |why: &'static str, name: &str| {
+        let name = name.strip_suffix(" Self").unwrap_or(name);
+        let name = name.strip_suffix(" Mastery").unwrap_or(name).to_owned();
+        match groups.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, names)) if !names.contains(&name) => names.push(name),
+            Some(_) => {}
+            None => groups.push((why, vec![name])),
+        }
+    };
+    for skill in c.skills.values().filter(|s| !s.trained) {
+        if let Some(n) = skill_buff_names(&skill.name)
+            .into_iter()
+            .find(|n| !cat.family_named(n).is_empty())
+        {
+            // The defenses are cast trained or not.
+            if !CREATURE.iter().any(|d| d.eq_ignore_ascii_case(&n)) {
+                add("for skills you haven't trained", &n);
+            }
+        }
+    }
+    if let (true, true, Some(arms)) = (s.skip_unusable, s.items, c.arms) {
+        for n in ITEM_BUFFS {
+            if let Some(why) = no_use_for(arms, n) {
+                if !cat.family_named(n).is_empty() && !s.extra.iter().any(|e| same_buff(e, n)) {
+                    add(why, n);
+                }
+            }
+        }
+    }
+    if groups.is_empty() {
+        return vec!["No buff is left out.".to_owned()];
+    }
+    groups
+        .into_iter()
+        .map(|(why, mut names)| {
+            let more = names.len().saturating_sub(5);
+            names.truncate(5);
+            let mut list = names.join(", ");
+            if more > 0 {
+                list = format!("{list} and {more} more");
+            }
+            format!("Left out {why}: {list}.")
+        })
+        .collect()
 }
 
 impl BuffSettings {
@@ -190,55 +384,115 @@ impl BuffSettings {
     }
 }
 
-/// Cast first, in this order: the buffs that raise the casting skills, so the buffs after them
-/// are cast at the levels the raised skills reach.
-pub const PYRAMID: [&str; 6] = [
+/// Cast first, in this order: the buffs that raise the casting skills and then the one that
+/// makes every cast after it cheaper, so the buffs after them are cast at the levels the raised
+/// skills reach. Mana Conversion's comes after Focus and Willpower, which raise its skill too.
+/// RynthAi's built-in list starts the same way.
+pub const PYRAMID: [&str; 5] = [
     "Creature Enchantment Mastery Self",
     "Focus Self",
     "Willpower Self",
-    "Item Enchantment Mastery Self",
     "Life Magic Mastery Self",
     "Mana Conversion Mastery Self",
 ];
 
-/// The buffs every character wants: its attributes, its protections and its regeneration.
-pub const ALWAYS: [&str; 17] = [
+/// The attributes after the pyramid's two, and the three defenses every character casts whether
+/// or not it trained them, as RynthAi's.
+pub const CREATURE: [&str; 7] = [
     "Strength Self",
     "Endurance Self",
     "Coordination Self",
     "Quickness Self",
-    "Focus Self",
-    "Willpower Self",
-    "Armor Self",
-    "Blade Protection Self",
-    "Piercing Protection Self",
-    "Bludgeoning Protection Self",
-    "Fire Protection Self",
-    "Cold Protection Self",
-    "Acid Protection Self",
-    "Lightning Protection Self",
+    "Magic Resistance Self",
+    "Invulnerability Self",
+    "Impregnability Self",
+];
+
+/// The regeneration and protections, after the skills' buffs.
+pub const LIFE: [&str; 11] = [
     "Regeneration Self",
     "Rejuvenation Self",
     "Mana Renewal Self",
+    "Armor Self",
+    "Acid Protection Self",
+    "Fire Protection Self",
+    "Cold Protection Self",
+    "Lightning Protection Self",
+    "Blade Protection Self",
+    "Piercing Protection Self",
+    "Bludgeoning Protection Self",
 ];
 
-/// The buffs for worn items: a weapon's, a caster's and armour's. In the last era the weapon's
-/// are auras cast on oneself, under the same names with "Aura of".
+/// The buffs for worn items, last: a weapon's and a caster's, then armour's. In the last era the
+/// weapon's are auras cast on oneself, under the same names with "Aura of".
 pub const ITEM_BUFFS: [&str; 14] = [
     "Blood Drinker",
-    "Swift Killer",
-    "Heart Seeker",
-    "Defender",
     "Hermetic Link",
+    "Heart Seeker",
     "Spirit Drinker",
+    "Swift Killer",
+    "Defender",
     "Impenetrability",
+    "Acid Bane",
     "Blade Bane",
-    "Piercing Bane",
     "Bludgeon Bane",
     "Flame Bane",
     "Frost Bane",
-    "Acid Bane",
     "Lightning Bane",
+    "Piercing Bane",
+];
+
+/// The order the trained skills' buffs are cast in, as RynthAi's table: weapons, then the other
+/// skills, the magic schools last. An older era's names stand beside the newer ones, and a
+/// skill not here comes after these.
+const SKILL_ORDER: [&str; 47] = [
+    "Axe",
+    "Mace",
+    "Spear",
+    "Staff",
+    "Sword",
+    "Heavy Weapons",
+    "Light Weapons",
+    "Dagger",
+    "Unarmed Combat",
+    "Finesse Weapons",
+    "Bow",
+    "Crossbow",
+    "Thrown Weapons",
+    "Missile Weapons",
+    "Two Handed Combat",
+    "Shield",
+    "Dual Wield",
+    "Recklessness",
+    "Sneak Attack",
+    "Dirty Fighting",
+    "Assess Creature",
+    "Assess Person",
+    "Arcane Lore",
+    "Appraise Armor",
+    "Armor Tinkering",
+    "Appraise Item",
+    "Item Tinkering",
+    "Appraise Magic Item",
+    "Magic Item Tinkering",
+    "Appraise Weapon",
+    "Weapon Tinkering",
+    "Salvaging",
+    "Run",
+    "Jump",
+    "Loyalty",
+    "Leadership",
+    "Deception",
+    "Healing",
+    "Lockpick",
+    "Cooking",
+    "Fletching",
+    "Alchemy",
+    "Item Enchantment",
+    "War Magic",
+    "Void Magic",
+    "Summoning",
+    "Creature Enchantment",
 ];
 
 /// The item types an item buff lands on, by its name; `None` for one this table doesn't know
@@ -295,22 +549,40 @@ pub(crate) fn skill_buff_names(skill: &str) -> Vec<String> {
     v
 }
 
-/// The [`STANDARD`] profile's families for `c`: the attributes, protections and regeneration,
-/// a buff for each trained skill, and the item buffs.
+/// The [`STANDARD`] profile's families for `c`, in RynthAi's built-in order: the
+/// [`PYRAMID`] (its masteries for skills trained), the other attributes and the three defenses,
+/// a buff for each other trained skill, the regeneration and protections, and the item buffs.
 #[must_use]
 pub fn standard_families(c: &Character, items: bool) -> Vec<String> {
     let cat = &c.book.catalogue;
-    let mut out: Vec<String> = ALWAYS.iter().map(|s| (*s).to_owned()).collect();
-    for s in c.skills.values().filter(|s| s.trained) {
-        if let Some(n) = skill_buff_names(&s.name)
-            .into_iter()
-            .find(|n| !cat.family_named(n).is_empty())
-        {
-            if !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
-                out.push(n);
-            }
+    let mut trained: Vec<&Skill> = c.skills.values().filter(|s| s.trained).collect();
+    // A stable sort keeps the skills not in the table in the order they are kept.
+    trained.sort_by_key(|s| {
+        SKILL_ORDER
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(&s.name))
+            .unwrap_or(SKILL_ORDER.len())
+    });
+    let skills: Vec<String> = trained
+        .iter()
+        .filter_map(|s| {
+            skill_buff_names(&s.name)
+                .into_iter()
+                .find(|n| !cat.family_named(n).is_empty())
+        })
+        .collect();
+    let has = |v: &[String], n: &str| v.iter().any(|o| o.eq_ignore_ascii_case(n));
+    let mut out: Vec<String> = PYRAMID
+        .iter()
+        .filter(|p| !p.ends_with(" Mastery Self") || has(&skills, p))
+        .map(|s| (*s).to_owned())
+        .collect();
+    for n in CREATURE.iter().map(|s| (*s).to_owned()).chain(skills) {
+        if !has(&out, &n) {
+            out.push(n);
         }
     }
+    out.extend(LIFE.iter().map(|s| (*s).to_owned()));
     if items {
         out.extend(ITEM_BUFFS.iter().map(|s| (*s).to_owned()));
     }
@@ -346,6 +618,9 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
         }
     }
     names.retain(|n| !s.skip.iter().any(|k| same_buff(k, n)));
+    if let (true, true, Some(arms)) = (standard, s.skip_unusable, c.arms) {
+        names.retain(|n| no_use_for(arms, n).is_none() || s.extra.iter().any(|e| same_buff(e, n)));
+    }
     let cat = &c.book.catalogue;
     let mut out: Vec<Wanted> = Vec::new();
     let mut missing = Vec::new();
@@ -566,14 +841,21 @@ fn castable<'a>(
     let mut ok: Vec<&Spell> = known
         .iter()
         .copied()
-        .filter(|sp| skill.current >= sp.difficulty + s.skill_margin)
+        .filter(|sp| match &s.levels {
+            Some(levels) => levels.allows(skill.current, sp.level),
+            None => skill.current >= sp.difficulty + s.skill_margin,
+        })
         .collect();
     if ok.is_empty() {
         let easiest = known[0];
         return Err(Skip::TooHard {
             spell: easiest.name.clone(),
             skill: family.school.skill_name(),
-            needs: easiest.difficulty + s.skill_margin,
+            needs: s
+                .levels
+                .map_or(easiest.difficulty + s.skill_margin, |levels| {
+                    levels.needs(easiest.level)
+                }),
             has: skill.current,
         });
     }
@@ -662,33 +944,12 @@ const READ_WAIT: Duration = Duration::from_secs(30);
 /// How long an appraisal of an item tells what is on it before it is read again.
 pub const ITEM_READ_EVERY: Duration = Duration::from_secs(600);
 
-/// A round of buffs waits for the loot run unless a buff due runs out within this long.
-const SOON: Duration = Duration::from_secs(60);
 /// A read with no answer is tried again after this long.
 const READ_RETRY: Duration = Duration::from_secs(60);
 /// Mana reads begin this long after Auto-Buff starts, so a read another makes first counts.
 const READS_AFTER: Duration = Duration::from_secs(5);
 /// An appraisal this fresh (Auto-Combat reading a weapon) counts as an item's first mana read.
 const READ_FRESH: Duration = Duration::from_secs(30);
-
-/// Whether the buff `w`, due, runs out within [`SOON`]: not on at all, or on with less left.
-fn runs_out_soon(
-    c: &Character,
-    s: &BuffSettings,
-    w: &Wanted,
-    items: &BTreeMap<(u32, FamilyKey), ItemCast>,
-    now: Duration,
-) -> bool {
-    let soon = |left: Option<Duration>| left.is_some_and(|l| l <= SOON);
-    if w.item.is_none() && w.armor.is_empty() {
-        return on_character(c, s, w.family.category).is_none_or(|e| soon(e.left));
-    }
-    w.item.into_iter().chain(w.armor.iter().copied()).any(|p| {
-        items
-            .get(&(p, w.family))
-            .is_none_or(|ic| soon(ic.lasts.map(|l| (ic.at + l).saturating_sub(now))))
-    })
-}
 
 /// The buff on the character in `category` as `s` counts it: with buffs cast over items', an
 /// item's own spell counts for nothing.
@@ -698,6 +959,22 @@ fn on_character<'a>(c: &'a Character, s: &BuffSettings, category: u32) -> Option
     } else {
         c.effect_in(category)
     }
+}
+
+/// `c` as it counts for a round that took a caster out in place of a weapon. That caster goes
+/// back to the pack afterwards, and what it gives for as long as it is held goes with it, so it
+/// is not counted as on: counting it swaps the two over and over.
+fn without_lent_caster(c: &Character, round: Option<Round>) -> Cow<'_, Character> {
+    let lent = round
+        .and_then(|r| r.hands.main)
+        .and_then(|weapon| c.caster.filter(|held| *held != weapon));
+    let gives = |e: &Effect| lent.is_some() && e.source == lent && e.left.is_none();
+    if !c.effects.iter().any(gives) {
+        return Cow::Borrowed(c);
+    }
+    let mut after = c.clone();
+    after.effects.retain(|e| !gives(e));
+    Cow::Owned(after)
 }
 
 /// A family's name as the row says it covered: "Strength Self" is "Strength".
@@ -771,7 +1048,13 @@ fn plan_within(
         .map(|w| {
             let standing = match choose(c, w.family, s) {
                 Err(skip) => Standing::Skipped(skip),
-                Ok((sp, _)) => {
+                Ok((own, _)) => {
+                    let own_buff = w.item.is_none() && w.armor.is_empty();
+                    let sp = if own_buff && w.family.aim == Aim::Caster {
+                        fellowship_version(c, own, s).unwrap_or(own)
+                    } else {
+                        own
+                    };
                     let m = within(sp.duration);
                     match w.item {
                         None if !w.armor.is_empty() => armor_standing(c, &w, sp, items, now, m),
@@ -805,6 +1088,34 @@ fn plan_within(
             }
         })
         .collect()
+}
+
+/// The fellowship's spell to cast in the place of the self buff `own`, while in a fellowship
+/// and set to: the same effect in the same school, never a lower level, by the same level rules
+/// as the character's own buffs, with its components carried.
+fn fellowship_version<'a>(c: &'a Character, own: &Spell, s: &BuffSettings) -> Option<&'a Spell> {
+    if !s.fellowship || !c.in_fellowship {
+        return None;
+    }
+    let cat = &c.book.catalogue;
+    let skill = c.skill(own.family.school.skill()).current;
+    cat.fellowship
+        .iter()
+        .filter(|id| c.book.knows(**id))
+        .filter_map(|id| cat.spells.get(id))
+        .filter(|sp| {
+            sp.family.category == own.family.category
+                && sp.family.school == own.family.school
+                && sp.duration.is_some()
+                && sp.level >= own.level
+                && s.max_level.is_none_or(|m| sp.level <= m)
+                && match &s.levels {
+                    Some(levels) => levels.allows(skill, sp.level),
+                    None => skill >= sp.difficulty + s.skill_margin,
+                }
+                && (!c.components_required || components::lacking(c, sp.id).is_none())
+        })
+        .max_by_key(|sp| (sp.level, sp.difficulty))
 }
 
 /// A buff that is on is cast again all the same.
@@ -1124,6 +1435,19 @@ enum Job {
         source: u32,
         why: String,
     },
+    /// A buff item whose buff isn't on.
+    UseItem {
+        item: u32,
+        name: &'static str,
+        why: String,
+    },
+    /// Field rations to cook: the Cooking Pot on the dried rations.
+    Ration {
+        pot: u32,
+        dried: u32,
+        have: u32,
+        why: String,
+    },
 }
 
 /// A cast that ended well, waiting for its buff to show.
@@ -1168,24 +1492,46 @@ enum Sent {
     },
     Stance,
     Wield,
+    /// A buff item used.
+    UseItem,
+    /// Field rations cooked.
+    Ration,
     /// This item on its way back to hand.
     PutBack(u32),
 }
 
 /// How long a cast's buff is given to show before it is cast again.
 const SHOW_WAIT: Duration = Duration::from_secs(4);
+/// A refill with no answer by then did not go (ManaStoneManager's `ActionTimeoutMs`).
+const REFILL_TIMEOUT: Duration = Duration::from_secs(8);
+/// A stone whose refill had no answer is set aside this long (`StoneUseOnPlayerCooldownMs`), and
+/// an Eternal Mana Charge, which can't be what went wrong, this long (`EternalRetryMs`).
+const STONE_ASIDE: Duration = Duration::from_secs(5 * 60);
+const ETERNAL_AGAIN: Duration = Duration::from_secs(20);
+/// A stone whose charge can't be read is read at most this often (`StoneIdRetryMs`).
+const STONE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
+/// No refill for this long after the server says the worn items are full (`RefillHoldMs`).
+const REFILL_HOLD: Duration = Duration::from_secs(2 * 60);
+/// With an Eternal Mana Charge carried, worn items are refilled under this percent
+/// (`WornRefillPctOfMaxEternal`).
+const ETERNAL_LINE: u32 = 75;
+/// With the macro off and no stone or charge carried, the pack is looked at again this often.
+const OFF_DUTY_IDLE: Duration = Duration::from_secs(60);
+/// And that look waits this long for the character to be read again.
+const OFF_DUTY_WAKE: Duration = Duration::from_secs(2);
 /// Tries in a row before a spell is left for a while.
 const TRIES: u32 = 5;
-/// How long buffs wait for a fight that does not end before a round goes in it.
-pub const FIGHT_WAIT: Duration = Duration::from_secs(120);
-/// A round in a fight never goes under this share of health, in percent: Auto-Heal's line.
-const PASS_HEALTH: u32 = 60;
 /// How long a cast waits for mana over the reserve before it goes anyway.
 pub const MANA_WAIT: Duration = Duration::from_secs(60);
 /// How long the client may stay busy before Auto-Buff steps aside.
 const BUSY_STALE: Duration = Duration::from_secs(10);
-/// Wanting to cast this long with nothing cast is stuck.
-const COMA: Duration = Duration::from_secs(90);
+/// The buffing coma (RynthAiPlugin.cs, BuffComaThresholdMs, BuffComaIdleMs and
+/// BuffComaBypassEveryMs): buffs wanting the turn this long on end,
+const COMA_WANTING: Duration = Duration::from_secs(300);
+/// with nothing cast for this long,
+const COMA_IDLE: Duration = Duration::from_secs(90);
+/// give the others one turn this often.
+const COMA_EVERY: Duration = Duration::from_secs(10);
 /// Tries to go into the magic stance before Auto-Buff steps aside.
 const STANCE_TRIES: u32 = 3;
 
@@ -1241,8 +1587,9 @@ pub struct AutoBuff {
     reading: Option<u32>,
     /// Items whose read had no answer, and when they are tried again.
     read_retry: BTreeMap<u32, Duration>,
-    /// A buff due runs out within a minute, as the last look saw: the round goes before the loot.
-    soon: bool,
+    /// A buff due is on the character with its time running out, as the last look saw
+    /// (RynthAi's AnyBuffOnTimer).
+    due_on_timer: bool,
     /// Mana reads begin then.
     reads_from: Option<Duration>,
     /// Lines for the log.
@@ -1256,8 +1603,8 @@ pub struct AutoBuff {
     fight_held: bool,
     /// Since when buffs due have waited for the fight.
     fight_wait: Option<Duration>,
-    /// A round let through a fight that does not end.
-    fight_pass: bool,
+    /// The rebuff that goes in this fight was said.
+    fight_run_said: bool,
     /// Since when a cast has waited for mana over the reserve.
     mana_wait: Option<Duration>,
     /// What the cast waiting for mana waits on, while it does.
@@ -1266,9 +1613,12 @@ pub struct AutoBuff {
     mana_needed: Option<u32>,
     /// Since when the client has been busy.
     busy_since: Option<Duration>,
-    /// Since when a cast has been wanted, and when one was last sent.
-    cast_wanted: Option<Duration>,
+    /// Since when Auto-Buff has wanted a turn on end, and when a cast was last sent.
+    wanting_since: Option<Duration>,
     last_cast: Option<Duration>,
+    /// When the coma last gave the others a turn, and whether it was said.
+    coma_yield_at: Option<Duration>,
+    coma_said: bool,
     /// When it was last asked what it wants.
     asked: Option<Duration>,
     /// Stance changes sent without the magic stance showing.
@@ -1287,6 +1637,67 @@ pub struct AutoBuff {
     deaths: Option<u32>,
     /// When the character last died: what an item's appraisal from before says is gone.
     died_at: Option<Duration>,
+    /// The character's own buffs last seen on, by category: when each runs out.
+    seen_on: BTreeMap<u32, Duration>,
+    /// Those gone with time still to run, until they are back.
+    dispelled: BTreeSet<u32>,
+    /// There is a fight, as the last ask saw.
+    fighting: bool,
+    /// The cast in hand is of a dispelled buff, to go in the fight.
+    job_dispelled: bool,
+    /// What is known of each buff item's use, by name.
+    used: BTreeMap<&'static str, Used>,
+    /// No buff item is used before then.
+    item_next: Duration,
+    /// No field rations are cooked before then.
+    ration_next: Duration,
+    /// Cooks in a row that didn't raise the count, and the count before the last one.
+    ration_tries: u32,
+    ration_before: Option<u32>,
+    /// Auto-Buff is off and Auto-Heal on: only Recharge Items runs, and nothing is cast.
+    recharge_only: bool,
+    /// Auto-Heal runs, as the controller last told.
+    heal_running: bool,
+    /// Stones that gave their mana, with the charge read then: a different read later is a newer
+    /// appraisal and stands (`_stoneKnownEmpty`).
+    stones_empty: BTreeMap<u32, Option<u32>>,
+    /// Stones the server said are charged though their charge reads nothing (`_stoneKnownCharged`).
+    stones_charged: BTreeSet<u32>,
+    /// When each stone whose charge can't be read was last read.
+    stones_asked: BTreeMap<u32, Duration>,
+    /// A stone to read before it is used, as the last look found.
+    stone_to_read: Option<u32>,
+    /// The last look found a stone whose charge is still unread, read lately or not.
+    stone_unread: bool,
+    /// No refill before then: the server said the worn items are full.
+    refill_hold: Option<Duration>,
+    /// The server said a worn item is low on or out of mana, by its name: that beats every read
+    /// until it says the items are full.
+    server_low: Option<String>,
+    /// Each worn item's mana read when the server said the items are full: that same read counts
+    /// as full (`_gearFullAtRead`).
+    full_at_read: BTreeMap<u32, u32>,
+    /// The server just said the items are full: the next look keeps each read it has.
+    full_snapshot_due: bool,
+    /// The refill last sent: its stone, when, what the server said of it.
+    refill_out: Option<RefillOut>,
+    /// The server's lines were last heard then.
+    heard_at: Option<Duration>,
+    /// With the macro off: no stone or charge was carried, so nothing is looked at until then,
+    /// and the look after waits for the character to be read since.
+    off_idle: Option<Duration>,
+    off_waking: Option<Duration>,
+}
+
+/// A refill sent: the stone used on the character, and what the server said of it since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RefillOut {
+    source: u32,
+    at: Duration,
+    /// "The Mana Stone gives ..."
+    gave: bool,
+    /// "You have no items equipped that need mana": the stone keeps its charge.
+    kept: bool,
 }
 
 impl AutoBuff {
@@ -1311,7 +1722,7 @@ impl AutoBuff {
             unread: Vec::new(),
             reading: None,
             read_retry: BTreeMap::new(),
-            soon: false,
+            due_on_timer: false,
             reads_from: None,
             notes: Vec::new(),
             said: BTreeSet::new(),
@@ -1320,13 +1731,15 @@ impl AutoBuff {
             job: None,
             fight_held: false,
             fight_wait: None,
-            fight_pass: false,
+            fight_run_said: false,
             mana_wait: None,
             mana_line: None,
             mana_needed: None,
             busy_since: None,
-            cast_wanted: None,
+            wanting_since: None,
             last_cast: None,
+            coma_yield_at: None,
+            coma_said: false,
             asked: None,
             stance_tries: 0,
             details: Vec::new(),
@@ -1336,7 +1749,154 @@ impl AutoBuff {
             forced: None,
             deaths: None,
             died_at: None,
+            seen_on: BTreeMap::new(),
+            dispelled: BTreeSet::new(),
+            fighting: false,
+            job_dispelled: false,
+            used: BTreeMap::new(),
+            item_next: Duration::ZERO,
+            ration_next: Duration::ZERO,
+            ration_tries: 0,
+            ration_before: None,
+            recharge_only: false,
+            heal_running: false,
+            stones_empty: BTreeMap::new(),
+            stones_charged: BTreeSet::new(),
+            stones_asked: BTreeMap::new(),
+            stone_to_read: None,
+            stone_unread: false,
+            refill_hold: None,
+            server_low: None,
+            full_at_read: BTreeMap::new(),
+            full_snapshot_due: false,
+            refill_out: None,
+            heard_at: None,
+            off_idle: None,
+            off_waking: None,
         }
+    }
+
+    /// Which of the character's own buffs in `entries` are gone before their time.
+    fn watch_dispels(&mut self, c: &Character, entries: &[Entry], now: Duration) {
+        for e in entries {
+            if e.wanted.item.is_some() || !e.wanted.armor.is_empty() {
+                continue;
+            }
+            let category = e.wanted.family.category;
+            match on_character(c, &self.settings, category) {
+                Some(on) => {
+                    self.dispelled.remove(&category);
+                    match on.left {
+                        Some(left) => self.seen_on.insert(category, now + left),
+                        None => self.seen_on.remove(&category),
+                    };
+                }
+                None => {
+                    if let Some(until) = self.seen_on.remove(&category) {
+                        if until > now + DISPELLED_WITH {
+                            self.dispelled.insert(category);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next buff item to use, if one's buff isn't on.
+    fn item_job(&mut self, c: &Character, now: Duration) -> Option<Job> {
+        if !self.settings.use_items || self.fighting || now < self.item_next {
+            return None;
+        }
+        for (id, carried) in &c.buff_items {
+            let Some(&(name, spells)) = BUFF_ITEMS
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(carried))
+            else {
+                continue;
+            };
+            let used = self.used.entry(name).or_default();
+            if c.effects.iter().any(|e| spells.contains(&e.spell)) {
+                used.unshown = 0;
+                continue;
+            }
+            if now < used.rest_until || used.at.is_some_and(|t| now.saturating_sub(t) < ITEM_AGAIN)
+            {
+                continue;
+            }
+            if used.unshown >= ITEM_TRIES {
+                used.unshown = 0;
+                used.rest_until = now + ITEM_REST;
+                self.notes.push(format!(
+                    "{name} was used {ITEM_TRIES} times and its buff didn't show. It is tried again in 10 minutes."
+                ));
+                continue;
+            }
+            return Some(Job::UseItem {
+                item: *id,
+                name,
+                why: format!("The buff of {name} isn't on."),
+            });
+        }
+        None
+    }
+
+    /// Field rations to cook, while fewer than Make Field Rations Below are carried. Not in a
+    /// fight.
+    fn ration_job(&mut self, c: &Character, now: Duration) -> Option<Job> {
+        let want = self.settings.make_rations_below;
+        if want == 0 || self.fighting || now < self.ration_next {
+            return None;
+        }
+        let plan = ration_plan(c).filter(|&(_, _, have)| have < want);
+        let Some((pot, dried, have)) = plan else {
+            self.ration_tries = 0;
+            self.ration_before = None;
+            return None;
+        };
+        Some(Job::Ration {
+            pot,
+            dried,
+            have,
+            why: format!("{have} field rations are left, fewer than {want}."),
+        })
+    }
+
+    /// A cook is about to go with `have` carried: false when the last three raised nothing,
+    /// and cooking rests for ten minutes.
+    fn ration_send(&mut self, have: u32, now: Duration) -> bool {
+        if self.ration_before.is_some_and(|b| have <= b) {
+            self.ration_tries += 1;
+        } else {
+            self.ration_tries = 0;
+        }
+        if self.ration_tries >= RATION_TRIES {
+            self.ration_tries = 0;
+            self.ration_before = None;
+            self.ration_next = now + RATION_REST;
+            self.notes.push(format!(
+                "Field rations weren't cooked after {RATION_TRIES} tries. Is Cooking high enough? \
+                 They are tried again in 10 minutes."
+            ));
+            return false;
+        }
+        self.ration_before = Some(have);
+        self.ration_next = now + RATION_EVERY;
+        true
+    }
+
+    /// The buff item `name` is being used: neither it nor one giving the same buff again soon.
+    fn note_use(&mut self, name: &'static str, now: Duration) {
+        let spells = BUFF_ITEMS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(&[][..], |(_, s)| *s);
+        for (other, theirs) in BUFF_ITEMS {
+            if other == name || theirs.iter().any(|s| spells.contains(s)) {
+                self.used.entry(other).or_default().at = Some(now);
+            }
+        }
+        self.used.entry(name).or_default().unshown += 1;
+        self.item_next = now + ITEM_EVERY;
     }
 
     /// The same, telling `need` at each look whether a buff is due.
@@ -1371,11 +1931,22 @@ impl AutoBuff {
         if self.hold_casting.as_ref().is_some_and(|(t, _)| *t <= now) {
             self.hold_casting = None;
         }
-        let idle = !c.fighting;
+        if self.recharge_only {
+            self.look_recharge_only(c, now);
+            return;
+        }
+        // The early top up only while idle: a fight brings the line back to Rebuff With
+        // (BuffManager.IdleTopOffNow, EndIdleTopOffRun).
+        let idle = !c.fighting && !self.fighting;
         // An appraisal from before the last death no longer says what is on an item.
         let read_since;
         let c = match self.died_at.map(|t| now.saturating_sub(t)) {
-            Some(since) if c.equipped.iter().chain(&c.stowed).any(|i| read_before(i, since)) => {
+            Some(since)
+                if c.equipped
+                    .iter()
+                    .chain(&c.stowed)
+                    .any(|i| read_before(i, since)) =>
+            {
                 let mut c2 = c.clone();
                 for i in c2.equipped.iter_mut().chain(c2.stowed.iter_mut()) {
                     if read_before(i, since) {
@@ -1404,7 +1975,10 @@ impl AutoBuff {
             held = c2;
             &held
         };
+        let counted = without_lent_caster(c, self.round);
+        let c: &Character = &counted;
         let mut entries = plan(c, &self.settings, now, idle, &self.items);
+        self.watch_dispels(c, &entries, now);
         self.take_along(c, now, idle, &mut entries);
         self.take_all(&mut entries);
         let (_, missing) = wanted(c, &self.settings);
@@ -1506,27 +2080,50 @@ impl AutoBuff {
             notes.push(why.clone());
         }
         // Recharge Items first: an item out of mana loses its spells.
-        self.job = self.recharge_job(c, &mut notes);
+        self.job = self.recharge_job(c, now, &mut notes);
         // What is on an item, read beside the turn before a buff goes on it.
         self.unread = if self.hold_casting.is_none() {
             unread
         } else {
             Vec::new()
         };
-        // A force rebuff is asked for outright: it waits for no corpse.
-        self.soon = self.forced.is_some()
-            || due
-                .iter()
-                .any(|(w, ..)| runs_out_soon(c, &self.settings, w, &self.items, now));
+        // A buff due that is on with its time running out, an item's and the armor's counted
+        // as such. With Recast dispelled buffs in a fight off, gone buffs alone wait for a
+        // fight's end.
+        self.due_on_timer = due.iter().any(|(w, ..)| {
+            w.item.is_some()
+                || !w.armor.is_empty()
+                || on_character(c, &self.settings, w.family.category).is_some()
+        });
+        let cast = |(w, spell, why): &(Wanted, u32, String)| Job::Cast {
+            name: w.name.clone(),
+            family: w.family,
+            spell: *spell,
+            item: w.item,
+            armor: w.armor.clone(),
+            why: why.clone(),
+        };
         if self.job.is_none() && self.hold_casting.is_none() {
-            self.job = due.first().map(|(w, spell, why)| Job::Cast {
-                name: w.name.clone(),
-                family: w.family,
-                spell: *spell,
-                item: w.item,
-                armor: w.armor.clone(),
-                why: why.clone(),
+            self.job = self.item_job(c, now);
+            if self.job.is_none() {
+                self.job = self.ration_job(c, now);
+            }
+            if self.job.is_none() {
+                self.job = due.first().map(cast);
+            }
+        }
+        // In a fight a dispelled buff goes first, ahead of a round that can wait.
+        self.job_dispelled = false;
+        if self.settings.recast_dispelled && self.fighting && self.hold_casting.is_none() {
+            let gone = due.iter().find(|(w, ..)| {
+                w.item.is_none()
+                    && w.armor.is_empty()
+                    && self.dispelled.contains(&w.family.category)
             });
+            if let Some(gone) = gone {
+                self.job = Some(cast(gone));
+                self.job_dispelled = true;
+            }
         }
         self.wait_for_mana(c, now);
         let mut doing = Vec::new();
@@ -1554,6 +2151,12 @@ impl AutoBuff {
                 } else {
                     format!("Casting {name}{on}.")
                 });
+            }
+            (Some(Job::UseItem { name, .. }), _) => {
+                doing.push(format!("Using {name}."));
+            }
+            (Some(Job::Ration { .. }), _) => {
+                doing.push("Cooking field rations.".to_owned());
             }
             (Some(Job::Recharge { item, source, .. }), _) => {
                 let it = c.item(*item).map_or("an item", |i| i.name.as_str());
@@ -1724,6 +2327,39 @@ impl AutoBuff {
         self.last_look = None;
     }
 
+    /// What Auto-Buff wants after its look and the fight's hold. Buffs go ahead of looting
+    /// (RynthAi's arbiter puts Buffing first), so no want of it waits for the corpses.
+    fn wants(&self, c: &Character) -> Option<Want> {
+        if self.fight_held {
+            return self
+                .hands_for_fight(c)
+                .map(|_| Want::because("The weapon goes back in hand for the fight."));
+        }
+        if self.showing.is_some() {
+            return Some(Want::because("A buff was cast and is about to show."));
+        }
+        match &self.job {
+            Some(
+                Job::Cast { why, .. }
+                | Job::Recharge { why, .. }
+                | Job::UseItem { why, .. }
+                | Job::Ration { why, .. },
+            ) => return Some(Want::because(why.clone())),
+            None => {}
+        }
+        if self.mana_line.is_some() {
+            return None;
+        }
+        let r = self.round?;
+        Some(Want::because(if r.hands.next_back(c).is_some() {
+            "The weapon goes back in hand."
+        } else if r.from_peace && c.stance != Stance::Peace {
+            "Back to peace after buffing."
+        } else {
+            "The round of buffs is finished."
+        }))
+    }
+
     /// What goes back to hand while a fight holds the round: only while the caster is still
     /// held, or the rest is already on its way.
     fn hands_for_fight(&self, c: &Character) -> Option<(u32, Command)> {
@@ -1759,116 +2395,467 @@ impl AutoBuff {
         Step::Act(command(ActionKind::Use, cmd, &what).yielding())
     }
 
-    /// Whether the fight holds new casts now: a monster near, the character fighting or its
-    /// health falling. After [`FIGHT_WAIT`] of one fight a round goes in it, but never under
-    /// [`PASS_HEALTH`].
-    fn hold_for_fight(&mut self, c: &Character, fight: Fight, now: Duration) -> bool {
+    /// Whether the fight holds new casts now (BuffManager.BuffsWaitForFight). It does in a fight
+    /// with health under Heal At. With Recast dispelled buffs in a fight off it also does in a
+    /// fight with only gone buffs due and no round under way. The start and end of each wait with a cast due are
+    /// said, and once a fight a rebuff that goes in it.
+    fn hold_for_fight(&mut self, view: &View<'_>, now: Duration) -> bool {
+        let fight = view.world.fight;
         let due = matches!(self.job, Some(Job::Cast { .. }));
         if !fight.on() {
+            self.fight_run_said = false;
+        }
+        let hurt = fight.on() && crate::fight::under_heal_at(view.world);
+        let dispel_wait = fight.on()
+            && !hurt
+            && !self.settings.recast_dispelled
+            && self.forced.is_none()
+            && self.round.is_none()
+            && due
+            && !self.due_on_timer;
+        if !(hurt || dispel_wait) {
             if let Some(since) = self.fight_wait.take() {
+                let why = if fight.on() {
+                    "health is back over Heal At"
+                } else {
+                    "the fight is over"
+                };
                 self.details.push(format!(
-                    "Buffs go on because the fight is over. They waited {}.",
+                    "Buffs go on because {why}. They waited {}.",
                     crate::watchdog::spoken(Duration::from_secs(
                         now.saturating_sub(since).as_secs().max(1)
                     ))
                 ));
             }
-            if std::mem::take(&mut self.fight_pass) {
-                self.details
-                    .push("The round in the fight ended with the fight.".into());
+            if fight.on() && due && !self.fight_run_said {
+                self.fight_run_said = true;
+                self.details.push(if self.forced.is_some() {
+                    format!(
+                        "Rebuffing in the fight because {}. It is the force rebuff you asked for.",
+                        fight.words()
+                    )
+                } else {
+                    format!(
+                        "Rebuffing in the fight because {}. A buff is at its time or gone, so it goes now.",
+                        fight.words()
+                    )
+                });
             }
             return false;
         }
-        let hurt = c.health.1 > 0
-            && u64::from(c.health.0) * 100 < u64::from(c.health.1) * u64::from(PASS_HEALTH);
-        if self.fight_pass {
-            if due {
-                return hurt;
-            }
-            self.fight_pass = false;
-            self.details.push("The round in the fight is done.".into());
-            return true;
-        }
-        if !due {
-            return true;
-        }
-        let since = *self.fight_wait.get_or_insert_with(|| {
-            self.details.push(format!(
-                "Buffs wait for the fight because {}.",
-                fight.words()
-            ));
-            now
-        });
-        if now.saturating_sub(since) >= FIGHT_WAIT && !hurt {
-            self.fight_wait = None;
-            self.fight_pass = true;
-            self.notes.push(
-                "Buffs waited 2 minutes for a fight that does not end, so a round goes now.".into(),
-            );
-            return false;
+        if due && self.fight_wait.is_none() {
+            self.fight_wait = Some(now);
+            let line = if dispel_wait {
+                format!(
+                    "Buffs wait for the fight because {}. Only gone buffs are due, and Recast dispelled buffs in a fight is off.",
+                    fight.words()
+                )
+            } else {
+                let hp = view.world.character.as_deref().map_or(0, |c| {
+                    u32::try_from(u64::from(c.health.0) * 100 / u64::from(c.health.1.max(1)))
+                        .unwrap_or(100)
+                });
+                format!(
+                    "Buffs wait for the fight because {} and health is {hp}%, under Heal At {}%. The heals go first.",
+                    fight.words(),
+                    view.world.heal_at.unwrap_or(0)
+                )
+            };
+            self.details.push(line);
         }
         true
     }
 
-    /// Wanting to cast for a long while with nothing cast: Auto-Buff steps aside a while so the
-    /// others can act.
-    fn check_coma(&mut self, now: Duration) {
+    /// The buffing coma (RynthAiPlugin.cs): Auto-Buff has wanted a turn for [`COMA_WANTING`] on
+    /// end and cast nothing for [`COMA_IDLE`]. It gives the others one turn every [`COMA_EVERY`]
+    /// so combat can put a stuck stance right, says so once, and takes its turn back the next
+    /// tick. Whether this ask is that one turn.
+    fn coma_yields(&mut self, wanting: bool, now: Duration) -> bool {
         let asked = self.asked.replace(now);
-        let gap = asked.is_none_or(|t| now.saturating_sub(t) > Duration::from_secs(5));
-        if gap || !matches!(self.job, Some(Job::Cast { .. })) {
-            self.cast_wanted = None;
+        // Not asked for a while (switched off, paused): a new want.
+        if !wanting || asked.is_none_or(|t| now.saturating_sub(t) > Duration::from_secs(5)) {
+            self.wanting_since = None;
+            self.coma_said = false;
         }
-        if !matches!(self.job, Some(Job::Cast { .. })) {
-            return;
+        if !wanting {
+            return false;
         }
-        let since = *self.cast_wanted.get_or_insert(now);
-        let since = self.last_cast.map_or(since, |t| t.max(since));
-        if now.saturating_sub(since) >= COMA {
-            let line = "Auto-Buff has wanted to cast for 90 seconds and cast nothing, so it steps aside for 10 seconds. The stance may be stuck.".to_owned();
-            self.notes.push(line.clone());
-            self.hold_casting = Some((now + Duration::from_secs(10), line));
-            self.cast_wanted = None;
-            self.job = None;
+        let since = *self.wanting_since.get_or_insert(now);
+        let idle = self
+            .last_cast
+            .map_or(Duration::MAX, |t| now.saturating_sub(t));
+        let wanted = now.saturating_sub(since);
+        if wanted <= COMA_WANTING
+            || idle <= COMA_IDLE
+            || self
+                .coma_yield_at
+                .is_some_and(|t| now.saturating_sub(t) <= COMA_EVERY)
+        {
+            return false;
         }
+        self.coma_yield_at = Some(now);
+        if !self.coma_said {
+            self.coma_said = true;
+            self.notes.push(format!(
+                "Auto-Buff has wanted a turn for {} with buffs still due and cast nothing for 90 seconds, so it gives the others a turn every 10 seconds. The stance may be stuck.",
+                crate::watchdog::spoken(Duration::from_secs(wanted.as_secs() / 60 * 60))
+            ));
+        }
+        true
     }
 
-    /// A worn item under the line and a source to refill it from.
-    fn recharge_job(&mut self, c: &Character, notes: &mut Vec<String>) -> Option<Job> {
-        let r = &self.settings.recharge;
+    /// With Auto-Buff off and Auto-Heal on: Recharge Items alone, no buff cast or item used.
+    fn look_recharge_only(&mut self, c: &Character, now: Duration) {
+        let mut notes = Vec::new();
+        self.job = self.recharge_job(c, now, &mut notes);
+        self.round = None;
+        self.unread.clear();
+        self.due_on_timer = false;
+        self.job_dispelled = false;
+        self.mana_line = None;
+        self.mana_needed = None;
+        self.need.set(false);
+        let doing = match &self.job {
+            Some(Job::Recharge { item, source, .. }) => {
+                let it = c.item(*item).map_or("an item", |i| i.name.as_str());
+                let src = c
+                    .mana_sources
+                    .iter()
+                    .find(|m| m.id == *source)
+                    .map_or("a mana stone", |m| m.name.as_str());
+                Some(format!("Refilling {it} from {src}."))
+            }
+            _ if self.settings.recharge.on => {
+                Some("Auto-Buff is off: only Recharge Items runs, with Auto-Heal.".to_owned())
+            }
+            _ => None,
+        };
+        self.report = Report {
+            doing,
+            notes,
+            ..Report::default()
+        };
+    }
+
+    /// A worn item that needs mana and the stone or charge to use on the character for it
+    /// (ManaStoneManager's WornEquipmentNeedsMana and FindChargedStone).
+    fn recharge_job(
+        &mut self,
+        c: &Character,
+        now: Duration,
+        notes: &mut Vec<String>,
+    ) -> Option<Job> {
+        self.stone_to_read = None;
         // Item use waits only for the client's own readiness (an attack swing, a move under way);
         // the stance never stops it.
-        if !r.on || !c.items_ready {
+        if !self.settings.recharge.on || !c.items_ready {
             return None;
         }
+        let eternal = c.mana_sources.iter().any(|m| is_eternal(&m.name));
+        let below = self.settings.recharge.below_percent;
+        let line = if eternal {
+            below.max(ETERNAL_LINE)
+        } else {
+            below
+        };
+        // The server said the items are full: each read they have now counts as full until it
+        // changes.
+        if std::mem::take(&mut self.full_snapshot_due) {
+            for it in &c.equipped {
+                if let Some((cur, _)) = it.mana {
+                    self.full_at_read.insert(it.id, cur);
+                }
+            }
+        }
+        let full_at_read = &mut self.full_at_read;
+        full_at_read.retain(|id, read| {
+            c.equipped
+                .iter()
+                .any(|it| it.id == *id && it.mana.is_some_and(|(cur, _)| cur == *read))
+        });
+        let full_at_read = &self.full_at_read;
         let low = c.equipped.iter().find(|it| {
             it.mana.is_some_and(|(cur, most)| {
-                most > 0 && u64::from(cur) * 100 < u64::from(most) * u64::from(r.below_percent)
+                most > 0 && u64::from(cur) * 100 < u64::from(most) * u64::from(line)
             }) && !self.reread.contains(&it.id)
-        })?;
-        let source = r.sources.iter().find_map(|want| {
-            let want = want.to_lowercase();
-            c.mana_sources.iter().find(|m| {
-                m.name.to_lowercase().contains(&want)
-                    && m.mana != Some(0)
-                    && !self.empty_sources.contains_key(&m.id)
-            })
+                && !full_at_read.contains_key(&it.id)
         });
-        let Some(source) = source else {
-            let line = format!(
-                "{} is low on mana and no {} is in the pack.",
-                low.name,
-                or_list(&r.sources)
-            );
+        // The server's word that an item is low beats every read: the item it names, or the one
+        // that reads lowest.
+        let low = low.or_else(|| {
+            let said = self.server_low.as_deref()?;
+            c.equipped
+                .iter()
+                .find(|it| it.name.eq_ignore_ascii_case(said))
+                .or_else(|| {
+                    c.equipped
+                        .iter()
+                        .filter_map(|it| {
+                            let (cur, most) = it.mana.filter(|(_, most)| *most > 0)?;
+                            Some((u64::from(cur) * 1000 / u64::from(most), it))
+                        })
+                        .min_by_key(|(share, _)| *share)
+                        .map(|(_, it)| it)
+                })
+                .or_else(|| c.equipped.first())
+        })?;
+        if self.refill_hold.is_some_and(|t| now < t) {
+            return None;
+        }
+        let (id, name) = (low.id, low.name.clone());
+        let why = match low.mana {
+            Some((cur, most)) => format!("{name} has {cur} of {most} mana."),
+            None => format!("The server says {name} is low on mana."),
+        };
+        let Some(source) = self.refill_source(c, now) else {
+            let line = if self.stone_unread {
+                format!("{name} is low on mana. A mana stone is read for its charge first.")
+            } else {
+                format!("{name} is low on mana and no charged mana stone or Mana Charge is in the pack.")
+            };
             notes.push(line.clone());
             self.note_once(line);
             return None;
         };
-        let (cur, most) = low.mana.unwrap_or_default();
         Some(Job::Recharge {
-            item: low.id,
-            source: source.id,
-            why: format!("{} has {cur} of {most} mana.", low.name),
+            item: id,
+            source,
+            why,
         })
+    }
+
+    /// The stone or charge to refill from: an Eternal Mana Charge, else the one with the most
+    /// charge read, a Mana Charge whose charge is unread counting as the least. A stone whose
+    /// charge is unread is not used, and the first one not read for a while is read.
+    fn refill_source(&mut self, c: &Character, now: Duration) -> Option<u32> {
+        let named = self.named_sources();
+        let mut best: Option<(u32, u32)> = None;
+        let mut to_read = None;
+        let mut unread = false;
+        for m in &c.mana_sources {
+            if !refill_stone(&m.name, &named) {
+                continue;
+            }
+            if self.empty_sources.get(&m.id).is_some_and(|t| now < *t) {
+                continue;
+            }
+            if is_eternal(&m.name) {
+                return Some(m.id);
+            }
+            // It gave its mana since its charge was read: empty, unless a newer read says not.
+            match self.stones_empty.get(&m.id) {
+                Some(read) if *read == m.mana => continue,
+                Some(_) => {
+                    self.stones_empty.remove(&m.id);
+                }
+                None => {}
+            }
+            let mana = match m.mana {
+                Some(n) if n > 0 => n,
+                _ if self.stones_charged.contains(&m.id) || is_charge(&m.name) => 1,
+                None => {
+                    unread = true;
+                    if to_read.is_none()
+                        && self
+                            .stones_asked
+                            .get(&m.id)
+                            .is_none_or(|t| now.saturating_sub(*t) >= STONE_READ_EVERY)
+                    {
+                        to_read = Some(m.id);
+                    }
+                    continue;
+                }
+                Some(_) => continue,
+            };
+            if best.is_none_or(|(_, most)| mana > most) {
+                best = Some((m.id, mana));
+            }
+        }
+        self.stone_to_read = to_read;
+        self.stone_unread = unread;
+        best.map(|(id, _)| id)
+    }
+
+    /// The stones the Items list names, none where it names none.
+    fn named_sources(&self) -> Vec<String> {
+        let own = &self.settings.recharge.sources;
+        let default = Recharge::default().sources;
+        let same = own.len() == default.len()
+            && own
+                .iter()
+                .zip(&default)
+                .all(|(a, b)| a.trim().eq_ignore_ascii_case(b));
+        if same {
+            Vec::new()
+        } else {
+            own.iter().map(|n| n.trim().to_owned()).collect()
+        }
+    }
+
+    /// What the server said since the last tick about the worn items' mana and the stone used
+    /// (ManaStoneManager.OnChatWindowText), once a tick.
+    fn hear(&mut self, lines: &[String], now: Duration) {
+        if self.heard_at == Some(now) {
+            return;
+        }
+        self.heard_at = Some(now);
+        let mut out = self
+            .refill_out
+            .filter(|r| now.saturating_sub(r.at) <= REFILL_TIMEOUT);
+        for l in lines {
+            let l = l.trim();
+            let lower = l.to_ascii_lowercase();
+            if let Some(rest) = l.strip_prefix("Your ") {
+                let said = [" is low on mana", " is out of mana"]
+                    .iter()
+                    .find_map(|w| lower.find(w));
+                if let Some(at) = said {
+                    let name = rest.get(..at.saturating_sub(5)).unwrap_or_default();
+                    self.server_low = Some(name.trim().to_owned());
+                    self.refill_hold = None;
+                    self.full_at_read.clear();
+                    self.full_snapshot_due = false;
+                    self.last_look = None;
+                    continue;
+                }
+            }
+            if l.contains("Your items are fully charged") {
+                self.server_low = None;
+                self.full_snapshot_due = true;
+                self.refill_hold = Some(now + REFILL_HOLD);
+                self.details.push(
+                    "The server says the worn items are fully charged, so nothing is refilled for 2 minutes."
+                        .to_owned(),
+                );
+            }
+            if l.contains("no items equipped that need mana") {
+                self.server_low = None;
+                self.full_snapshot_due = true;
+                // Said only for a charged stone: it keeps its charge.
+                if let Some(r) = out.as_mut() {
+                    r.kept = true;
+                    self.stones_empty.remove(&r.source);
+                    self.stones_charged.insert(r.source);
+                    self.refill_hold = Some(now + REFILL_HOLD);
+                }
+            }
+            if l.contains("The Mana Stone gives") {
+                if let Some(r) = out.as_mut() {
+                    r.gave = true;
+                }
+            }
+        }
+        if let (Some(r), Some(o)) = (self.refill_out.as_mut(), out) {
+            *r = o;
+        }
+    }
+
+    /// The stone used on the character gave its mana: empty from now, an Eternal Mana Charge
+    /// excepted, though its charge still reads what it did.
+    fn mark_empty(&mut self, c: &Character, source: u32) {
+        let Some(m) = c.mana_sources.iter().find(|m| m.id == source) else {
+            return;
+        };
+        if is_eternal(&m.name) {
+            return;
+        }
+        self.stones_charged.remove(&source);
+        self.stones_empty.insert(source, m.mana);
+    }
+
+    /// The refill to send: the stone used on the character, which refills every worn item. It is
+    /// never used on an item, which an empty stone would drain.
+    fn refill_action<A: From<Command>>(
+        &mut self,
+        c: &Character,
+        item: u32,
+        source: u32,
+        now: Duration,
+    ) -> Action<A> {
+        self.sent = Some(Sent::Recharge { item, source });
+        self.refill_out = Some(RefillOut {
+            source,
+            at: now,
+            gave: false,
+            kept: false,
+        });
+        let it = c.item(item).map_or("an item", |i| i.name.as_str());
+        let src = c
+            .mana_sources
+            .iter()
+            .find(|m| m.id == source)
+            .map_or("a mana stone", |m| m.name.as_str());
+        command(
+            ActionKind::Use,
+            Command::UseOn {
+                item: source,
+                target: c.id,
+            },
+            &format!("using {src} on yourself for {it}"),
+        )
+        .with_timeout(REFILL_TIMEOUT)
+    }
+
+    /// The answer to a refill.
+    fn refill_answered(
+        &mut self,
+        c: &Character,
+        item: u32,
+        source: u32,
+        answer: &Answer,
+        now: Duration,
+    ) {
+        let out = self.refill_out.filter(|r| r.source == source);
+        let eternal = c
+            .mana_sources
+            .iter()
+            .find(|m| m.id == source)
+            .is_some_and(|m| is_eternal(&m.name));
+        match answer {
+            Answer::Done => {
+                if !out.is_some_and(|r| r.kept) {
+                    self.mark_empty(c, source);
+                }
+                self.reread.insert(item);
+                let before = c.item(item).and_then(|i| i.mana).map_or(0, |(cur, _)| cur);
+                self.refills.insert(item, (source, before));
+            }
+            // The client not ready for it (a swing, a move under way): tried again later.
+            Answer::Failed(why) | Answer::Refused(why)
+                if why.contains("refused by the client") || why == "busy" => {}
+            _ if out.is_some_and(|r| r.gave) => {
+                self.mark_empty(c, source);
+                self.reread.insert(item);
+            }
+            _ => {
+                let why = match answer {
+                    Answer::Failed(why) | Answer::Refused(why) => {
+                        format!("The answer was \"{why}\".")
+                    }
+                    _ => "No answer came in 8 seconds.".to_owned(),
+                };
+                let src = c
+                    .mana_sources
+                    .iter()
+                    .find(|m| m.id == source)
+                    .map_or("The mana stone", |m| m.name.as_str());
+                let (aside, words) = if eternal {
+                    (ETERNAL_AGAIN, "20 seconds")
+                } else {
+                    (STONE_ASIDE, "5 minutes")
+                };
+                self.notes.push(format!(
+                    "{src} could not refill your items and is set aside for {words}. {why}"
+                ));
+                self.empty_sources.insert(source, now + aside);
+            }
+        }
+    }
+
+    /// With the macro off, whether Recharge Items works: Auto-Buff and Auto-Heal are both off.
+    fn works_off_duty(&self) -> bool {
+        let r = &self.settings.recharge;
+        r.on && r.macro_off && !self.heal_running && !self.recharge_only
     }
 
     /// A worn item whose mana is due to be read.
@@ -1912,6 +2899,9 @@ impl AutoBuff {
 
     /// Note what an appraisal told: an item with no mana is not read again.
     fn after_read(&mut self, c: &Character, item: u32, now: Duration) {
+        if c.mana_sources.iter().any(|m| m.id == item) {
+            return;
+        }
         self.reread.remove(&item);
         self.read_at.insert(item, now);
         // A refill that left the mana where it was: that source is set aside.
@@ -1941,12 +2931,27 @@ impl AutoBuff {
     }
 }
 
-fn or_list(names: &[String]) -> String {
-    match names {
-        [] => "mana stone".to_owned(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
-    }
+/// An Eternal Mana Charge: never used up, the first choice to refill from.
+fn is_eternal(name: &str) -> bool {
+    name.trim().to_ascii_lowercase().starts_with("eternal mana")
+}
+
+/// A Mana Charge, bought charged to refill gear.
+fn is_charge(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("mana charge")
+}
+
+/// What Recharge Items may refill from (ManaStoneManager.IsRefillStone): the charges, and the
+/// ordinary stones where the Items list names none, or the stones it names. A special stone
+/// (Aligned, Aetheria, Unstable, Adjanite) only where it is named.
+fn refill_stone(name: &str, named: &[String]) -> bool {
+    is_eternal(name)
+        || is_charge(name)
+        || if named.is_empty() {
+            crate::rynth_loot::is_mana_stone(name)
+        } else {
+            named.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+        }
 }
 
 /// The code in a failure's text ("failed (0x0402)").
@@ -1986,13 +2991,31 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         Some(BotFeature::SelfBuff)
     }
 
+    // Recharge Items goes on while the bot runs: with Auto-Buff off, Auto-Heal keeps it going.
+    fn runs_under(&self) -> Option<BotFeature> {
+        Some(BotFeature::Vitals)
+    }
+
+    // Told before each tick; while Auto-Buff is on but waits, the controller holds it whole.
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        self.heal_running = running(BotFeature::Vitals);
+        let only = !running(BotFeature::SelfBuff) && self.heal_running;
+        if std::mem::replace(&mut self.recharge_only, only) != only {
+            self.last_look = None;
+            if only {
+                self.job = None;
+                self.showing = None;
+            }
+        }
+    }
+
     fn gives_way_to_heals(&self) -> bool {
         true
     }
 
     // A round is under way while a buff is to be cast, shows, or waits for mana or for a read.
     fn buff_run(&mut self, view: &View<'_>) -> Option<BuffRun> {
-        if view.world.fight.on() && !self.fight_pass {
+        if view.world.fight.on() && (self.fight_held || crate::fight::under_heal_at(view.world)) {
             return None;
         }
         let c = Self::character(view)?.clone();
@@ -2024,45 +3047,23 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let c = Self::character(view)?.clone();
         let now = view.now;
+        let fighting = view.world.fight.on();
+        let turned = std::mem::replace(&mut self.fighting, fighting) != fighting;
         // A new look each second, and at once after an answer.
-        if self
-            .last_look
-            .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
+        if turned
+            || self
+                .last_look
+                .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
         {
             self.look(&c, now);
         }
-        self.fight_held = self.hold_for_fight(&c, view.world.fight, now);
-        if self.fight_held {
-            self.cast_wanted = None;
-            return self
-                .hands_for_fight(&c)
-                .map(|_| Want::because("The weapon goes back in hand for the fight."));
-        }
-        self.check_coma(now);
-        if self.showing.is_some() {
-            return Some(Want::because("A buff was cast and is about to show."));
-        }
-        match &self.job {
-            // A round waits until the corpses near are looted, unless a buff runs out soon.
-            Some(Job::Cast { why, .. }) if !self.soon => {
-                return Some(Want::because(why.clone()).after_loot())
-            }
-            Some(Job::Cast { why, .. } | Job::Recharge { why, .. }) => {
-                return Some(Want::because(why.clone()))
-            }
-            None => {}
-        }
-        if self.mana_line.is_some() {
+        self.fight_held = self.hold_for_fight(view, now);
+        let want = self.wants(&c);
+        // The coma's one turn for the others.
+        if self.coma_yields(want.is_some(), now) {
             return None;
         }
-        let r = self.round?;
-        Some(Want::because(if r.hands.next_back(&c).is_some() {
-            "The weapon goes back in hand."
-        } else if r.from_peace && c.stance != Stance::Peace {
-            "Back to peace after buffing."
-        } else {
-            "The round of buffs is finished."
-        }))
+        want
     }
 
     fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {
@@ -2077,13 +3078,15 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             };
         }
         if let Some(sh) = self.showing.clone() {
-            let shown = on_character(&c, &self.settings, sh.family.category).is_some_and(|e| {
-                let sp = c.book.catalogue.spells.get(&sh.spell);
-                e.difficulty >= sp.map_or(0, |s| s.difficulty)
-                    && e.left.is_none_or(|l| {
-                        l > margin(sp.and_then(|s| s.duration), self.settings.idle_top_up)
-                    })
-            });
+            let counted = without_lent_caster(&c, self.round);
+            let shown =
+                on_character(&counted, &self.settings, sh.family.category).is_some_and(|e| {
+                    let sp = c.book.catalogue.spells.get(&sh.spell);
+                    e.difficulty >= sp.map_or(0, |s| s.difficulty)
+                        && e.left.is_none_or(|l| {
+                            l > margin(sp.and_then(|s| s.duration), self.settings.idle_top_up)
+                        })
+                });
             if shown {
                 self.showing = None;
                 self.tries.remove(&(sh.family, None));
@@ -2169,22 +3172,41 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             });
         };
         match job {
-            Job::Recharge { item, source, .. } => {
-                self.sent = Some(Sent::Recharge { item, source });
-                let it = c.item(item).map_or("an item", |i| i.name.as_str());
-                let src = c
-                    .mana_sources
-                    .iter()
-                    .find(|m| m.id == source)
-                    .map_or("a mana stone", |m| m.name.as_str());
+            Job::Ration {
+                pot, dried, have, ..
+            } => {
+                if !c.items_ready {
+                    return Step::Working;
+                }
+                self.job = None;
+                if !self.ration_send(have, now) {
+                    return Step::Working;
+                }
+                self.sent = Some(Sent::Ration);
                 Step::Act(command(
                     ActionKind::Use,
                     Command::UseOn {
-                        item: source,
-                        target: item,
+                        item: pot,
+                        target: dried,
                     },
-                    &format!("refilling {it} from {src}"),
+                    &format!("cooking field rations, {have} left"),
                 ))
+            }
+            Job::UseItem { item, name, .. } => {
+                if !c.items_ready {
+                    return Step::Working;
+                }
+                self.note_use(name, now);
+                self.job = None;
+                self.sent = Some(Sent::UseItem);
+                Step::Act(command(
+                    ActionKind::Use,
+                    Command::Use(item),
+                    &format!("using {name}"),
+                ))
+            }
+            Job::Recharge { item, source, .. } => {
+                Step::Act(self.refill_action(&c, item, source, now))
             }
             Job::Cast {
                 name,
@@ -2255,8 +3277,18 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     }
                     None => format!("casting {spell_name}"),
                 };
-                // An armor spell cast on oneself names the character as its target.
-                let target = item.or_else(|| (!armor.is_empty()).then_some(c.id));
+                if self
+                    .last_cast
+                    .is_some_and(|t| now.saturating_sub(t) < self.settings.cast_interval)
+                {
+                    return Step::Working;
+                }
+                // An armor spell cast on oneself names the character as its target, and so does
+                // a fellowship's spell that is not cast on oneself, lest it go on what is
+                // selected.
+                let shared = c.book.catalogue.fellowship.contains(&spell)
+                    && sp.is_some_and(|s| s.family.aim != Aim::Caster);
+                let target = item.or_else(|| (!armor.is_empty() || shared).then_some(c.id));
                 self.last_cast = Some(now);
                 self.sent = Some(Sent::Cast {
                     name,
@@ -2276,6 +3308,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let now = view.now;
+        self.hear(&view.world.loot_lines, now);
         self.last_look = None;
         let c = Self::character(view).cloned().unwrap_or_default();
         let Some(sent) = self.sent.take() else {
@@ -2290,6 +3323,22 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             Answer::Failed(why) | Answer::Refused(why) => Some(why.clone()),
             Answer::TimedOut => Some("no answer came".to_owned()),
         };
+        // A buff item that did not take is tried again in its own time.
+        if sent == Sent::UseItem {
+            if let Some(why) = failure {
+                self.details
+                    .push(format!("A buff item was not used: {why}"));
+            }
+            return After::More;
+        }
+        // Field rations not cooked count as a try that raised nothing.
+        if sent == Sent::Ration {
+            if let Some(why) = failure {
+                self.details
+                    .push(format!("Field rations were not cooked: {why}"));
+            }
+            return After::More;
+        }
         if let Answer::Refused(why) = answer {
             // The gate or the client refused it: no casting for a minute, or every tick would ask.
             let line = format!("Auto-Buff waits a minute: {why}");
@@ -2430,28 +3479,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 After::More
             }
             Sent::Recharge { item, source } => {
-                match failure {
-                    None => {
-                        self.reread.insert(item);
-                        let before = c.item(item).and_then(|i| i.mana).map_or(0, |(cur, _)| cur);
-                        self.refills.insert(item, (source, before));
-                    }
-                    // The client not ready for it (a swing, a move under way): tried again later.
-                    Some(why) if why.contains("refused by the client") || why == "busy" => {}
-                    Some(why) => {
-                        let src = c
-                            .mana_sources
-                            .iter()
-                            .find(|m| m.id == source)
-                            .map_or("The mana stone", |m| m.name.as_str());
-                        self.notes
-                            .push(format!("{src} could not refill the item: {why}"));
-                        self.empty_sources
-                            .insert(source, now + Duration::from_secs(600));
-                    }
-                }
+                self.refill_answered(&c, item, source, answer, now);
                 After::More
             }
+            Sent::UseItem | Sent::Ration => After::More,
             Sent::Stance | Sent::Wield => {
                 if let Some(why) = failure {
                     let line = format!("Auto-Buff could not get ready to cast: {why}");
@@ -2490,7 +3521,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
     // one's mana when it is due.
     fn background(&mut self, view: &View<'_>) -> Option<Action<C>> {
         // Nothing goes in the host's queue beside combat's attacks.
-        if self.reading.is_some() || (view.world.fight.on() && !self.fight_pass) {
+        if self.reading.is_some() || view.world.fight.on() {
             return None;
         }
         let c = Self::character(view)?.clone();
@@ -2509,10 +3540,26 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 self.spells_read.insert(i, now);
                 (i, "reading what is on")
             }
-            None => (self.mana_due(&c, now)?, "reading the mana of"),
+            None => match self.mana_due(&c, now) {
+                Some(i) => (i, "reading the mana of"),
+                None => {
+                    let stone = self.stone_to_read.take()?;
+                    self.stones_asked.insert(stone, now);
+                    (stone, "reading the charge of")
+                }
+            },
         };
         self.reading = Some(item);
-        let name = c.item(item).map_or("an item", |i| i.name.as_str());
+        let name = c
+            .item(item)
+            .map(|i| i.name.as_str())
+            .or_else(|| {
+                c.mana_sources
+                    .iter()
+                    .find(|m| m.id == item)
+                    .map(|m| m.name.as_str())
+            })
+            .unwrap_or("an item");
         Some(
             Action::command(
                 ActionKind::Use,
@@ -2539,11 +3586,109 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             Answer::Failed(_) => {
                 self.no_mana.insert(item);
             }
+            // Refused: a stone is asked again at the next look.
+            Answer::Refused(_) if self.stones_asked.contains_key(&item) => {
+                self.stones_asked.remove(&item);
+            }
             // Lost on the way or refused: tried again in a while.
             Answer::TimedOut | Answer::Refused(_) => {
                 self.read_retry.insert(item, now + READ_RETRY);
             }
         }
+    }
+
+    // The server's lines about the worn items' mana and the stone used.
+    fn see(&mut self, view: &View<'_>) {
+        self.hear(&view.world.loot_lines, view.now);
+    }
+
+    // With the macro off (Auto-Buff and Auto-Heal both off), Recharge Items goes on when the Rynth
+    // looter's Mana tap with macro off is on: the worn items' reads and the refill, one at a time.
+    fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        if !self.works_off_duty() {
+            self.off_idle = None;
+            self.off_waking = None;
+            return None;
+        }
+        let now = view.now;
+        if self.off_idle.is_some_and(|t| now < t) {
+            return None;
+        }
+        if self.off_idle.take().is_some() {
+            self.off_waking = Some(now);
+        }
+        if self
+            .off_waking
+            .is_some_and(|t| now.saturating_sub(t) < OFF_DUTY_WAKE)
+        {
+            return None;
+        }
+        self.off_waking = None;
+        self.hear(&view.world.loot_lines, now);
+        let c = Self::character(view)?.clone();
+        if self.sent.is_some() || self.reading.is_some() {
+            return None;
+        }
+        let named = self.named_sources();
+        if !c.mana_sources.iter().any(|m| refill_stone(&m.name, &named)) {
+            self.off_idle = Some(now + OFF_DUTY_IDLE);
+            return None;
+        }
+        self.empty_sources.retain(|_, until| *until > now);
+        let mut notes = Vec::new();
+        if let Some(Job::Recharge { item, source, .. }) = self.recharge_job(&c, now, &mut notes) {
+            return Some(self.refill_action(&c, item, source, now));
+        }
+        if view.world.fight.on() {
+            return None;
+        }
+        self.reads_from.get_or_insert(now + READS_AFTER);
+        self.note_fresh_reads(&c, now);
+        let (item, what) = match self.mana_due(&c, now) {
+            Some(i) => (i, "reading the mana of"),
+            None => {
+                let stone = self.stone_to_read.take()?;
+                self.stones_asked.insert(stone, now);
+                (stone, "reading the charge of")
+            }
+        };
+        self.reading = Some(item);
+        let name = c
+            .item(item)
+            .map(|i| i.name.as_str())
+            .or_else(|| {
+                c.mana_sources
+                    .iter()
+                    .find(|m| m.id == item)
+                    .map(|m| m.name.as_str())
+            })
+            .unwrap_or("an item");
+        Some(
+            Action::command(
+                ActionKind::Use,
+                None,
+                C::from(Command::Appraise(item)),
+                format!("{what} {name}"),
+            )
+            .routine(),
+        )
+    }
+
+    fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
+        let now = view.now;
+        self.hear(&view.world.loot_lines, now);
+        if self.reading.is_some() {
+            Activity::<C>::background_answered(self, answer, view);
+            return;
+        }
+        if let Some(Sent::Recharge { item, source }) = self.sent.take() {
+            let c = Self::character(view).cloned().unwrap_or_default();
+            self.refill_answered(&c, item, source, answer, now);
+        }
+    }
+
+    fn off_duty_wanted(&self) -> bool {
+        self.works_off_duty() && self.off_idle.is_none()
     }
 
     /// A death strips the spells cast on worn items, as RynthAi found in play: the records of
@@ -2553,6 +3698,8 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         if self.deaths.is_some_and(|d| deaths > d) {
             self.items.clear();
             self.spells_read.clear();
+            self.seen_on.clear();
+            self.dispelled.clear();
             self.died_at = Some(view.now);
             self.last_look = None;
             self.details.push(
@@ -2576,6 +3723,9 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         self.job = None;
         self.last_look = None;
         self.busy_since = None;
+        self.seen_on.clear();
+        self.dispelled.clear();
+        self.job_dispelled = false;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -2610,6 +3760,63 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 self.job = None;
                 self.last_look = None;
             }
+            ("refresh_minutes", m) => {
+                let m = m
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{key} takes a whole number of minutes."))?;
+                self.settings.refresh_under = Duration::from_secs(u64::from(m.min(600)) * 60);
+                self.job = None;
+                self.last_look = None;
+            }
+            ("recast_dispelled" | "skip_unusable" | "use_buff_items" | "fellowship_buffs", v) => {
+                let on = crate::loot::yes_no(key, v)?;
+                match key {
+                    "recast_dispelled" => self.settings.recast_dispelled = on,
+                    "skip_unusable" => self.settings.skip_unusable = on,
+                    "use_buff_items" => self.settings.use_items = on,
+                    _ => self.settings.fellowship = on,
+                }
+                self.job = None;
+                self.last_look = None;
+            }
+            ("cast_interval_ms", v) => {
+                let ms = v
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("{key} takes a whole number of milliseconds."))?;
+                self.settings.cast_interval = Duration::from_millis(ms.min(1500));
+            }
+            ("make_rations_below", v) => {
+                let n = v
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{key} takes a whole number."))?;
+                self.settings.make_rations_below = n.min(100);
+                self.job = None;
+                self.last_look = None;
+            }
+            ("cast_over_item_buffs", v) => {
+                self.settings.cast_over_item_buffs = crate::loot::yes_no(key, v)?;
+                self.job = None;
+                self.last_look = None;
+            }
+            ("level_skills", v) => {
+                self.settings.levels = Some(SpellLevels::parse(v)?);
+                self.job = None;
+                self.last_look = None;
+            }
+            // The families never cast, a name a line.
+            ("skip", v) => {
+                self.settings.skip = v
+                    .lines()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                self.job = None;
+                self.last_look = None;
+            }
             ("profile", name) => {
                 if name.trim().is_empty() {
                     return Err("A buff profile needs its name.".to_owned());
@@ -2637,6 +3844,14 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 };
                 self.job = None;
                 self.last_look = None;
+            }
+            // The Rynth looter's Mana tap with macro off: Recharge Items goes on with the macro off.
+            ("recharge_macro_off", v) => {
+                self.settings.recharge.macro_off = match v {
+                    "yes" | "true" | "on" => true,
+                    "no" | "false" | "off" => false,
+                    _ => return Err("recharge_macro_off is yes or no.".to_owned()),
+                };
             }
             ("recharge_below", v) => {
                 let p = v

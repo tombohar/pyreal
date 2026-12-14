@@ -30,6 +30,8 @@ fn skill_of(s: &SkillEntry, adv: Option<SkillAdvancement>) -> Skill {
         cost: adv.cost_to_raise,
         cost_10: adv.cost_to_raise_10,
         count_10: adv.raise_10_count,
+        formula: pyreal_presentation::stats::skill_formula(&s.formula),
+        from_attributes: adv.from_attributes,
     }
 }
 
@@ -158,15 +160,16 @@ fn chat_entry_state<S: Shell>(cx: &crate::runtime::Cx<'_, S>, g: &mut GameState)
     g.reply_targets = cx.model().chat.reply_targets();
 }
 
-/// A game phase in the words the interface shows.
-/// Where getting into the world stands, from the game's phase: connecting, updating the data
-/// files, or ready once character select is up (and from then on).
+/// Where getting into the world stands, from the game's phase and whether the client is still
+/// `loading` the world's art packs: connecting, updating the data files, loading, or ready once
+/// character select is up (and from then on).
 #[must_use]
-pub fn connect_phase(phase: &GamePhase) -> crate::ui::game::ConnectPhase {
+pub fn connect_phase(phase: &GamePhase, loading: bool) -> crate::ui::game::ConnectPhase {
     use crate::ui::game::ConnectPhase as P;
     match phase {
         GamePhase::Connecting | GamePhase::Disconnected(_) => P::Connecting,
         GamePhase::Patching => P::Updating,
+        GamePhase::CharacterSelect if loading => P::Loading,
         _ => P::Ready,
     }
 }
@@ -207,6 +210,7 @@ impl PatchProgress {
     }
 }
 
+/// A game phase in the words the interface shows.
 fn phase_words(phase: &GamePhase) -> String {
     match phase {
         GamePhase::Connecting => "Connecting".into(),
@@ -229,6 +233,21 @@ pub fn world_address(host: &str, port: u32) -> String {
     format!("{}:{}", spec.host, spec.port)
 }
 
+/// What character select's news panel shows: that the world needs a newer Pyreal when it does,
+/// then the world's own message.
+#[must_use]
+pub fn world_message(pregame: &pyreal_client_contract::pregame::PregameView) -> Option<String> {
+    let own = pregame.character_screen_message.clone();
+    if !pregame.newer_pyreal_needed {
+        return own;
+    }
+    let notice = pyreal_client_contract::pregame::NEWER_PYREAL_NEEDED;
+    Some(match own.filter(|m| !m.trim().is_empty()) {
+        Some(m) => format!("{notice}\n\n{m}"),
+        None => notice.to_owned(),
+    })
+}
+
 /// Take this frame's snapshot, with the chat lines delivered to the interface this frame.
 pub fn snapshot<S: Shell>(
     cx: &crate::runtime::Cx<'_, S>,
@@ -241,17 +260,25 @@ pub fn snapshot<S: Shell>(
         address: world_address(&cx.config().host, cx.config().port),
         account: cx.config().account_name().to_owned(),
         world: pregame.world_name.clone(),
+        server_id: pyreal_client_runtime::known_servers::identify(
+            &cx.config().known_servers,
+            &cx.config().host,
+            pregame.world_name.as_deref(),
+        )
+        .map(|s| s.id.clone()),
+        dreamweave_feed: cx.objects().world.server_feed.after(0).cloned().collect(),
         sigil_slots: cx.hud().view(cx.objects()).aetheria_slots(),
         local_time: local_clock(cx.hud().view(cx.objects()).utc_offset_secs()),
-        world_message: pregame.character_screen_message.clone(),
+        world_message: world_message(pregame),
         targeting: cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None,
         armed: (cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None)
             .then(|| cx.objects().world.targeting_object)
             .filter(|id| id.0 != 0),
+        combines: cx.objects().world.crafting.uses_sent,
         connected: pregame.connected || pregame.has_packet_controller,
         session: phase_words(&pregame.phase),
         entering: pregame.phase == GamePhase::EnteringWorld,
-        connect_phase: connect_phase(&pregame.phase),
+        connect_phase: connect_phase(&pregame.phase, pregame.loading),
         in_world: pregame.in_world,
         ..GameState::default()
     };
@@ -323,6 +350,16 @@ pub fn snapshot<S: Shell>(
         g.xp_this = Some(xp.into_level);
         g.xp_next = Some(xp.level_span);
         g.xp_capped = xp.shows_infinity();
+        // DreamWeave's levels go on past the table's last, by its own chart.
+        if crate::ui::panels::dreamweave::on_dreamweave(&g) {
+            if let Some((into, span)) =
+                crate::ui::panels::dreamweave::xp::past_table(v.level_totals(), xp.total, g.level)
+            {
+                g.xp_this = Some(into);
+                g.xp_next = Some(span);
+                g.xp_capped = false;
+            }
+        }
     }
     g.unassigned_xp = u64::try_from(v.available_experience()).unwrap_or(0);
     g.luminance = v.luminance();
@@ -905,6 +942,7 @@ pub fn examined(
     id: pyreal_primitives::ObjectId,
 ) -> Option<crate::ui::game::Examined> {
     use crate::ui::game::{ExaminePane, Examined};
+    use pyreal_client_model::cmd::admin::{Examinee, ItemFacts};
     use pyreal_presentation::appraisal as ex;
     let p = view.appraisal(id)?;
     let name = view.name(id)?.to_owned();
@@ -943,19 +981,31 @@ pub fn examined(
             .is_some_and(|f| f.is_player)
             .then(|| name.clone())
             .filter(|_| view.player() != Some(id)),
+        examinee: pyreal_client_model::cmd::admin::Examinee::default(),
         // A known spell in red, so a scroll not worth buying stands out; likewise an item the
         // character cannot equip or activate.
-        note: ex::scroll_spell_line(&p)
-            .map(|t| {
-                (
-                    t.to_owned(),
-                    if p.spell_known == Some(true) { 2 } else { 0 },
+        notes: {
+            let mut notes: Vec<(String, u8)> = ex::scroll_spell_line(&p)
+                .map(|t| {
+                    (
+                        t.to_owned(),
+                        if p.spell_known == Some(true) { 2 } else { 0 },
+                    )
+                })
+                .into_iter()
+                .chain(
+                    p.spell_untrained_school
+                        .map(|s| (pyreal_presentation::spell::untrained_school_line(s), 2)),
                 )
-            })
-            .or_else(|| {
-                pyreal_presentation::equip::blocked_line(&p)
-                    .map(|t| (t.to_owned(), ex::MOD_LOW_FONT))
-            }),
+                .collect();
+            if notes.is_empty() {
+                notes.extend(
+                    pyreal_presentation::equip::blocked_line(&p)
+                        .map(|t| (t.to_owned(), ex::MOD_LOW_FONT)),
+                );
+            }
+            notes
+        },
     };
     match pane {
         ExaminePane::Item => {
@@ -970,6 +1020,14 @@ pub fn examined(
                 &e.scribe,
                 view.character_name().unwrap_or_default(),
             );
+            e.examinee = Examinee::Item(ItemFacts {
+                locked: p.locked == Some(true),
+                door: p.locked.is_some() && p.items_capacity <= 0,
+                carried: p.owned_by_player,
+                mana: p.magic.max_mana.is_some_and(|m| m > 0),
+                spells: p.magic.spells.as_ref().is_some_and(|s| !s.is_empty()),
+                levels: p.item_level.is_some_and(|l| l.base_xp != 0),
+            });
             e.runs = ex::item_description_runs(&p)
                 .into_iter()
                 .map(|r| (r.text, r.same_line, r.color))
@@ -991,6 +1049,16 @@ pub fn examined(
             });
         }
         ExaminePane::Creature | ExaminePane::Character => {
+            let facts = view.selection_query_facts(id);
+            e.examinee = if facts.is_some_and(|f| f.is_player) {
+                Examinee::Player {
+                    name: e.tell.clone(),
+                }
+            } else {
+                Examinee::Creature {
+                    attackable: facts.is_some_and(|f| f.attackable),
+                }
+            };
             let colours = ex::creature_row_colors(&p);
             e.rows = ex::creature_rows(&p)
                 .into_iter()
@@ -1229,6 +1297,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn character_select_says_once_that_the_world_needs_a_newer_pyreal() {
+        use pyreal_client_contract::pregame::{PregameView, NEWER_PYREAL_NEEDED};
+        let mut v = PregameView::default();
+        assert_eq!(world_message(&v), None);
+        v.character_screen_message = Some("Welcome.".to_owned());
+        assert_eq!(world_message(&v).as_deref(), Some("Welcome."));
+        v.newer_pyreal_needed = true;
+        let shown = world_message(&v).unwrap();
+        assert_eq!(shown.matches(NEWER_PYREAL_NEEDED).count(), 1);
+        assert!(shown.ends_with("Welcome."));
+        v.character_screen_message = None;
+        assert_eq!(world_message(&v).as_deref(), Some(NEWER_PYREAL_NEEDED));
+        assert!(!NEWER_PYREAL_NEEDED.contains('\u{2014}'), "no em-dash");
+    }
+
+    #[test]
     fn a_characters_pk_lite_status_is_worded_as_the_world_words_it() {
         use pyreal_client_contract::view::AppraisalView;
         use pyreal_primitives::{ObjectId, TextKey};
@@ -1429,9 +1513,15 @@ mod tests {
     fn character_select_is_ready_only_after_the_data_update_and_its_progress_is_followed() {
         use crate::ui::game::ConnectPhase as P;
         use pyreal_client_contract::pregame::DddEvent as E;
-        assert_eq!(connect_phase(&GamePhase::Connecting), P::Connecting);
-        assert_eq!(connect_phase(&GamePhase::Patching), P::Updating);
-        assert_eq!(connect_phase(&GamePhase::CharacterSelect), P::Ready);
+        assert_eq!(connect_phase(&GamePhase::Connecting, false), P::Connecting);
+        assert_eq!(connect_phase(&GamePhase::Patching, true), P::Updating);
+        assert_eq!(connect_phase(&GamePhase::CharacterSelect, true), P::Loading);
+        assert_eq!(connect_phase(&GamePhase::CharacterSelect, false), P::Ready);
+        assert_eq!(
+            connect_phase(&GamePhase::InWorld, true),
+            P::Ready,
+            "only before the world"
+        );
         let mut p = PatchProgress::default();
         p.follow(&[E::PatchtimeInterrogation]);
         assert_eq!(p.shown(), None, "nothing said yet");
@@ -1560,6 +1650,7 @@ mod tests {
             level,
             effective,
             vitae,
+            formula: Default::default(),
         };
         let adv = None;
         let buffed = skill_of(&entry(200, 235, 0), adv);
@@ -1595,6 +1686,7 @@ mod tests {
             level: 200,
             effective: 190,
             vitae: -10,
+            formula: Default::default(),
         };
         let now = SkillAdvancement {
             level: 200,

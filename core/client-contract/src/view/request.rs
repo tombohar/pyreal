@@ -187,6 +187,9 @@ pub enum UiRequest {
         at_keyboard: bool,
         features: Vec<String>,
     },
+    /// Whether the interface shows health bars over creatures: a world with the health bars
+    /// extension stops sending their health while they are off.
+    HealthBars(bool),
     /// Answer the craft question `context` about a combine the interface for plugins sent.
     AnswerCraft {
         context: u32,
@@ -257,6 +260,14 @@ pub enum UiRequest {
     /// `Item_ServerSaysMoveItem`: the client predicts nothing.
     DragDrop {
         item: ObjectId,
+        target: DropTarget,
+    },
+    /// `split` of `item`'s stack dropped on `target`, whatever is selected: the item menu's
+    /// Split, onto a pack slot or the backpack button. The selection's own splitter is left as
+    /// it was.
+    SplitStack {
+        item: ObjectId,
+        split: u32,
         target: DropTarget,
     },
     /// Remove the item shortcut and notify the server, raised by
@@ -460,6 +471,9 @@ pub enum UiRequest {
     /// what fills the selected object's health meter — without this request the meter draws a
     /// number nobody ever supplies.
     QueryHealth(ObjectId),
+    /// Query the selected item's mana with event `0x0263`: the same handler and the same two
+    /// sites, on the other side of that arm's own branch.
+    QueryItemMana(ObjectId),
     /// Set a text property at the top of the player module's gameplay-options collection, which
     /// the server keeps for the character, and send the module to the server a few seconds after
     /// the last such change (once the character has entered the world). `property` must be one
@@ -520,6 +534,13 @@ pub enum UiRequest {
     /// A web address in a chat line was clicked: the player is asked first, and only a yes hands
     /// it to the host to open ([`crate::chat::links`]).
     ChatLinkClicked(String),
+    /// A button that names its site (a server's website, signed in) opens this `https` address
+    /// at once, without the link question: the address carries a single-use code that expires
+    /// within a minute, so it is never shown.
+    OpenWebsite(String),
+    /// One of DreamWeave's own messages (`0x4457xxxx`), its opcode first: its quest tracker's
+    /// subscription and requests. Sent only while the world is DreamWeave.
+    DreamWeaveMessage(Vec<u8>),
     /// The player opened (`true`) or closed (`false`) character creation: the one game phase a UI
     /// enters by asking (`crate::pregame::GamePhase::CharacterCreation`).
     CharacterCreation(bool),
@@ -864,6 +885,13 @@ pub enum UiRequest {
     /// answered within milliseconds by `0x0020` and then `0x01C8`.
     AllegianceUpdateRequest {
         on: bool,
+    },
+
+    /// The allegiance window opening a member's branch: an allegiance-info ask (`0x027B`) by
+    /// name, whose answer fills the branch and prints nothing.
+    AllegianceBranch {
+        id: ObjectId,
+        name: String,
     },
 
     /// The allegiance panel's three confirmation dialogs: the question, before any

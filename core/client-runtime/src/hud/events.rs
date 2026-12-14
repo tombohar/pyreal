@@ -152,6 +152,26 @@ impl Hud {
                     let dids = world.apply_player_desc_qualities(&d.qualities, self.now);
                     self.player_desc_received = true;
                     self.player_desc_serial = self.player_desc_serial.wrapping_add(1);
+                    if crate::allegiance_log::enabled() {
+                        let q = world
+                            .player_qualities()
+                            .or_else(|| world.login_player_desc());
+                        crate::allegiance_log::note([format!(
+                            "0x0013 player description: int64s={:?} level={:?} rank={:?} \
+                             patron={:?} monarch={:?}",
+                            q.and_then(|q| q.int64s.as_ref()),
+                            q.map(|q| q.inq_int(25)),
+                            q.map(|q| q.inq_int(30)),
+                            q.and_then(|q| q.get(pyreal_client_model::StatKey::new(
+                                pyreal_client_model::StatType::Iid,
+                                25
+                            ))),
+                            q.and_then(|q| q.get(pyreal_client_model::StatKey::new(
+                                pyreal_client_model::StatType::Iid,
+                                26
+                            ))),
+                        )]);
+                    }
                     if crate::trace::raise() {
                         // The `Int64` table exactly as the live `0x0013`
                         // delivered it, and where it landed (the row, or the park).
@@ -524,6 +544,11 @@ impl Hud {
                     Ok(mut m) => {
                         if m.text.contains(super::ACE_GREETING) {
                             self.ace_world = true;
+                        }
+                        // Not retail's: the shard not finding a member the allegiance window
+                        // asked about in the background prints nothing.
+                        if world.allegiance_branch_not_found(&m.text, self.now.0) {
+                            return;
                         }
                         // A player-killer death broadcast carries the tag `[PKDe]`. With the
                         // hear-PK-deaths option off the line is dropped before anything else;
@@ -1003,6 +1028,10 @@ impl Hud {
                                 )
                                 .map(|c| c.body),
                             );
+                        }
+                        // Not retail's: the allegiance window's background ask prints nothing.
+                        if world.allegiance_branch_refused(m.error_type, self.now.0) {
+                            return;
                         }
                         if let Some(c) =
                             pyreal_client_contract::chat::failure::handle_failure_event_in(
@@ -2247,6 +2276,19 @@ impl Hud {
         let vital = u.key.stat_type() == pyreal_client_model::StatType::Attribute2nd;
         // `if (!obj) return 0` — no player, no row, or a public form naming somebody else.
         let outcome = world.apply_player_quality_update(&u);
+        if crate::allegiance_log::enabled() && crate::allegiance_log::logs_property(u.key) {
+            crate::allegiance_log::note([format!(
+                "property {:#06x} ({}) subject={:?} seq={} {:?}/{} value={:?} -> {:?}",
+                opcode.0,
+                opcode.name().unwrap_or("?"),
+                u.subject,
+                u.sequence,
+                u.key.stat_type(),
+                u.key.property(),
+                u.value,
+                outcome,
+            )]);
+        }
         if crate::trace::raise() && u.key.stat_type() == pyreal_client_model::StatType::Int64 {
             // `AvailableExperience` / `TotalExperience` as the live shard
             // sends them after login, and what the stat update's gate said.

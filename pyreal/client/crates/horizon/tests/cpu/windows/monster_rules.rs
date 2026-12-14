@@ -22,7 +22,7 @@ use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_primitives::ObjectId;
 
-use super::automation::{breaks_text_rules, click_rect, in_world};
+use super::common::{breaks_text_rules, click_rect, in_world};
 use crate::Harness;
 
 fn rule(name: &str, part: bool, priority: i32) -> RuleView {
@@ -77,6 +77,7 @@ fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
     let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
     let options = HorizonOptions {
         colour_scheme: scheme,
+        rynthsuite: true,
         ..HorizonOptions::default()
     };
     let h = Harness {
@@ -211,7 +212,6 @@ fn the_rynthai_windows_monsters_control_opens_it() {
             .expect("the Monsters launcher");
     click_rect(&mut h, &state, launcher);
     assert!(h.ui.windows.is_open(WindowId::Monsters));
-    assert!(!h.ui.windows.is_open(WindowId::Automation));
 }
 
 #[test]
@@ -229,7 +229,6 @@ fn the_table_lists_the_default_row_and_the_monsters_met_in_sight_or_with_a_rule(
         "prefer",
         "add selected",
         "reset stats",
-        "tier",
         "name rules",
         "priority DEFAULT",
         "weapon DEFAULT",
@@ -244,7 +243,7 @@ fn the_table_lists_the_default_row_and_the_monsters_met_in_sight_or_with_a_rule(
     }
     // A part of a name is a name rule, and no monster.
     assert!(find(&h, "monster Olthoi").is_none());
-    for t in ["DEFAULT", "     Name rules (2)", "Tusker", "4.0"] {
+    for t in ["DEFAULT", "Name rules (2)", "Tusker", "4.0"] {
         assert!(shows(&h, t), "{t:?} is not drawn");
     }
     // Every control is big enough to hit.
@@ -471,6 +470,34 @@ fn the_detail_page_takes_a_typed_power_and_shapes_and_goes_back() {
     assert!(h.ui.windows.is_open(WindowId::Monsters));
 }
 
+/// Escape pressed for a frame, and the frame after it.
+fn escape(h: &mut Harness, state: &GameState) {
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn escape_leaves_the_detail_page_only_while_monsters_is_the_window_on_top() {
+    let state = world();
+    let mut h = opened(&state);
+    click(&mut h, &state, "monster Drudge Skulker");
+    let detail = |h: &Harness| matches!(h.ui.windows.monster_rules.page, Page::Detail(_));
+    assert!(detail(&h));
+    // A window opened over it closes first, and the page stays.
+    h.ui.windows.open(WindowId::Character, h.ui.time - 1.0);
+    h.frame(&state);
+    escape(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Character));
+    assert!(detail(&h), "the page stayed");
+    // On top again, Escape leaves the page, then closes the window.
+    escape(&mut h, &state);
+    assert_eq!(h.ui.windows.monster_rules.page, Page::List);
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+    escape(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Monsters));
+}
+
 #[test]
 fn a_name_rule_is_renamed_and_deleted_from_its_page() {
     let state = world();
@@ -494,21 +521,23 @@ fn what_pyreal_has_nothing_behind_asks_for_nothing() {
     let state = world();
     let mut h = opened(&state);
     click(&mut h, &state, "name rules");
-    // Difficulty tiers come only from a RynthCore server plugin; nothing is selected to add.
-    for c in ["tier", "add selected", "target"] {
+    // Nothing is selected to add.
+    for c in ["add selected", "target"] {
         click(&mut h, &state, c);
     }
-    // The game has no Nether vulnerability to cast.
+    assert!(find(&h, "tier").is_none(), "no difficulty tier key");
+    // The game has no Nether vulnerability to cast, so Extra vuln offers none.
     click(&mut h, &state, "monster Drudge Skulker");
     click(&mut h, &state, "Extra vuln");
-    click(&mut h, &state, "item Nether");
+    assert!(find(&h, "item Nether").is_none(), "no Nether vulnerability");
+    assert!(find(&h, "item Acid").is_some());
     h.input.keys.push(vk::ESCAPE);
     h.frame(&state);
     h.frame(&state);
-    // A monster's own rule is matched by its name.
-    for c in ["Match expression", "test"] {
-        click(&mut h, &state, c);
-    }
+    // A monster's own rule is matched by its name: it has no expression box.
+    assert!(find(&h, "Match expression").is_none());
+    assert!(find(&h, "match expression").is_none());
+    click(&mut h, &state, "test");
     assert!(asked(&mut h).is_empty());
     assert_eq!(h.ui.windows.automation.view.combat.rules, rules());
 }
@@ -672,13 +701,20 @@ fn the_default_page_sets_summons_and_the_pull_with_typed_numbers() {
     assert!(shows(&h, "Carried: Fire K'nath Essence (50)"));
     click(&mut h, &state, "summon pets");
     assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Summon(true))]);
-    assert!(shows(&h, "Summon pets: on"));
+    // Its box is ticked at once: pressed again, it turns summoning off, and once more on.
+    click(&mut h, &state, "summon pets");
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Summon(false))]);
+    click(&mut h, &state, "summon pets");
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Summon(true))]);
     type_into(&mut h, &state, "pet range", "8", vk::ENTER);
     assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Range(8))]);
     type_into(&mut h, &state, "monsters", "500", vk::ENTER);
-    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(50))]);
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(20))]);
     click(&mut h, &state, "monsters down");
-    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(49))]);
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Monsters(19))]);
+    // Pet Range goes no farther than 50 metres, as RynthAi keeps it.
+    type_into(&mut h, &state, "pet range", "80", vk::ENTER);
+    assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Range(50))]);
     click(&mut h, &state, "refill essences");
     assert_eq!(asked(&mut h), [CombatRequest::Pets(PetsAsk::Refill(false))]);
     click(&mut h, &state, "pet element");
@@ -699,7 +735,7 @@ fn the_default_page_sets_summons_and_the_pull_with_typed_numbers() {
     click(&mut h, &state, "back");
     click(&mut h, &state, "monster Tusker");
     assert!(
-        shows(&h, "A pet of Acid when 49 monsters are within 8 metres."),
+        shows(&h, "A pet of Acid when 19 monsters are within 50 metres."),
         "{:?}",
         h.ui.windows.monster_rules.texts
     );
@@ -941,8 +977,19 @@ fn draw_the_monsters_window_for_a_person_to_look_at() {
     for (scheme, name) in [
         (ColourScheme::Horizon, "horizon"),
         (ColourScheme::ThroneOfDestiny, "throne"),
+        (ColourScheme::Horizon, "custom"),
     ] {
         let (mut h, art) = harness_and_art(scheme);
+        if name == "custom" {
+            use pyreal_horizon::rynth_colours::{COLOUR_KEYS, THEME_KEY};
+            h.ui.options.rynth_colours.set(THEME_KEY, "custom");
+            for (key, colour) in COLOUR_KEYS.iter().zip([
+                "#5BD6C8", "#F0E070", "#141C24", "#0E141A", "#222E3A", "#3A4A5A", "#E6EEF4",
+                "#8A9AA8",
+            ]) {
+                h.ui.options.rynth_colours.set(key, colour);
+            }
+        }
         h.frame(&state);
         h.ui.windows.automation.view.combat = shown.clone();
         h.ui.windows
@@ -976,4 +1023,14 @@ fn draw_the_monsters_window_for_a_person_to_look_at() {
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("monsters-{name}-default.png")), &h, &art);
     }
+}
+
+#[test]
+fn a_rule_that_casts_no_spells_says_a_caster_only_debuffs_it() {
+    let mut r = rule("Olthoi", true, 5);
+    assert!(model::casts_line(&r).starts_with("With no shape chosen, bolts go"));
+    r.spells = false;
+    let line = model::casts_line(&r);
+    assert!(line.contains("only debuffs"), "{line}");
+    assert_eq!(breaks_text_rules(&line), None, "{line}");
 }

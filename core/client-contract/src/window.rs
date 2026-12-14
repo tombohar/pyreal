@@ -9,6 +9,9 @@
 //! `pyreal_client_contract::window::WindowHandles` and `pyreal_client_contract::window_proc::{Rect, ScreenMetrics}`
 //! are `pub use`s of what is here.
 
+use std::sync::Arc;
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 pub use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 /// The two handles a window contributes: enough for `ash-window` to make a surface on any of the
@@ -33,14 +36,31 @@ pub struct PopoutRequest {
     /// The player took hold of the title bar the interface draws in it, in this frame: the
     /// window system is to move the window with the pointer until the button comes up.
     pub moving: bool,
+    /// How far the window is to move this frame, right and down, in its own pixels: what it
+    /// shows grew or shrank on its left or top, and the rest stays where it stood on the desktop.
+    pub shift: (i32, i32),
+}
+
+/// A window a drawing surface can be made on and then holds: shared, so the window lasts as long
+/// as its surface does, and making the surface needs no promise of the caller's.
+pub trait SurfaceWindow:
+    HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync
+{
+}
+
+impl<T: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + ?Sized> SurfaceWindow
+    for T
+{
 }
 
 /// A popped-out window as the window host has it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PopoutWindow {
     /// [`PopoutRequest::id`].
     pub id: u32,
     pub handles: WindowHandles,
+    /// The window itself, for its drawing surface.
+    pub target: Arc<dyn SurfaceWindow>,
     /// Its client size, in pixels: the size its picture is drawn at, and what its pointer is
     /// counted in.
     pub size: (u32, u32),

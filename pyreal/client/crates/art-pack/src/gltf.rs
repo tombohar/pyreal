@@ -13,6 +13,7 @@
 //! stands upright.
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+use pyreal_assets::art_pack::Mirror;
 use pyreal_primitives::DataId;
 use serde_json::Value;
 
@@ -66,6 +67,19 @@ pub struct Material {
     pub retail: Option<RetailSurface>,
     /// A liquid that moves (`extras.brew`).
     pub brew: Option<Brew>,
+    /// A glow that blinks (`extras.blink`).
+    pub blink: Option<Blink>,
+    /// Still water, drawn as a fountain's basin is (`extras.pool`).
+    pub pool: bool,
+    /// The height picture its relief is drawn from, height in red (`extras.height`, a texture
+    /// reference as glTF's own).
+    pub height_image: Option<String>,
+    /// Laid over a surface where its vertices' colour alpha says, its highest first
+    /// (`extras.coverage`).
+    pub coverage: bool,
+    /// A mirror of what stands round it (`extras.mirror`, `"tinted"` or `"plain"`), blurred by its
+    /// roughness; a perfect mirror where its material names no `roughnessFactor`.
+    pub mirror: Option<Mirror>,
 }
 
 /// A liquid that moves (a material's `extras.brew`): how fast its picture swirls, how hard it
@@ -76,6 +90,26 @@ pub struct Brew {
     pub swirl: f32,
     pub boil: f32,
     pub rainbow: f32,
+}
+
+/// A glow that blinks (a material's `extras.blink`), as a sign's bulbs do: the seconds of one blink,
+/// where in it this material starts (0 to 1, so bulbs a third apart chase), and the share of it lit.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Blink {
+    pub period: f32,
+    pub phase: f32,
+    pub on: f32,
+}
+
+/// The blink a material's `extras` name, if any: none quicker than a tenth of a second.
+fn blink_of(extras: Option<&Value>) -> Option<Blink> {
+    let b = extras?.get("blink")?;
+    let period = num(b, "period", 1.0);
+    (period >= 0.1).then(|| Blink {
+        period: period.min(60.0),
+        phase: num(b, "phase", 0.0).rem_euclid(1.0),
+        on: num(b, "on", 0.5).clamp(0.05, 0.95),
+    })
 }
 
 /// The brew a material's `extras` name, if any.
@@ -95,11 +129,13 @@ fn brew_of(extras: Option<&Value>) -> Option<Brew> {
 
 /// A body's primitive drawn with its setup's own retail surface, so it keeps the object's colour
 /// or picture: the surface at `surface` on the part at `part` (`extras.retail_surface`,
-/// `extras.retail_part`), made of what [`Self::matter`] says.
+/// `extras.retail_part`), or any retail surface by its id (`extras.retail_surface_id`, "0x08..."),
+/// made of what [`Self::matter`] says.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetailSurface {
     pub part: u16,
     pub surface: u16,
+    pub id: Option<u32>,
     pub matter: SkinMatter,
 }
 
@@ -148,7 +184,18 @@ fn retail_of(extras: Option<&Value>) -> Option<RetailSurface> {
             .and_then(Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
     };
-    let surface = index("retail_surface")?;
+    let id = e
+        .get("retail_surface_id")
+        .and_then(Value::as_str)
+        .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        .filter(|v| v >> 24 == 0x08);
+    let surface = match index("retail_surface") {
+        Some(s) => s,
+        None => {
+            id?;
+            0
+        }
+    };
     let share = |key: &str| {
         e.get(key)
             .and_then(Value::as_f64)
@@ -162,6 +209,7 @@ fn retail_of(extras: Option<&Value>) -> Option<RetailSurface> {
     Some(RetailSurface {
         part: index("retail_part").unwrap_or(0),
         surface,
+        id,
         matter: SkinMatter::of(
             share,
             e.get("solid").and_then(Value::as_bool).unwrap_or(false),
@@ -204,6 +252,11 @@ impl Default for Material {
             emissive: 0.0,
             retail: None,
             brew: None,
+            blink: None,
+            pool: false,
+            height_image: None,
+            coverage: false,
+            mirror: None,
         }
     }
 }
@@ -249,6 +302,72 @@ pub fn beside(at: &str, uri: &str) -> Result<String, Refusal> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// A fountain's own water (`extras.fountain` on the glTF document): where its streams leave
+/// and how fast, and the level water they fall into. Model space, height up, metres.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fountain {
+    /// Each spout: where its stream leaves and the stream's speed there.
+    pub spouts: Vec<(Vec3, Vec3)>,
+    /// Each basin's water: its corners' least and greatest across, and its height.
+    pub pools: Vec<(Vec2, Vec2, f32)>,
+    /// The colour its streams lean toward, linear red, green and blue, 0 to 1; none for clear.
+    pub tint: Option<Vec3>,
+}
+
+/// The fountain the glTF text `json` names (`extras.fountain`), its numbers in glTF's axes:
+/// `spouts` as `[x, y, z, vx, vy, vz]`, `pools` as `[x0, z0, x1, z1, y]` and `tint` as `[r, g, b]`;
+/// none when it names none or nothing that reads.
+#[must_use]
+pub fn fountain(json: &[u8]) -> Option<Fountain> {
+    let doc: Value = serde_json::from_slice(json).ok()?;
+    let f = doc.get("extras")?.get("fountain")?;
+    let rows = |key: &str, n: usize| -> Vec<Vec<f32>> {
+        f.get(key)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|r| {
+                #[allow(clippy::cast_possible_truncation)] // metres
+                let r: Vec<f32> = r
+                    .as_array()?
+                    .iter()
+                    .filter_map(|x| x.as_f64().map(|x| x as f32))
+                    .collect();
+                (r.len() == n && r.iter().all(|x| x.is_finite())).then_some(r)
+            })
+            .collect()
+    };
+    let spouts: Vec<(Vec3, Vec3)> = rows("spouts", 6)
+        .into_iter()
+        .map(|r| {
+            (
+                upright(Vec3::new(r[0], r[1], r[2])),
+                upright(Vec3::new(r[3], r[4], r[5])),
+            )
+        })
+        .collect();
+    let pools: Vec<(Vec2, Vec2, f32)> = rows("pools", 5)
+        .into_iter()
+        .map(|r| {
+            let (a, b) = (
+                upright(Vec3::new(r[0], 0.0, r[1])),
+                upright(Vec3::new(r[2], 0.0, r[3])),
+            );
+            (
+                a.truncate().min(b.truncate()),
+                a.truncate().max(b.truncate()),
+                r[4],
+            )
+        })
+        .collect();
+    let tint = floats::<3>(f, "tint").map(|c| Vec3::from(c).clamp(Vec3::ZERO, Vec3::ONE));
+    (!spouts.is_empty() || !pools.is_empty()).then_some(Fountain {
+        spouts,
+        pools,
+        tint,
+    })
 }
 
 /// The world's axes from glTF's: height from the second axis onto the third.
@@ -479,6 +598,13 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
     let pbr_v = pbr.unwrap_or(&empty);
     let normal = m.get("normalTexture");
     let occlusion = m.get("occlusionTexture");
+    let mirror = mirror_of(m.get("extras")).map_err(|e| format!("{at}: material {i}: {e}"))?;
+    // A mirror is smooth where it names no roughness.
+    let rough = if mirror.is_some() {
+        pyreal_assets::art_pack::MIRROR_ROUGHNESS
+    } else {
+        1.0
+    };
     Ok(Material {
         base_color: floats::<4>(pbr_v, "baseColorFactor").unwrap_or([1.0; 4]),
         base_color_image: picture(doc, at, pbr_v.get("baseColorTexture"))?,
@@ -486,7 +612,7 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         normal_scale: normal.map_or(1.0, |n| num(n, "scale", 1.0)),
         metal_rough_image: picture(doc, at, pbr_v.get("metallicRoughnessTexture"))?,
         metallic: num(pbr_v, "metallicFactor", 1.0),
-        roughness: num(pbr_v, "roughnessFactor", 1.0),
+        roughness: num(pbr_v, "roughnessFactor", rough),
         occlusion_image: picture(doc, at, occlusion)?,
         occlusion_strength: occlusion.map_or(1.0, |o| num(o, "strength", 1.0)),
         alpha_cutoff: match m.get("alphaMode").and_then(Value::as_str) {
@@ -502,7 +628,29 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         }),
         retail: retail_of(m.get("extras")),
         brew: brew_of(m.get("extras")),
+        blink: blink_of(m.get("extras")),
+        pool: m
+            .get("extras")
+            .and_then(|e| e.get("pool"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        height_image: picture(doc, at, m.get("extras").and_then(|e| e.get("height")))?,
+        coverage: m
+            .get("extras")
+            .and_then(|e| e.get("coverage"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        mirror,
     })
+}
+
+/// The mirror a material's `extras` make it, if any.
+fn mirror_of(extras: Option<&Value>) -> Result<Option<Mirror>, Refusal> {
+    match extras.and_then(|e| e.get("mirror")) {
+        None => Ok(None),
+        Some(Value::String(w)) => Mirror::of(w).map(Some),
+        Some(v) => Err(format!("mirror {v} is not \"tinted\" or \"plain\"")),
+    }
 }
 
 /// Tangents for triangles whose model carries none: each vertex's direction of growing first
@@ -1352,6 +1500,125 @@ mod tests {
             })
         );
         assert_eq!(brew(2), None);
+    }
+
+    /// A material's `extras.blink` makes its glow blink, its phase wrapped into one blink and its lit
+    /// share held to its range; a blink under a tenth of a second blinks not at all.
+    #[test]
+    fn a_blink_wraps_its_phase_and_holds_its_lit_share() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"blink": {"period": 0.9, "phase": 1.25, "on": 0.5}}},
+            {"extras": {"blink": {"period": 120.0, "on": 1.0}}},
+            {"extras": {"blink": {"period": 0.05}}},
+            {"extras": {"gloss": 0.5}}
+        ]});
+        let blink = |i| material(&doc, "m.gltf", Some(i)).expect("reads").blink;
+        assert_eq!(
+            blink(0),
+            Some(Blink {
+                period: 0.9,
+                phase: 0.25,
+                on: 0.5
+            })
+        );
+        assert_eq!(
+            blink(1),
+            Some(Blink {
+                period: 60.0,
+                phase: 0.0,
+                on: 0.95
+            })
+        );
+        assert_eq!((blink(2), blink(3)), (None, None));
+    }
+
+    /// A material's `extras.pool` makes it still water; any other material is not.
+    /// A document's `extras.fountain` gives its spouts and its basins' water in the world's axes;
+    /// rows that do not read are left out, and a document with none has no fountain.
+    #[test]
+    fn a_document_may_name_its_fountains_spouts_and_water() {
+        let json = br#"{"extras": {"fountain": {
+            "spouts": [[0.1, 1.3, -0.9, 0.0, 0.2, -0.5], [1, 2]],
+            "pools": [[-1.0, -1.0, 1.0, 1.0, 0.6]],
+            "tint": [0.2, 0.9, 1.4]
+        }}}"#;
+        let f = fountain(json).expect("a fountain");
+        assert_eq!(f.tint, Some(Vec3::new(0.2, 0.9, 1.0)));
+        assert_eq!(
+            f.spouts,
+            vec![(Vec3::new(0.1, 0.9, 1.3), Vec3::new(0.0, 0.5, 0.2))]
+        );
+        assert_eq!(
+            f.pools,
+            vec![(Vec2::new(-1.0, -1.0), Vec2::new(1.0, 1.0), 0.6)]
+        );
+        assert_eq!(fountain(br#"{"extras": {}}"#), None);
+    }
+
+    #[test]
+    fn a_material_may_be_still_water() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"pool": true}},
+            {"extras": {"pool": false}},
+            {}
+        ]});
+        let pool = |i| material(&doc, "m.gltf", Some(i)).expect("reads").pool;
+        assert_eq!((pool(0), pool(1), pool(2)), (true, false, false));
+    }
+
+    /// A material's `extras.coverage` lays it over a surface by its vertices' alpha, and its
+    /// `extras.height` names its height picture as a texture reference does.
+    #[test]
+    fn a_material_may_be_an_overlay_with_a_height_picture() {
+        let doc = serde_json::json!({
+            "materials": [{"extras": {"coverage": true, "height": {"index": 0}}}, {}],
+            "textures": [{"source": 0}],
+            "images": [{"uri": "moss_height.png"}]
+        });
+        let overlay = material(&doc, "cells/m.gltf", Some(0)).expect("reads");
+        assert!(overlay.coverage);
+        assert!(overlay
+            .height_image
+            .is_some_and(|p| p.ends_with("moss_height.png")));
+        let plain = material(&doc, "cells/m.gltf", Some(1)).expect("reads");
+        assert!(!plain.coverage && plain.height_image.is_none());
+    }
+
+    #[test]
+    fn a_mirror_material_is_smooth_unless_it_names_its_roughness() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"mirror": "tinted"}},
+            {"pbrMetallicRoughness": {"roughnessFactor": 0.4}, "extras": {"mirror": "plain"}},
+            {},
+            {"extras": {"mirror": "gold"}}
+        ]});
+        let gold = material(&doc, "m.gltf", Some(0)).expect("reads");
+        assert_eq!(gold.mirror, Some(Mirror::Tinted));
+        assert!((gold.roughness - pyreal_assets::art_pack::MIRROR_ROUGHNESS).abs() < 1e-6);
+        let brushed = material(&doc, "m.gltf", Some(1)).expect("reads");
+        assert_eq!(brushed.mirror, Some(Mirror::Plain));
+        assert!((brushed.roughness - 0.4).abs() < 1e-6);
+        let plain = material(&doc, "m.gltf", Some(2)).expect("reads");
+        assert_eq!((plain.mirror, plain.roughness), (None, 1.0));
+        assert!(material(&doc, "m.gltf", Some(3)).is_err());
+    }
+
+    #[test]
+    fn a_material_may_name_any_retail_surface_by_its_id() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"retail_surface_id": "0x080003F9"}},
+            {"extras": {"retail_surface_id": "0x05002737"}}
+        ]});
+        let hive = material(&doc, "m.gltf", Some(0))
+            .expect("reads")
+            .retail
+            .expect("retail");
+        assert_eq!(hive.id, Some(0x0800_03F9));
+        assert_eq!(
+            material(&doc, "m.gltf", Some(1)).expect("reads").retail,
+            None,
+            "a picture is no surface"
+        );
     }
 
     #[test]

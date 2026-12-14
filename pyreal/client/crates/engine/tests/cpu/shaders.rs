@@ -47,6 +47,7 @@ fn every_module_validates() {
     validate("whole picture", whole);
     validate("preview", &pyreal_engine::preview::source());
     validate("preview fire", &pyreal_engine::preview::fire_source());
+    validate("preview crown", &pyreal_engine::preview::crown_source());
     validate("air froxels", &source::air_froxels());
     validate("air apply", &source::air_apply());
     validate("precipitation", &source::precipitation());
@@ -177,6 +178,9 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
         heading: 1.5,
         next: true,
         joined: false,
+        draped: false,
+        ring_weight: 0.0,
+        trail_weight: 0.0,
     };
     assert!(marks.push(jump));
     assert!(marks.push(NavMarkDraw {
@@ -185,22 +189,102 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
         glyph: nav_glyph::PORTAL,
         ..jump
     }));
+    assert!(marks.push(NavMarkDraw {
+        joined: true,
+        draped: true,
+        next: false,
+        glyph: nav_glyph::POINT,
+        ..jump
+    }));
     let (count, places, styles) = marks.frame_rows(glam::Vec3::new(3.0, 0.0, 5.0), fov, 1080);
-    assert_eq!(count[0], 2);
+    assert_eq!(count[0], 3);
     assert_eq!(places[0], [3.0, 4.0, 5.0, 1.0]);
     assert_eq!(
         styles[0],
         [0xFF00_FF00, nav_glyph::JUMP | 0x100, 1.5f32.to_bits(), 0]
     );
     assert_eq!(styles[1][1], nav_glyph::PORTAL | 0x200);
-    assert_eq!(places[2], [0.0; 4], "nothing past those laid");
+    assert_eq!(styles[2][1], nav_glyph::POINT | 0x200 | 0x400);
+    assert_eq!(places[3], [0.0; 4], "nothing past those laid");
     while marks.push(jump) {}
     assert_eq!(marks.laid().len(), NAV_MARKS);
     marks.clear();
     assert!(marks.laid().is_empty());
     assert!(source::tonemap().contains(&format!("const NAV_MARKS: u32 = {NAV_MARKS}u;")));
+    assert!(source::tonemap().contains("const NAV_DRAPED: u32 = 0x400u;"));
     assert!(source::gbuffer().contains(&format!("nav: array<vec4<f32>, {NAV_MARKS}>")));
     assert!(source::gbuffer().contains(&format!("nav_style: array<vec4<u32>, {NAV_MARKS}>")));
+}
+
+/// The cover's plants, the grass, its flowers and stones carry the ids bit the navigation marks
+/// show through, and the lighting looks the cover's material up without it.
+#[test]
+fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
+    let draw = source::cover_draw();
+    let id = |name: &str| -> u32 {
+        let key = format!("const {name}: u32 = 0x");
+        let at = draw.find(&key).expect(name) + key.len();
+        u32::from_str_radix(&draw[at..at + 8], 16).expect(name)
+    };
+    let growth = id("ID_GROWTH");
+    for name in ["BLADE_ID", "FLOWER_ID", "STONE_ID"] {
+        assert_ne!(id(name) & growth, 0, "{name} lacks the bit");
+    }
+    let at = draw.find("fn fs_cover(").expect("the cover's plants");
+    let body = &draw[at..at + draw[at..].find("\n}").expect("its end")];
+    assert!(
+        body.contains("g.id |= ID_GROWTH;"),
+        "the cover's plants lack the bit"
+    );
+    let lighting = source::lighting();
+    assert_eq!(
+        lighting
+            .matches("materials[textureLoad(g_ids, px, 0).r]")
+            .count(),
+        0
+    );
+    assert_eq!(
+        lighting
+            .matches("materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH]")
+            .count(),
+        4
+    );
+    assert!(source::tonemap().contains("(textureLoad(t_ids, px, 0).r & ID_GROWTH) != 0u"));
+}
+
+/// The land's passability fills the frame rows the tone map reads: its grid's place, its colours
+/// and rim, and each cell's word as the shader takes it apart.
+#[test]
+fn the_land_shade_fills_the_frame_rows_the_tone_map_reads() {
+    use pyreal_engine::renderer::{land_cell, land_kind, LandShade, LAND_SIDE};
+    let off = LandShade::default();
+    assert_eq!(off.frame_rows().0[2], 0.0, "off draws nothing");
+    let mut shade = LandShade {
+        origin: glam::Vec2::new(-24.0, 48.0),
+        colours: [0x6020_FF20, 0, 0x6020_20FF, 0x60FF_6000],
+        outline: 0.8,
+        on: true,
+        ..LandShade::default()
+    };
+    let word = land_cell(true, [land_kind::STEEP, land_kind::FLOOR], [0b101, 0b010]);
+    assert_eq!(word, 1 | 3 << 1 | 1 << 4 | 0b101 << 7 | 0b010 << 10);
+    shade.cells[5 * LAND_SIDE + 6] = word;
+    let (place, colours, cells) = shade.frame_rows();
+    #[allow(clippy::cast_precision_loss)]
+    let side = LAND_SIDE as f32;
+    assert_eq!(place, [-24.0, 48.0, 24.0, side]);
+    assert_eq!(colours[2], 0x6020_20FF);
+    assert_eq!(f32::from_bits(colours[4]), 0.8);
+    let i = 5 * LAND_SIDE + 6;
+    assert_eq!(cells[i / 4][i % 4], word);
+    let tonemap = source::tonemap();
+    assert!(tonemap.contains("let kind = (word >> (1u + 3u * t)) & 7u;"));
+    assert!(tonemap.contains("let walls = (word >> (7u + 3u * t)) & 7u;"));
+    assert!(tonemap.contains(&format!("const LAND_STEEP: u32 = {}u;", land_kind::STEEP)));
+    assert!(source::gbuffer().contains(&format!(
+        "passing_cells: array<vec4<u32>, {}>",
+        LAND_SIDE * LAND_SIDE / 4
+    )));
 }
 
 /// The object shader reads a brew as `MaterialRecord::brews` does, so a face is never one.
@@ -208,4 +292,26 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
 fn the_shader_never_brews_a_face() {
     assert!(source::gbuffer()
         .contains("(m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u"));
+}
+
+/// `shade`'s kinds (a baked shade from 0, a ground's copy from 2, a flipped copy from 4, an
+/// overlay from 6) are told apart mid-gap, so a bare overlay interpolated a hair under 6 stays bare.
+#[test]
+fn the_shade_kinds_are_told_apart_mid_gap() {
+    let g = source::gbuffer();
+    for c in [
+        "SHADE_COPY: f32 = 1.5",
+        "SHADE_FLIP: f32 = 3.5",
+        "SHADE_OVERLAY: f32 = 5.5",
+    ] {
+        assert!(g.contains(&format!("const {c};")), "{c}");
+    }
+    for edge in [
+        "shade >= 2.0",
+        "shade >= 4.0",
+        "shade >= 6.0",
+        "shade < 2.0",
+    ] {
+        assert!(!g.contains(edge), "{edge}");
+    }
 }

@@ -112,7 +112,11 @@ fn each_request_reaches_the_engine_exactly_once() {
     ask(&mut run, Ask::Panic);
     run.advance(5.0);
     assert_eq!(
-        count(&mut run, LineKind::Note, "Auto-Buff was turned on."),
+        count(
+            &mut run,
+            LineKind::Note,
+            "Auto-Buff was turned on, with Auto-Heal."
+        ),
         2
     );
     assert_eq!(count(&mut run, LineKind::Stop, "Paused by you."), 1);
@@ -179,7 +183,7 @@ fn a_player_who_attacks_casts_or_turns_the_camera_standing_still_takes_no_contro
 }
 
 #[test]
-fn a_player_who_keeps_moving_keeps_the_hold_until_ten_seconds_after_stopping() {
+fn a_player_who_keeps_moving_keeps_the_hold_until_three_seconds_after_stopping() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
@@ -192,9 +196,10 @@ fn a_player_who_keeps_moving_keeps_the_hold_until_ten_seconds_after_stopping() {
         assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
     }
     assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    // RynthAi holds at most 3 seconds for each ask of the player's turn (PlayerHoldMaxMs).
     run.player_keeps_moving(false);
-    run.advance(9.0);
-    assert!(casts(&run).is_empty(), "9 s after: {:?}", run.sent());
+    run.advance(2.5);
+    assert!(casts(&run).is_empty(), "2.5 s after: {:?}", run.sent());
     run.advance(4.0);
     assert!(!casts(&run).is_empty());
 }
@@ -217,7 +222,10 @@ fn a_second_login_opens_the_log_for_the_new_character() {
     run.advance(1.0);
     let alba = dir.path().join("automation").join("Alba.log");
     let text = std::fs::read_to_string(&alba).expect("Alba's log");
-    assert!(text.contains("Auto-Buff was turned on."), "{text}");
+    assert!(
+        text.contains("Auto-Buff was turned on, with Auto-Heal."),
+        "{text}"
+    );
     run.log_off();
     run.advance(1.0);
     assert!(
@@ -237,7 +245,7 @@ fn a_second_login_opens_the_log_for_the_new_character() {
     run.advance(1.0);
     let bryn = std::fs::read_to_string(dir.path().join("automation").join("Bryn.log"))
         .expect("Bryn's log");
-    assert!(bryn.contains("Auto-Buff was turned on."));
+    assert!(bryn.contains("Auto-Buff was turned on, with Auto-Heal."));
     let alba_after = std::fs::read_to_string(&alba).expect("Alba's log");
     assert_eq!(alba_after, text, "nothing of Bryn's in Alba's log");
     dir.cleanup().expect("cleaned up");
@@ -279,14 +287,8 @@ fn the_gate_refuses_auto_buff_then_allows_it_then_at_the_keyboard_waits_while_th
     run.advance(70.0);
     let before = casts(&run).len();
     let status = run.host().automation().expect("engine").status();
+    // Auto-Heal came with Auto-Buff and the world lets it run, so the line is Auto-Heal's.
     assert!(status.feature(BotFeature::SelfBuff).expect("row").away);
-    assert!(
-        status
-            .line
-            .starts_with("Paused until you are back at the keyboard."),
-        "{}",
-        status.line
-    );
     run.advance(30.0);
     assert_eq!(casts(&run).len(), before, "nothing cast while away");
     run.host().note_automation_input(InputKind::Other);
@@ -313,9 +315,11 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
                 container: Some(SCRIPTED_PLAYER),
                 ints: vec![(107, 5000)],
                 value: 10,
-                // Used from the pack on a wielded item.
-                useability: Some(0x0008 | (0x0004 << 16)),
-                target_type: Some(item_type::REDIRECTABLE_ITEM_ENCHANTMENT_TARGET),
+                // Used from the pack on oneself or on an item in the pack, as a retail stone is.
+                useability: Some(0x0008 | ((0x0002 | 0x0008) << 16)),
+                target_type: Some(
+                    item_type::REDIRECTABLE_ITEM_ENCHANTMENT_TARGET | item_type::CREATURE,
+                ),
                 ..ScriptedObject::default()
             },
         ],
@@ -332,8 +336,8 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
         .unwrap_or_else(|| panic!("the wand's mana read: {sent:?}"));
     let refill = sent
         .iter()
-        .position(|s| *s == format!("use_with_target {CHARGE:#x} {WAND:#x}"))
-        .unwrap_or_else(|| panic!("the wand refilled from the charge: {sent:?}"));
+        .position(|s| *s == format!("use_with_target {CHARGE:#x} {SCRIPTED_PLAYER:#x}"))
+        .unwrap_or_else(|| panic!("the charge used on the character: {sent:?}"));
     assert!(read < refill);
     // The scripted wand's mana does not rise: the charge is set aside after one refill, and the
     // row says no source is left.
@@ -351,7 +355,8 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
     let row = status.feature(BotFeature::SelfBuff).expect("row");
     assert!(
         row.report.notes.contains(
-            &"Bone Wand is low on mana and no Mana Charge or Mana Stone is in the pack.".to_owned()
+            &"Bone Wand is low on mana and no charged mana stone or Mana Charge is in the pack."
+                .to_owned()
         ),
         "{:?}",
         row.report.notes
@@ -398,8 +403,8 @@ fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
         .contains(&"Auto-Buff: casting Impenetrability I on Chainmail Coat.".to_owned()));
 }
 
-/// Low-Power Mode follows the running engine as the shell does each frame: with the Automation
-/// window's switch ticked and the window in the background it turns on once Auto-Buff runs, at a
+/// Low-Power Mode follows the running engine as the shell does each frame: with RynthSuite's
+/// Low-Power Background Mode on and the window in the background it turns on once Auto-Buff runs, at a
 /// buff bot's rate, and goes off when the window is active again, when Stop All ends the run, or
 /// with the switch unticked. The keep-awake hold is taken while Auto-Buff runs, paused too, and
 /// given back the moment it stops.
@@ -431,9 +436,9 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
         run.advance(1.0);
         now += 1.0;
         let status = run.host().automation().expect("engine").status();
-        let (r, unwatched) = running(&status);
+        let r = running(&status);
         kept.follow(r.any(), now);
-        lp.set_automatic(switch && unwatched, r);
+        lp.set_automatic(switch, r);
         let change = lp.follow(active, now);
         (change, lp.tick_ms(), lp.showing())
     };
@@ -633,7 +638,7 @@ fn impenetrability_on_the_coat_is_read_first_and_never_cast_over_a_stronger_one(
 }
 
 #[test]
-fn turning_automations_off_stops_the_run_and_a_hotkey_or_button_then_starts_nothing() {
+fn turning_rynthsuite_off_stops_the_run_and_a_hotkey_or_button_then_starts_nothing() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
@@ -641,7 +646,7 @@ fn turning_automations_off_stops_the_run_and_a_hotkey_or_button_then_starts_noth
     assert!(run.host().automation().expect("engine").engine.any_on());
     run.host().set_automations_allowed(false);
     run.advance(2.0);
-    let sentence = "Stopped because Automations was turned off.";
+    let sentence = "Stopped because RynthSuite was turned off.";
     assert_eq!(count(&mut run, LineKind::Stop, sentence), 1);
     assert!(!run.host().automation().expect("engine").engine.any_on());
     // A key or a Command Button asks the same switch; the engine refuses it.

@@ -7,14 +7,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use pyreal_automation::{
-    Bag, Combine, Container, Inventory, Judgement, LootSettings, Mark, NeverSell, Pack, Restock,
-    SellSettings, Shop, Source, Thing, Vendor, Verdict, Ware,
+    Bag, Combine, Container, GroundObject, Inventory, ItemExtra, Judgement, Mark, NeverSell, Pack,
+    RynthSettings, Shop, Source, Thing, Vendor, Verdict, Ware,
 };
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_primitives::{ObjectId, Position};
 use pyreal_rules::weenie::{bitfield, item_type};
 
-use crate::loot::{LootAction, Profile};
+use crate::loot::{Decided, LootAction, Profile};
 
 /// The most items the loot profile judges in one frame.
 pub const JUDGE_PER_FRAME: usize = 8;
@@ -42,6 +42,18 @@ const CORPSE_OF: &str = "Corpse of ";
 const BF_DOOR: u32 = 0x0000_1000;
 /// Boolean property 3, `Locked`, which a chest's appraisal carries.
 const LOCKED: u32 = 3;
+/// Int property 17, a rare's number, which its appraisal carries.
+const RARE_ID: u32 = 17;
+/// The icon underlay of a rare, without the picture table's number.
+const RARE_UNDERLAY: u32 = 0x5B0C;
+/// Int property 107, `ItemCurMana`, which an item's appraisal carries.
+const ITEM_CUR_MANA: u32 = 107;
+/// The effect a magical item shows.
+const EFFECT_MAGICAL: u32 = 0x0000_0001;
+/// The most rules that came close which "why" lists.
+const NEAR_LINES: usize = 6;
+/// How far off a thing on the ground is looked at, metres.
+const GROUND_RANGE: f32 = 80.0;
 /// String property 16, the long description, where a corpse names its killer.
 const LONG_DESC: u32 = 16;
 /// What a corpse's description says when it generated a rare.
@@ -92,9 +104,13 @@ pub fn action_words(a: LootAction) -> String {
 pub struct Looting {
     profile: Option<(String, Profile)>,
     profile_error: Option<String>,
+    /// The names on the Items window's weapons and items lists.
+    listed: Vec<String>,
     verdicts: HashMap<ObjectId, (Stamp, Judgement)>,
     /// The player's marks by item id, from the interface.
     marks: BTreeMap<u32, Mark>,
+    /// Loot Items Marked Keep: a carried item's Keep mark also marks items like it.
+    like_kept: bool,
     /// Deaths by the creature's id, each waiting for its corpse.
     deaths: BTreeMap<ObjectId, Death>,
     /// Each corpse's source as its death told it, decided when it is first seen.
@@ -132,10 +148,33 @@ impl Looting {
             }
             None => {
                 self.profile = None;
-                self.profile_error =
-                    Some(format!("{name} was not found in the RynthSuite Loot folder."));
+                self.profile_error = Some(format!(
+                    "{name} was not found in the RynthSuite Loot folder."
+                ));
             }
         }
+    }
+
+    /// The same profile and marks: for Pickup with macro off, which loots while the looter
+    /// itself is off.
+    #[must_use]
+    pub fn for_pickup(&self) -> Self {
+        Self {
+            profile: self.profile.clone(),
+            profile_error: self.profile_error.clone(),
+            marks: self.marks.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The names on the Items window's weapons and items lists, which are kept.
+    pub fn set_listed(&mut self, names: Vec<String>) {
+        self.listed = names;
+    }
+
+    /// Whether a Keep mark on a carried item takes items like it (Loot Items Marked Keep).
+    pub fn set_like_kept(&mut self, on: bool) {
+        self.like_kept = on;
     }
 
     /// The profile's salvage combining, as Auto-Loot takes it.
@@ -249,9 +288,14 @@ impl Looting {
             inv.capacity = u32::try_from(cap.max(0)).unwrap_or(0);
             inv.coins = u64::try_from(q.inq_int(COIN_VALUE).max(0)).unwrap_or(0);
         }
-        // Marks on carried items also mark items of their class and name elsewhere.
+        // Marks on carried items also mark items of their class and name elsewhere: Junk always,
+        // Keep with Loot Items Marked Keep on or no profile (Keep marks only).
+        let like_kept = self.like_kept || self.profile.is_none();
         let mut by_kind: BTreeMap<(u32, String), Mark> = BTreeMap::new();
         for (id, m) in &self.marks {
+            if *m == Mark::Keep && !like_kept {
+                continue;
+            }
             if let Some(w) = world.weenie(ObjectId(*id)) {
                 by_kind.insert((w.pwd.wcid, w.pwd.name.clone()), *m);
             }
@@ -288,6 +332,14 @@ impl Looting {
         for (i, _) in view.equipment(me) {
             ids.push((*i, false));
         }
+        // The looter also judges what lies on the ground.
+        inv.ground = ground(frame, me);
+        ids.extend(
+            inv.ground
+                .iter()
+                .filter(|g| g.carried)
+                .map(|g| (ObjectId(g.id), false)),
+        );
         for (id, is_pack) in ids {
             let Some(w) = world.weenie(id) else { continue };
             let worn = w.pwd.wielder_id == Some(me);
@@ -359,19 +411,49 @@ impl Looting {
                     never_sell: never_sell(&safety, w.pwd.obj_type),
                     learn,
                     unknown_spell,
-                    viii_need,
                     key: w.pwd.obj_type & item_type::KEY != 0
                         && w.pwd.bitfield & bitfield::LOCKPICK == 0,
+                    extra: ItemExtra {
+                        listed: self
+                            .listed
+                            .iter()
+                            .any(|n| n.trim().eq_ignore_ascii_case(&w.pwd.name)),
+                        rare: safety.rare
+                            || w.pwd
+                                .icon_underlay_id
+                                .is_some_and(|u| u & 0x00FF_FFFF == RARE_UNDERLAY)
+                            || crate::reads::int(world, id, RARE_ID).is_some_and(|n| n > 0),
+                        retained: safety.retained,
+                        material: w.pwd.material_type.unwrap_or(0),
+                        workmanship: w.pwd.workmanship.unwrap_or(0.0),
+                        mana: crate::reads::int(world, id, ITEM_CUR_MANA)
+                            .and_then(|m| u32::try_from(m).ok())
+                            .unwrap_or(0),
+                        magic: w.pwd.effects.is_some_and(|e| e & EFFECT_MAGICAL != 0),
+                    },
                 },
             );
+            // The tool must be carried: one lying in an open corpse or chest is no use.
             if w.pwd.obj_type & item_type::TINKERING_TOOL != 0
-                && container != 0
+                && inv.is_pack(container)
                 && inv.salvage_tool.is_none()
             {
                 inv.salvage_tool = Some(id.0);
             }
         }
         self.verdicts.retain(|id, _| inv.items.contains_key(&id.0));
+        // What the player has on the sell list, in a trade or splitting stays where it is.
+        inv.open = open.map(|c| c.0);
+        inv.trading = world.trade.open;
+        inv.held = inv
+            .items
+            .keys()
+            .copied()
+            .filter(|id| world.trade_offered(ObjectId(*id)))
+            .chain(world.shop.sell_list.iter().map(|(id, _)| id.0))
+            .chain(world.shop.pending_sell_split.map(|p| p.placeholder.0))
+            .chain(world.trade.pending_split.map(|p| p.source.0))
+            .collect();
         self.backlog = backlog;
         self.judged = judged;
         self.look_around(frame, &mut inv, open, now);
@@ -603,7 +685,7 @@ impl Looting {
     }
 
     /// What the matcher needs of the character, the item's spells aside.
-    fn matcher_character(&self, frame: &HookFrame<'_>) -> crate::loot::Character {
+    pub(super) fn matcher_character(&self, frame: &HookFrame<'_>) -> crate::loot::Character {
         let view = frame.view;
         let mut ch = crate::loot::Character {
             level: frame
@@ -622,6 +704,19 @@ impl Looting {
             ch.main_pack_free = i64::from(cap.saturating_sub(used).max(0));
         }
         ch
+    }
+
+    /// What a profile other than Auto-Loot's (AutoTrade's) is matched with.
+    pub(super) fn matcher(&mut self, frame: &HookFrame<'_>) -> Matcher {
+        Matcher {
+            character: self.matcher_character(frame),
+            viii: self.viii_needs(frame),
+        }
+    }
+
+    /// Whether the player marked the item Keep.
+    pub(super) fn marked_keep(&self, item: ObjectId) -> bool {
+        self.marks.get(&item.0) == Some(&Mark::Keep)
     }
 
     /// The loot editor's test: what `profile` (the one being edited, not the one in use) does with
@@ -685,6 +780,7 @@ impl Looting {
                     .map(|i| (*i, name.clone())),
             );
         }
+        let decide = |c: &crate::loot::Character, id: ObjectId| profile.decide_rynth(world, c, id);
         let mut items = Vec::new();
         for (id, place) in &places {
             let Some(w) = world.weenie(*id) else { continue };
@@ -692,7 +788,7 @@ impl Looting {
                 id: id.0,
                 name: w.pwd.name.clone(),
                 place: place.clone(),
-                decided: profile.decide(world, &char_for(*id), *id),
+                decided: decide(&char_for(*id), *id),
             });
         }
         let focus = focus.and_then(|id| {
@@ -702,15 +798,150 @@ impl Looting {
                 id: id.0,
                 name: w.pwd.name.clone(),
                 appraised: world.appraisal.get(id).is_some(),
-                decided: profile.decide(world, &c, id),
+                decided: decide(&c, id),
                 reqs: profile.check(world, &c, id),
             })
         });
         (items, focus)
     }
 
-    /// The profile's verdict on `item`; for a Sell verdict, also whether it is sure and whether a
-    /// Keep rule may keep the item.
+    /// "Why wasn't this looted?": what the Rynth looter makes of `item`, and how, in lines for
+    /// the player.
+    pub(crate) fn why(
+        &mut self,
+        frame: &HookFrame<'_>,
+        settings: &RynthSettings,
+        item: ObjectId,
+    ) -> Vec<String> {
+        let world = frame.world;
+        let Some(w) = world.weenie(item) else {
+            return vec!["Select an item first.".to_owned()];
+        };
+        let appraised = world.appraisal.get(item).is_some();
+        let name = w.pwd.name.clone();
+        let mut lines = vec![format!(
+            "Why: the {name} ({}).",
+            if appraised {
+                "appraised"
+            } else {
+                "not appraised yet"
+            }
+        )];
+        if frame.view.sell_safety(item).rare
+            || w.pwd
+                .icon_underlay_id
+                .is_some_and(|u| u & 0x00FF_FFFF == RARE_UNDERLAY)
+        {
+            lines.push("It is a rare, which is always taken.".to_owned());
+            return lines;
+        }
+        // A mark on this item, or on a carried one of its kind.
+        let own = self.marks.get(&item.0).copied();
+        let like_kept = settings.loot_like_kept || self.profile.is_none();
+        let kind = || {
+            self.marks.iter().find_map(|(id, m)| {
+                (*m == Mark::Junk || like_kept)
+                    .then(|| world.weenie(ObjectId(*id)))
+                    .flatten()
+                    .filter(|o| o.pwd.wcid == w.pwd.wcid && o.pwd.name == name)
+                    .map(|_| *m)
+            })
+        };
+        let line = match own {
+            Some(Mark::Keep) => Some("You marked it Keep, so it is taken.".to_owned()),
+            Some(Mark::Junk) => Some("You marked it Junk, so it is left.".to_owned()),
+            None => kind().map(|m| match m {
+                Mark::Keep => {
+                    format!("You marked a {name} you carry Keep, so items like it are taken.")
+                }
+                Mark::Junk => {
+                    format!("You marked a {name} you carry Junk, so items like it are left.")
+                }
+            }),
+        };
+        if let Some(line) = line {
+            lines.push(line);
+            return lines;
+        }
+        let stone = settings.mana_tapping && pyreal_automation::is_mana_stone(&name);
+        if settings.rares_mode && !stone {
+            lines.push(
+                "Loot Mode is rares: only rares and needed mana stones are taken.".to_owned(),
+            );
+            return lines;
+        }
+        if settings.read_unknown_scrolls && learn_of(frame, &w.pwd).is_some() {
+            lines.push("It teaches a spell you can learn, so one copy is taken.".to_owned());
+            return lines;
+        }
+        if stone {
+            lines.push(format!(
+                "It is a mana stone: taken while you carry fewer than {}.",
+                settings.mana_stones_keep
+            ));
+            return lines;
+        }
+        let ch = self.matcher_character(frame);
+        let viii = self.viii_needs(frame);
+        let Some((file, profile)) = &self.profile else {
+            lines.push("No loot profile is loaded, so only rares and marks are taken.".to_owned());
+            return lines;
+        };
+        let mut ch = ch;
+        ch.item_spell_unknown = pyreal_client_model::inventory::scrolls::scroll_spell(&w.pwd)
+            .is_some_and(|s| world.knows_spell(s) == Some(false));
+        ch.item_learnable = learn_of(frame, &w.pwd).is_some();
+        ch.item_viii_needed = viii.get(w.pwd.name.as_str()).is_some_and(|n| *n > 0);
+        for s in crate::reads::spells(world, item) {
+            if let Some(e) = frame.view.spell(s) {
+                ch.spell_names.insert(s, e.name);
+            }
+        }
+        let why = profile.explain_rynth(world, &ch, item);
+        let named = |i: usize| {
+            format!(
+                "rule {} of {} \"{}\" ({})",
+                i + 1,
+                profile.rules.len(),
+                profile.rules[i].name,
+                action_words(profile.rules[i].action)
+            )
+        };
+        lines.push(match why.decided {
+            Decided::Rule(i) => format!("{file}: {} takes it.", named(i)),
+            Decided::Appraise => {
+                format!("{file}: a rule needs its appraisal. Appraise it and ask again.")
+            }
+            Decided::Nothing => format!("{file}: no rule matches."),
+        });
+        if settings.mana_tapping && why.decided == Decided::Nothing {
+            lines.push(format!(
+                "Mana tapping still takes it with {} mana or more and an empty stone ready.",
+                settings.mana_tap_min
+            ));
+        }
+        if let Some(i) = why.switched_off {
+            lines.push(format!(
+                "Switched off in the profile: {} would take it.",
+                named(i)
+            ));
+        }
+        if why.near.is_empty() {
+            lines.push("No rule above that came close.".to_owned());
+        } else {
+            lines.push("Rules that came close, with the first thing each wanted:".to_owned());
+            for (i, wanted) in why.near.iter().take(NEAR_LINES) {
+                lines.push(format!("{}: {wanted}", named(*i)));
+            }
+            if why.near.len() > NEAR_LINES {
+                lines.push(format!("and {} more.", why.near.len() - NEAR_LINES));
+            }
+        }
+        lines
+    }
+
+    /// The profile's verdict on `item`; for a Sell verdict, and for the Rynth looter's Salvage
+    /// verdict, also whether it is sure and whether a Keep rule may keep the item.
     fn judge(
         &self,
         frame: &HookFrame<'_>,
@@ -730,14 +961,8 @@ impl Looting {
                 ch.spell_names.insert(s, e.name);
             }
         }
-        if profile.needs_appraisal(frame.world, &ch, item) {
-            return Judgement::new(Verdict::Appraise, None);
-        }
-        let Some(rule) = profile.classify(frame.world, &ch, item) else {
-            return Judgement::new(Verdict::Leave, None);
-        };
-        let mut j = Judgement::new(verdict_of(rule.action), Some(rule.name.clone()));
-        if j.verdict == Verdict::Sell {
+        let mut j = rynth_judgement(profile, frame.world, &ch, item);
+        if matches!(j.verdict, Verdict::Sell | Verdict::Salvage) {
             let sale = profile.sale(frame.world, &ch, item);
             j.certain = sale.certain;
             j.kept_by = sale.kept_by.map(|(r, how)| pyreal_automation::KeptBy {
@@ -747,6 +972,97 @@ impl Looting {
         }
         j
     }
+}
+
+/// The character as a loot profile is matched against it, made for one item at a time.
+pub(super) struct Matcher {
+    character: crate::loot::Character,
+    viii: BTreeMap<&'static str, u32>,
+}
+
+impl Matcher {
+    pub(super) fn of(&self, frame: &HookFrame<'_>, item: ObjectId) -> crate::loot::Character {
+        let world = frame.world;
+        let mut c = self.character.clone();
+        if let Some(w) = world.weenie(item) {
+            c.item_spell_unknown = pyreal_client_model::inventory::scrolls::scroll_spell(&w.pwd)
+                .is_some_and(|s| world.knows_spell(s) == Some(false));
+            c.item_learnable = learn_of(frame, &w.pwd).is_some();
+            c.item_viii_needed = self.viii.get(w.pwd.name.as_str()).is_some_and(|n| *n > 0);
+        }
+        for s in crate::reads::spells(world, item) {
+            if let Some(e) = frame.view.spell(s) {
+                c.spell_names.insert(s, e.name);
+            }
+        }
+        c
+    }
+}
+
+/// The profile's word on `item` as the Rynth looter takes it: any rule that matches loots it,
+/// a Read rule only a scroll or a book, and the Keep # rules it counts towards are named.
+fn rynth_judgement(
+    profile: &Profile,
+    world: &pyreal_client_model::World,
+    ch: &crate::loot::Character,
+    item: ObjectId,
+) -> Judgement {
+    let mut j = match profile.decide_rynth(world, ch, item) {
+        Decided::Appraise => Judgement::new(Verdict::Appraise, None),
+        Decided::Nothing => Judgement::new(Verdict::Leave, None),
+        Decided::Rule(i) => {
+            let rule = &profile.rules[i];
+            let verdict = match rule.action {
+                LootAction::User(_) => Verdict::Keep,
+                LootAction::Read if !world.weenie(item).is_some_and(readable) => Verdict::Leave,
+                a => verdict_of(a),
+            };
+            Judgement::new(verdict, Some(rule.name.clone()))
+        }
+    };
+    j.counts_for = profile.keep_counts(world, ch, item);
+    j
+}
+
+/// What lies in the world near the character, nearest first: nothing carried or worn, and no
+/// creature, player, corpse, vendor, portal, lifestone or door.
+fn ground(frame: &HookFrame<'_>, me: ObjectId) -> Vec<GroundObject> {
+    let Some(here) = frame.places.player() else {
+        return Vec::new();
+    };
+    let mut found: Vec<GroundObject> = frame
+        .world
+        .tables
+        .weenies
+        .iter()
+        .filter_map(|(id, w)| {
+            if id == me || w.pwd.container_id.is_some() || w.pwd.wielder_id.is_some() {
+                return None;
+            }
+            let bits = w.pwd.bitfield;
+            let ty = w.pwd.obj_type;
+            if bits & (bitfield::CORPSE | bitfield::VENDOR | bitfield::PLAYER | BF_DOOR) != 0
+                || ty & (item_type::CREATURE | item_type::PORTAL | item_type::LIFESTONE) != 0
+                || w.pwd.name.is_empty()
+            {
+                return None;
+            }
+            let distance = pyreal_primitives::position::distance(&here, &frame.places.object(id)?);
+            (distance <= GROUND_RANGE).then(|| GroundObject {
+                id: id.0,
+                name: w.pwd.name.clone(),
+                distance,
+                carried: bits & bitfield::STUCK == 0 && ty & item_type::CONTAINER == 0,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
+    found
+}
+
+/// A scroll or a book, which a Read rule can mean.
+fn readable(w: &pyreal_client_model::Weenie) -> bool {
+    matches!(crate::reads::class_of(w).0, 33 | 42) || w.pwd.name.starts_with("Scroll")
 }
 
 /// The spell a scroll teaches when the character does not know it and can learn it now: its school
@@ -903,101 +1219,45 @@ pub fn position_of(p: &pyreal_automation::Place) -> Position {
     )
 }
 
-/// Auto-Loot's settings and its profile's file name, from `auto-loot.toml`: `profile`,
-/// `fellows`, `all_corpses`, `own_corpse`, `chests`, `range`, `salvage`, `combine_bags`, `tidy`,
-/// `reserve`, `learn_spells`, `keep_unlearned`, `viii_components`, `boost` and `loot_from` (my
-/// kills, fellowship or all corpses).
+/// The loot profile's file name, from `auto-loot.toml`'s `profile`, and why the file could not
+/// be read.
 #[must_use]
-pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String>) {
-    let mut s = LootSettings::default();
-    let doc: toml::Table = match text.parse() {
-        Ok(d) => d,
-        Err(e) => {
-            return (
-                s,
-                None,
-                Some(format!("auto-loot.toml could not be read: {e}")),
-            )
-        }
-    };
-    let flag = |k: &str, d: bool| doc.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
-    s.fellows = flag("fellows", s.fellows);
-    s.all_corpses = flag("all_corpses", s.all_corpses);
-    s.own_corpse = flag("own_corpse", s.own_corpse);
-    s.learn_spells = flag("learn_spells", s.learn_spells);
-    s.boost = flag("boost", s.boost);
-    s.keep_unlearned = flag("keep_unlearned", s.keep_unlearned);
-    s.viii_components = flag("viii_components", s.viii_components);
-    // Loot From, by name, over the two switches.
-    if let Some(v) = doc.get("loot_from").and_then(toml::Value::as_str) {
-        s.set_loot_from(v);
+pub fn loot_profile(text: &str) -> (Option<String>, Option<String>) {
+    match text.parse::<toml::Table>() {
+        Ok(doc) => (
+            doc.get("profile")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+            None,
+        ),
+        Err(e) => (None, Some(format!("auto-loot.toml could not be read: {e}"))),
     }
-    s.chests = flag("chests", s.chests);
-    s.salvage = flag("salvage", s.salvage);
-    s.combine_bags = flag("combine_bags", s.combine_bags);
-    s.tidy = flag("tidy", s.tidy);
-    if let Some(n) = doc.get("reserve").and_then(toml::Value::as_integer) {
-        s.reserve = u32::try_from(n.clamp(0, 10)).unwrap_or(2);
-    }
-    if let Some(r) = doc
-        .get("range")
-        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let r = r.clamp(1.0, 60.0) as f32;
-        s.range = r;
-    }
-    let profile = doc
-        .get("profile")
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned);
-    (s, profile, None)
 }
 
-/// Auto-Sell's settings, from `auto-sell.toml`: `junk`, `profile`, `free_slots`,
-/// `burden_percent`, `vendor`, and `[[restock]]` rows of `name` and `count`.
+/// The looter's settings, from `auto-loot.toml`'s `rynth_` keys. A value that does not read is
+/// said and its default kept.
 #[must_use]
-pub fn sell_settings(text: &str) -> (SellSettings, Option<String>) {
-    let mut s = SellSettings::default();
-    let doc: toml::Table = match text.parse() {
-        Ok(d) => d,
-        Err(e) => return (s, Some(format!("auto-sell.toml could not be read: {e}"))),
+pub fn rynth_settings(text: &str) -> (RynthSettings, Vec<String>) {
+    let mut s = RynthSettings::default();
+    let mut problems = Vec::new();
+    let Ok(doc) = text.parse::<toml::Table>() else {
+        return (s, problems);
     };
-    let flag = |k: &str, d: bool| doc.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
-    let int = |k: &str| doc.get(k).and_then(toml::Value::as_integer);
-    s.junk = flag("junk", s.junk);
-    s.profile = flag("profile", s.profile);
-    if let Some(n) = int("free_slots") {
-        s.free_slots = u32::try_from(n.clamp(0, 100)).unwrap_or(2);
-    }
-    if let Some(n) = int("burden_percent") {
-        s.burden_percent = u32::try_from(n.clamp(0, 300)).unwrap_or(0);
-    }
-    s.vendor = doc
-        .get("vendor")
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned);
-    if let Some(rows) = doc.get("restock").and_then(toml::Value::as_array) {
-        for r in rows.iter().filter_map(toml::Value::as_table) {
-            if let (Some(name), Some(count)) = (
-                r.get("name").and_then(toml::Value::as_str),
-                r.get("count").and_then(toml::Value::as_integer),
-            ) {
-                s.restock.push(Restock {
-                    name: name.to_owned(),
-                    count: u32::try_from(count.clamp(0, 10_000)).unwrap_or(0),
-                });
-            }
+    for key in pyreal_automation::RYNTH_KEYS {
+        let Some(v) = doc.get(key) else { continue };
+        let text = v.as_str().map_or_else(|| v.to_string(), ToOwned::to_owned);
+        if let Err(why) = s.set(key, &text) {
+            problems.push(format!("auto-loot.toml: {why}"));
         }
     }
-    (s, None)
+    (s, problems)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_chest, loot_settings, never_sell, sell_settings, verdict_of};
+    use super::{is_chest, loot_profile, never_sell, rynth_judgement, rynth_settings, verdict_of};
     use crate::loot::LootAction;
-    use pyreal_automation::{NeverSell, Restock, Verdict};
+    use pyreal_automation::{NeverSell, Verdict};
     use pyreal_client_contract::SellSafety;
     use pyreal_client_model::Weenie;
     use pyreal_primitives::ObjectId;
@@ -1114,62 +1374,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_loot_toml_names_the_profile_and_the_options_and_keeps_the_rest_by_default() {
-        let (s, profile, why) = loot_settings(
-            "profile = \"Loot.utl\"\nfellows = true\nchests = true\nrange = 35\nsalvage = false\n",
-        );
+    fn auto_loot_toml_names_the_profile() {
+        let (profile, why) = loot_profile("profile = \"Loot.utl\"\nfellows = true\n");
         assert_eq!(profile.as_deref(), Some("Loot.utl"));
         assert!(why.is_none());
-        assert!(s.fellows && s.chests && !s.salvage && s.combine_bags && s.tidy);
-        assert!((s.range - 35.0).abs() < f32::EPSILON);
-        // A range past what is sensible is held to 60 metres.
-        let (s, _, _) = loot_settings("range = 900\n");
-        assert!((s.range - 60.0).abs() < f32::EPSILON);
-        let (s, profile, why) = loot_settings("profile = [");
+        let (profile, why) = loot_profile("profile = [");
         assert!(profile.is_none() && why.is_some());
-        assert!(!s.fellows && s.salvage);
-        assert!(!s.all_corpses && s.own_corpse && s.reserve == 2 && s.learn_spells);
-        let (s, _, _) = loot_settings("all_corpses = true\nown_corpse = false\nreserve = 4\n");
-        assert!(s.all_corpses && !s.own_corpse && s.reserve == 4);
-    }
-
-    #[test]
-    fn auto_loot_toml_reads_loot_from_by_name() {
-        let from = |text: &str| {
-            let (s, _, why) = loot_settings(text);
-            assert!(why.is_none());
-            (s.fellows, s.all_corpses)
-        };
-        assert_eq!(from("loot_from = \"fellowship\"\n"), (true, false));
-        assert_eq!(from("loot_from = \"All Corpses\"\n"), (true, true));
-        assert_eq!(
-            from("fellows = true\nloot_from = \"my kills\"\n"),
-            (false, false)
-        );
-        // A name it doesn't know leaves the switches as they are.
-        assert_eq!(
-            from("fellows = true\nloot_from = \"friends\"\n"),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn auto_sell_toml_reads_its_options_and_restock_list() {
-        let (s, why) = sell_settings(
-            "junk = true\nprofile = false\nfree_slots = 5\nburden_percent = 150\nvendor = \"Agnes the Grocer\"\n[[restock]]\nname = \"Mana Charge\"\ncount = 5\n[[restock]]\nname = \"Healing Kit\"\n",
-        );
-        assert!(why.is_none());
-        assert!(s.junk && !s.profile);
-        assert_eq!((s.free_slots, s.burden_percent), (5, 150));
-        assert_eq!(s.vendor.as_deref(), Some("Agnes the Grocer"));
-        // A row with no count is left out.
-        assert_eq!(
-            s.restock,
-            [Restock {
-                name: "Mana Charge".into(),
-                count: 5
-            }]
-        );
+        assert_eq!(loot_profile(""), (None, None));
     }
 
     #[test]
@@ -1182,5 +1393,51 @@ mod tests {
         assert_eq!(verdict_of(LootAction::User(2)), Verdict::Read);
         assert_eq!(verdict_of(LootAction::KeepUpTo(4)), Verdict::KeepUpTo(4));
         assert_eq!(verdict_of(LootAction::KeepUpTo(-1)), Verdict::KeepUpTo(0));
+    }
+
+    #[test]
+    fn the_looter_is_set_from_auto_loot_toml() {
+        let (s, problems) = rynth_settings("");
+        assert!(problems.is_empty());
+        assert_eq!(s, pyreal_automation::RynthSettings::default());
+        // An older file's looter pick is passed over: there is one looter.
+        let (s, problems) = rynth_settings(
+            "looter = \"pyreal\"\nrynth_loot_from = \"all corpses\"\nrynth_boost = true\n\
+             rynth_range_max_yards = 15\nrynth_open_retry_ms = 2000\nrynth_own_corpse = 7",
+        );
+        assert_eq!(s.loot_from, pyreal_automation::LootFrom::AllCorpses);
+        assert!(s.boost && s.own_corpse);
+        assert!((s.range_max_yards - 15.0).abs() < f32::EPSILON);
+        assert_eq!(s.open_retry, std::time::Duration::from_secs(2));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn the_rynth_looter_keeps_what_a_players_own_action_matches_and_reads_only_scrolls() {
+        use pyreal_client_model::{Weenie, World};
+        use pyreal_primitives::ObjectId;
+        use pyreal_rules::weenie::item_type;
+        // A rule with no condition, by its action's code: 4 reads, 5 is the player's action 1.
+        let profile = |action: i32| {
+            crate::loot::Profile::read(&format!("UTL\r\n1\r\n1\r\nAny\r\n\r\n0;{action}\r\n"))
+                .expect("reads")
+        };
+        let mut w = World::new();
+        let id = ObjectId(5);
+        let mut it = Weenie::new(id);
+        it.pwd.name = "Opal".into();
+        it.pwd.obj_type = item_type::GEM;
+        it.valid = true;
+        w.tables.weenies.insert(id, it);
+        let ch = crate::loot::Character::default();
+        let judge = |action| rynth_judgement(&profile(action), &w, &ch, id).verdict;
+        assert_eq!(judge(5), Verdict::Keep);
+        assert_eq!(judge(4), Verdict::Leave, "a Read rule on a gem");
+        assert_eq!(judge(0), Verdict::Leave);
+        assert_eq!(
+            verdict_of(LootAction::User(1)),
+            Verdict::Read,
+            "Pyreal's own"
+        );
     }
 }

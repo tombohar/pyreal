@@ -120,6 +120,8 @@ fn run_with(
     // Started with no server, the windowed client opens to the screens before any world, as a
     // headless run does with `--front-door`; the data files are the ones last chosen there.
     cfg.front_door = !cfg.will_connect() && (cfg.front_door || !cfg.headless);
+    // The interface knows a community server by this list (RynthSuite's DreamWeave window).
+    cfg.known_servers = pyreal_plugin_host::policy_source::server_identities();
     let settings = pyreal_client::settings_dir_for(
         &cfg.preferences_file,
         pyreal_desktop::folders::default_settings_dir(
@@ -262,7 +264,6 @@ fn run_with(
         policy: cfg.plugin_policy.clone(),
         policy_source: cfg.plugin_policy_source.clone(),
         server_host: (!cfg.host.is_empty()).then(|| cfg.host.clone()),
-        claude: true,
         weakness_table: cfg.weakness_table.clone(),
     });
 
@@ -514,14 +515,11 @@ fn run_with(
     }
     // A driver reset (a Windows TDR) ends the run at its frame, and the player is told why.
     if pyreal_scene::gpu::device_lost().is_some() {
-        let mut said = String::from(
-            "The graphics card stopped responding and its driver reset it, so the game closed. \
-            Start it again to keep playing.",
+        return Err(
+            "The graphics card stopped responding and its driver reset it, so the game \
+            closed. Start it again to keep playing."
+                .to_string(),
         );
-        if pyreal_scene::gpu::reset_kept() {
-            said.push_str(" The next start plays without Global Illumination and lamp shadows.");
-        }
-        return Err(said);
     }
     Ok(())
 }

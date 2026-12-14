@@ -19,8 +19,9 @@ use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_plugin_api::BotFeature;
+use pyreal_rynthai_panel::{Popup, Unported};
 
-use super::automation::in_world;
+use super::common::in_world;
 use crate::Harness;
 
 fn harness(scheme: ColourScheme) -> Harness {
@@ -33,14 +34,17 @@ fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
     let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
     let options = HorizonOptions {
         colour_scheme: scheme,
+        rynthsuite: true,
         ..HorizonOptions::default()
     };
-    let h = Harness {
+    let mut h = Harness {
         ui: HorizonUi::new(Arc::clone(&art), options),
         list: DrawList::default(),
         input: InputFrame::default(),
         screen: (1920.0, 1080.0),
     };
+    // What isn't ported is drawn, as local and preview builds draw it.
+    h.ui.windows.rynth_unported = Unported(true);
     (h, art)
 }
 
@@ -61,6 +65,10 @@ fn running(h: &mut Harness) {
     if let Some(c) = v.features.get_mut(&BotFeature::Combat) {
         c.doing = Some("Fighting a Drudge Skulker.".into());
     }
+    v.turn = Some((
+        "auto-combat".into(),
+        Some("Fighting a Drudge Skulker.".into()),
+    ));
 }
 
 fn open(h: &mut Harness, state: &GameState) {
@@ -123,7 +131,7 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
         "key Meta (the macro rules)",
         "key Sort",
         "force rebuff",
-        "launcher Lua",
+        "launcher Monsters",
         "launcher Char",
         "report",
         "tab ranges",
@@ -137,11 +145,148 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
     }
 }
 
+/// The activity line shows the activity the controller gave the turn, as RynthAi's shows its
+/// arbiter's choice: Auto-Heal's line about its vitals is no turn, and with no turn it is Idle.
+/// The interface in the Horizon scheme with Enable RynthSuite set to `rynthsuite`.
+fn with_rynthsuite(rynthsuite: bool) -> Harness {
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let options = HorizonOptions {
+        rynthsuite,
+        ..HorizonOptions::default()
+    };
+    Harness {
+        ui: HorizonUi::new(Arc::new(Art::new(Arc::new(pieces))), options),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    }
+}
+
+#[test]
+fn the_rynthsuite_key_opens_and_shuts_the_dashboard() {
+    let state = in_world();
+    let mut h = with_rynthsuite(true);
+    h.frame(&state);
+    let key = pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0;
+    h.input.actions.push(key);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthAi), "from its key");
+    h.input.actions.push(key);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi), "and shut by it");
+    assert_eq!(
+        pyreal_horizon::ui::hud::window_key_action(WindowId::RynthAi),
+        Some(key)
+    );
+}
+
+#[test]
+fn the_rynthsuite_key_does_nothing_while_rynthsuite_is_off() {
+    let state = in_world();
+    let mut h = with_rynthsuite(false);
+    h.frame(&state);
+    h.input
+        .actions
+        .push(pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi));
+}
+
+#[test]
+fn the_key_page_lists_rynthsuite_only_while_it_is_on() {
+    use pyreal_client_contract::actions::pyreal as a;
+    use pyreal_horizon::ui::game::{KeyBindingsView, KeyRow};
+    let row = pyreal_input::presentation::ROWS
+        .iter()
+        .find(|r| r.action_name == "ToggleRynthSuite")
+        .expect("a Key Bindings row");
+    assert_eq!(row.label, "RynthSuite");
+    assert!(row.shown(), "on the Key Bindings page");
+    let view = || KeyBindingsView {
+        rows: [
+            a::TOGGLE_RYNTHSUITE,
+            a::TOGGLE_COMMAND_BUTTONS,
+            a::NAVIGATE,
+            a::TOGGLE_BUG_REPORT,
+        ]
+        .into_iter()
+        .map(|action| KeyRow {
+            map: 0,
+            action: action.0,
+            group: 0,
+            caption: String::new(),
+            keys: vec![],
+            changed: false,
+        })
+        .collect(),
+        ..KeyBindingsView::default()
+    };
+    let listed = |rynthsuite| {
+        let mut keys = view();
+        pyreal_horizon::ui::hud::offer_rynthsuite_keys(&mut keys, rynthsuite);
+        keys.rows.iter().map(|r| r.action).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(true),
+        [
+            a::TOGGLE_RYNTHSUITE.0,
+            a::TOGGLE_COMMAND_BUTTONS.0,
+            a::NAVIGATE.0,
+            a::TOGGLE_BUG_REPORT.0
+        ]
+    );
+    assert_eq!(
+        listed(false),
+        [a::TOGGLE_BUG_REPORT.0],
+        "RynthSuite's windows' keys"
+    );
+}
+
+#[test]
+fn the_activity_line_shows_what_holds_the_turn() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    running(&mut h);
+    h.ui.windows.automation.view.features.insert(
+        BotFeature::Vitals,
+        FeatureView {
+            on: true,
+            doing: Some("Every vital it watches is above its line.".into()),
+            ..FeatureView::default()
+        },
+    );
+    open(&mut h, &state);
+    let texts = &h.ui.windows.rynthai.state.texts;
+    assert!(!texts.iter().any(|x| x == "HEALING"), "{texts:?}");
+
+    h.ui.windows.automation.view.turn = None;
+    h.frame(&state);
+    let texts = &h.ui.windows.rynthai.state.texts;
+    assert!(texts.iter().any(|x| x == "IDLE"), "{texts:?}");
+
+    h.ui.windows.automation.view.turn = Some((
+        "auto-heal".into(),
+        Some("Healing with a Healing Kit.".into()),
+    ));
+    h.frame(&state);
+    let texts = &h.ui.windows.rynthai.state.texts;
+    assert!(texts.iter().any(|x| x == "HEALING"), "{texts:?}");
+
+    h.ui.windows.automation.view.turn = Some((
+        "auto-heal".into(),
+        Some("Restoring mana with a mana stone.".into()),
+    ));
+    h.frame(&state);
+    let texts = &h.ui.windows.rynthai.state.texts;
+    assert!(texts.iter().any(|x| x == "RESTORING MANA"), "{texts:?}");
+}
+
 #[test]
 fn a_key_switches_its_feature_and_run_pauses() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     running(&mut h);
+    h.ui.windows.automation.view.combat.hunt.has_route = true;
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
     let key = control(&h, "key Navigation");
@@ -156,22 +301,107 @@ fn a_key_switches_its_feature_and_run_pauses() {
     assert!(asked.contains(&AutomationRequest::Pause), "{asked:?}");
 }
 
+/// With no route chosen the Navigation key is greyed and says why, so it can't turn Hunting a
+/// route on to walk nothing; a chosen route that doesn't read says what is wrong with it. Turned
+/// on with no route (kept from the last session), it still turns off.
+#[test]
+fn the_navigation_key_is_greyed_with_no_route_and_still_turns_off() {
+    use pyreal_horizon::ui::panels::rynthai::NO_ROUTE_CHOSEN;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    running(&mut h);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let key = control(&h, "key Navigation");
+    h.move_to(key.x + key.w / 2.0, key.y + key.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the reason");
+    assert!(tip.1.iter().any(|l| l == NO_ROUTE_CHOSEN), "{tip:?}");
+    click(&mut h, &state, key);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        !asked.iter().any(|q| matches!(
+            q,
+            AutomationRequest::Switch {
+                feature: BotFeature::CombatRoute,
+                ..
+            }
+        )),
+        "{asked:?}"
+    );
+
+    // A chosen route that doesn't read gives its own reason.
+    let hunt = &mut h.ui.windows.automation.view.combat.hunt;
+    hunt.routes = vec!["Broken.nav".into()];
+    hunt.route = Some(0);
+    hunt.route_line = "Broken.nav: not a route".into();
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    h.move_to(key.x + key.w / 2.0, key.y + key.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the reason");
+    assert!(
+        tip.1.iter().any(|l| l == "Broken.nav: not a route"),
+        "{tip:?}"
+    );
+
+    // On with no route, it turns off.
+    h.ui.windows
+        .automation
+        .view
+        .features
+        .entry(BotFeature::CombatRoute)
+        .or_default()
+        .on = true;
+    h.frame(&state);
+    click(&mut h, &state, key);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        asked.contains(&AutomationRequest::Switch {
+            feature: BotFeature::CombatRoute,
+            on: false
+        }),
+        "{asked:?}"
+    );
+}
+
 #[test]
 fn a_greyed_control_asks_for_nothing() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
-    // Nothing is on: RUN is greyed; Force rebuff has nothing behind it.
-    for c in ["run", "force rebuff"] {
-        let r = control(&h, c);
-        click(&mut h, &state, r);
-    }
+    // Force rebuff has nothing behind it while nothing is on.
+    let r = control(&h, "force rebuff");
+    click(&mut h, &state, r);
     assert!(h.ui.windows.automation.take_requests().is_empty());
 }
 
 #[test]
-fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
+fn run_with_nothing_on_starts_auto_heal_so_the_bot_runs_with_every_key_off() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "run");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert_eq!(
+        asked,
+        [
+            AutomationRequest::Switch {
+                feature: BotFeature::Vitals,
+                on: true
+            },
+            AutomationRequest::Resume
+        ]
+    );
+}
+
+#[test]
+fn the_ranges_ask_the_client() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     h.ui.windows.automation.view.combat.reach = Some(ReachView {
@@ -180,6 +410,11 @@ fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
         blast: 0,
         nav_tenths: 30,
     });
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("combat.approach", "2".to_owned());
     open(&mut h, &state);
     let tab = control(&h, "tab ranges");
     click(&mut h, &state, tab);
@@ -216,7 +451,16 @@ fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
         matches!(asked[..], [CombatRequest::Reach(ReachAsk::Blast(m)), ..] if m > 20),
         "{asked:?}"
     );
-    assert!(set(&mut h, "setting Approach range").is_empty());
+    // Approach range is Auto-Combat's own setting, kept by the client.
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "setting Approach range");
+    click(&mut h, &state, Rect::new(r.x + r.w * 0.7, r.y, 2.0, r.h));
+    let asked = h.ui.windows.automation.take_requests();
+    let metres = match &asked[..] {
+        [AutomationRequest::Knob("combat.approach", w), ..] => w.parse::<f32>().expect("a number"),
+        _ => panic!("{asked:?}"),
+    };
+    assert!(metres > 20.0, "{metres}");
 }
 
 #[test]
@@ -272,6 +516,43 @@ fn a_range_is_typed_into_its_box_entered_by_enter_or_a_press_elsewhere() {
     h.frame(&state);
     h.frame(&state);
     assert!(h.ui.windows.automation.take_combat_requests().is_empty());
+}
+
+#[test]
+fn a_number_box_with_the_keyboard_keeps_escape_and_the_hud_s_keys() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.combat.reach = Some(ReachView {
+        monster: 20,
+        ring: 5,
+        blast: 0,
+        nav_tenths: 30,
+    });
+    open(&mut h, &state);
+    let tab = control(&h, "tab ranges");
+    click(&mut h, &state, tab);
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    let _ = h.ui.windows.automation.take_combat_requests();
+    let r = control(&h, "field Monster range");
+    click(&mut h, &state, r);
+    h.input.chars = "35".chars().collect();
+    h.frame(&state);
+    h.frame(&state);
+    assert!(h.ui.windows.has_text_focus(), "the box has the keyboard");
+    assert!(h.ui.hud.other_text_focus, "T and F1 to F9 wait for it");
+    // Escape leaves the box as it was, and the window stays open.
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthAi));
+    assert!(!h.ui.windows.has_text_focus() && !h.ui.hud.other_text_focus);
+    assert!(h.ui.windows.automation.take_combat_requests().is_empty());
+    // With nothing typed, Escape closes it.
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi));
 }
 
 /// Auto-Heal's settings as the shell hands them over: RynthAi's defaults.
@@ -363,7 +644,7 @@ fn every_line_of_the_recharge_drawer_is_set_with_the_mouse() {
         assert!((60..=90).contains(&line(&h, key)), "{label} shown at once");
     }
     // Recovery Retry runs from 1000 to 5000 milliseconds: three quarters along is about 4000.
-    let r = control(&h, "setting Recovery Retry (ms)");
+    let r = control(&h, "setting Recovery Retry");
     click(&mut h, &state, Rect::new(r.x + r.w * 0.75, r.y, 2.0, r.h));
     let asked = h.ui.windows.automation.take_requests();
     assert!(
@@ -375,9 +656,9 @@ fn every_line_of_the_recharge_drawer_is_set_with_the_mouse() {
     for (label, typed, key, want) in [
         ("Top Stam", "55", "stamina_idle_below", 55),
         ("Heal Others", "45", "health_others_below", 45),
-        ("Recovery Retry (ms)", "2500", "recovery_retry_ms", 2500),
+        ("Recovery Retry", "2500", "recovery_retry_ms", 2500),
         // Under a second is a second: Pyreal casts at most once a second.
-        ("Recovery Retry (ms)", "200", "recovery_retry_ms", 1000),
+        ("Recovery Retry", "200", "recovery_retry_ms", 1000),
     ] {
         let r = control(&h, &format!("field {label}"));
         click(&mut h, &state, r);
@@ -394,7 +675,7 @@ fn every_line_of_the_recharge_drawer_is_set_with_the_mouse() {
 }
 
 #[test]
-fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
+fn the_replenish_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     h.ui.windows.automation.view.recharge = Some(recharge_view());
@@ -405,12 +686,12 @@ fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
         h.ui.windows.automation.take_requests()
     };
     for (label, ask) in [
-        ("No health recharge", RechargeAsk::Hold("health", true)),
-        ("No stamina recharge", RechargeAsk::Hold("stamina", true)),
-        ("No mana recharge", RechargeAsk::Hold("mana", true)),
+        ("Replenish Health", RechargeAsk::Hold("health", true)),
+        ("Replenish Stamina", RechargeAsk::Hold("stamina", true)),
+        ("Replenish Mana", RechargeAsk::Hold("mana", true)),
         ("HP Failsafe Recall", RechargeAsk::FailsafeRecall(true)),
-        // Ticked, a second click lets go.
-        ("No mana recharge", RechargeAsk::Hold("mana", false)),
+        // Unticked, a second click lets go.
+        ("Replenish Mana", RechargeAsk::Hold("mana", false)),
     ] {
         assert_eq!(
             tick(&mut h, label),
@@ -423,7 +704,7 @@ fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
         ("Heal Others", "health_others_below", 40),
         ("Re-stam Others", "stamina_others_below", 40),
         ("Infuse Others", "mana_others_below", 40),
-        ("Recovery Retry (ms)", "recovery_retry_ms", 3000),
+        ("Recovery Retry", "recovery_retry_ms", 3000),
     ] {
         let r = control(&h, &format!("field {label}"));
         click(&mut h, &state, r);
@@ -440,7 +721,7 @@ fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
 }
 
 #[test]
-fn no_recharge_for_now_in_the_menu_holds_all_three_and_lets_them_go() {
+fn replenish_vitals_in_the_menu_switches_all_three() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     let mut view = recharge_view();
@@ -448,16 +729,30 @@ fn no_recharge_for_now_in_the_menu_holds_all_three_and_lets_them_go() {
     h.ui.windows.automation.view.recharge = Some(view);
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
-    // Only some held: the menu's row holds them all; all held: it lets them go.
-    for on in [true, false] {
+    // Only some on: the menu's row turns them all on; all on: it holds them all.
+    for held in [false, true] {
         let r = control(&h, "options");
         click(&mut h, &state, r);
-        let item = control(&h, "menu No recharge for now");
+        let item = control(&h, "menu Replenish Vitals");
         click(&mut h, &state, item);
         assert_eq!(
             h.ui.windows.automation.take_requests(),
-            [AutomationRequest::Recharge(RechargeAsk::Hold("all", on))]
+            [AutomationRequest::Recharge(RechargeAsk::Hold("all", held))]
         );
+    }
+}
+
+#[test]
+fn low_power_background_mode_is_switched_from_the_menu() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    for on in [true, false] {
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        let item = control(&h, "menu Low-Power Background Mode");
+        click(&mut h, &state, item);
+        assert_eq!(h.ui.windows.automation.low_power_switch, on);
     }
 }
 
@@ -781,6 +1076,278 @@ fn a_launcher_opens_the_rynthai_settings_window() {
 }
 
 #[test]
+fn the_lua_launcher_opens_the_plugin_panel() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "launcher Lua");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        asked
+            .iter()
+            .any(|a| matches!(a, AutomationRequest::PluginPanel)),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_right_click_on_the_settings_launcher_opens_the_rynthai_settings_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let r = control(&h, "launcher Settings");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert!(!h.ui.windows.is_open(WindowId::Options));
+}
+
+#[test]
+fn a_right_click_on_the_buffing_key_opens_settings_on_its_buffing_tab() {
+    use pyreal_horizon::ui::panels::rynth_settings;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    h.ui.windows.rynth_settings.show_tab("Combat");
+    let r = control(&h, "key Buffing");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert_eq!(
+        rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name,
+        "Buffing"
+    );
+}
+
+#[test]
+fn a_right_click_on_the_meta_key_opens_and_shuts_the_loaded_files_drawer() {
+    use pyreal_rynthai_panel::Drawer;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let files_open = |h: &Harness| {
+        let p = &h.ui.windows.rynthai.state.prefs;
+        p.left == Some(Drawer::Files) || p.right == Some(Drawer::Files)
+    };
+    assert!(!files_open(&h));
+    for opened in [true, false] {
+        let r = control(&h, "key Meta (the macro rules)");
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.input.pressed[1] = true;
+        h.frame(&state);
+        h.input.pressed[1] = false;
+        h.frame(&state);
+        assert_eq!(files_open(&h), opened);
+    }
+}
+
+#[test]
+fn the_options_menu_opens_and_shuts_the_command_buttons_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    for opened in [true, false] {
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        let item = control(&h, "menu Command Buttons");
+        click(&mut h, &state, item);
+        assert_eq!(h.ui.windows.is_open(WindowId::CommandButtons), opened);
+        assert!(!h.ui.windows.is_open(WindowId::Options));
+    }
+}
+
+/// A click at the middle of `r`, and the settings its frames asked to change.
+fn click_settings(h: &mut Harness, state: &GameState, r: Rect) -> Vec<(String, String)> {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut asked = h.frame(state).settings;
+    h.press();
+    asked.extend(h.frame(state).settings);
+    h.release();
+    asked.extend(h.frame(state).settings);
+    asked
+}
+
+/// The options menu open, and its row `label` chosen.
+fn options_row(h: &mut Harness, state: &GameState, label: &str) {
+    let r = control(h, "options");
+    click(h, state, r);
+    let item = control(h, &format!("menu {label}"));
+    click(h, state, item);
+}
+
+/// The Char launcher's menu open by its right-click.
+fn char_menu(h: &mut Harness, state: &GameState) {
+    let r = control(h, "launcher Char");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    h.input.pressed[1] = true;
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn active_gear_in_the_options_menu_opens_the_items_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Items));
+    options_row(&mut h, &state, "Active Gear");
+    assert!(h.ui.windows.is_open(WindowId::Items));
+}
+
+#[test]
+fn dirty_fighting_heights_opens_the_settings_window_on_its_combat_tab() {
+    use pyreal_horizon::ui::panels::rynth_settings;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let name = |h: &Harness| rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name;
+    assert_ne!(name(&h), "Combat");
+    options_row(&mut h, &state, "Dirty Fighting Heights");
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert_eq!(name(&h), "Combat");
+}
+
+#[test]
+fn fight_selected_monster_first_and_debuff_monsters_first_show_and_set_their_settings() {
+    use pyreal_rynthai_panel::Setting;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    // With no value from the engine both are greyed and ask nothing.
+    options_row(&mut h, &state, "Fight Selected Monster First");
+    assert!(h.ui.windows.automation.take_requests().is_empty());
+    // A greyed row leaves the menu open.
+    h.ui.windows.rynthai.state.popup = None;
+    h.frame(&state);
+    let knobs = &mut h.ui.windows.automation.view.knobs;
+    knobs.insert("combat.selected_first", "no".to_owned());
+    knobs.insert("combat.debuff_all", "yes".to_owned());
+    for (label, key, then) in [
+        (
+            "Fight Selected Monster First",
+            "combat.selected_first",
+            "yes",
+        ),
+        (
+            "Fight Selected Monster First",
+            "combat.selected_first",
+            "no",
+        ),
+        ("Debuff Monsters First", "combat.debuff_all", "no"),
+        ("Debuff Monsters First", "combat.debuff_all", "yes"),
+    ] {
+        options_row(&mut h, &state, label);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Knob(key, then.to_owned())],
+            "{label}"
+        );
+        assert_eq!(h.ui.windows.automation.view.knobs[key], then, "{label}");
+    }
+    // The menu is shown the state in force.
+    let view = &h.ui.windows.rynthai.view;
+    assert_eq!(view.setting(Setting::FightSelected), Some(0.0));
+    assert_eq!(view.setting(Setting::DebuffAll), Some(1.0));
+}
+
+#[test]
+fn the_patrol_drawers_floor_and_wall_rows_set_what_the_settings_window_sets() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    let knobs = &mut h.ui.windows.automation.view.knobs;
+    knobs.insert("hunt.avoid_floors", "yes".to_owned());
+    knobs.insert("hunt.wall_metres", "1".to_owned());
+    drawer_open(&mut h, &state, "tab patrol");
+    let r = control(&h, "check Avoid lava/acid floors");
+    click(&mut h, &state, r);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Knob(
+            "hunt.avoid_floors",
+            "no".to_owned()
+        )]
+    );
+    let r = control(&h, "setting Distance from walls");
+    click(&mut h, &state, Rect::new(r.x + r.w * 0.9, r.y, 2.0, r.h));
+    let asked = h.ui.windows.automation.take_requests();
+    let metres = match &asked[..] {
+        [AutomationRequest::Knob("hunt.wall_metres", w), ..] => w.parse::<f32>().expect("a number"),
+        _ => panic!("{asked:?}"),
+    };
+    assert!(metres > 1.0 && metres <= 2.0, "{metres}");
+    assert_eq!(
+        h.ui.windows.automation.view.knobs["hunt.wall_metres"],
+        asked
+            .iter()
+            .rev()
+            .find_map(|a| match a {
+                AutomationRequest::Knob(_, w) => Some(w.clone()),
+                _ => None,
+            })
+            .expect("asked")
+    );
+}
+
+#[test]
+fn rates_turns_the_experience_tracker_on_and_off() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    drawer_open(&mut h, &state, "tab remote");
+    let r = control(&h, "rates");
+    assert_eq!(
+        click_settings(&mut h, &state, r),
+        [("experience-tracker".to_owned(), "true".to_owned())]
+    );
+    h.ui.options.experience_tracker = true;
+    h.frame(&state);
+    assert_eq!(
+        click_settings(&mut h, &state, r),
+        [("experience-tracker".to_owned(), "false".to_owned())]
+    );
+}
+
+#[test]
+fn quest_timers_opens_the_journal_on_its_timers_tab() {
+    use pyreal_horizon::ui::panels::JournalTab;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    h.ui.windows.show_journal_tab(JournalTab::Notebook);
+    char_menu(&mut h, &state);
+    let r = control(&h, "menu Quest Timers");
+    click(&mut h, &state, r);
+    assert!(h.ui.windows.is_open(WindowId::Journal));
+    assert_eq!(h.ui.windows.journal_tab_shown(), Some(JournalTab::Timers));
+}
+
+#[test]
+fn item_count_turns_on_item_counts_and_opens_the_inventory() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    char_menu(&mut h, &state);
+    let r = control(&h, "menu Item Count");
+    assert_eq!(
+        click_settings(&mut h, &state, r),
+        [("item-counts".to_owned(), "true".to_owned())]
+    );
+    assert!(h.ui.windows.is_open(WindowId::Inventory));
+}
+
+#[test]
 fn a_drawer_slides_out_and_widens_the_window_keeping_the_dashboard_still() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
@@ -817,15 +1384,275 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
     open(&mut h, &state);
     let r = control(&h, "options");
     click(&mut h, &state, r);
-    let item = control(&h, "menu Show Report button");
+    let item = control(&h, "menu Show Report Button");
     click(&mut h, &state, item);
     assert!(!h.ui.windows.rynthai.state.prefs.show_report);
-    control(&h, "menu Pop out");
+    control(&h, "menu Find a Feature");
+}
+
+/// The menu items and keys with nothing behind them in Pyreal.
+const UNPORTED_OPTIONS: [&str; 5] = [
+    "Find a Feature",
+    "Classic Look",
+    "Timed Commands",
+    "Trade Shop",
+    "Clear Busy",
+];
+const UNPORTED_CHAR: [&str; 3] = ["Crafting", "Global Inventory", "Characters"];
+
+#[test]
+fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
+    let state = in_world();
+    for shown in [true, false] {
+        let mut h = harness(ColourScheme::Horizon);
+        h.ui.windows.rynth_unported = Unported(shown);
+        running(&mut h);
+        open(&mut h, &state);
+        let has = |h: &Harness, name: &str| {
+            h.ui.windows
+                .rynthai
+                .state
+                .controls
+                .iter()
+                .any(|(n, _)| n == name)
+        };
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        for item in UNPORTED_OPTIONS {
+            assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
+        }
+        // What works stays either way.
+        assert!(has(&h, "menu Show Report Button"));
+        assert!(has(&h, "menu Command Buttons"));
+        h.ui.windows.rynthai.state.popup = Some((Popup::Char, (900.0, 300.0)));
+        h.frame(&state);
+        h.frame(&state);
+        for item in UNPORTED_CHAR {
+            assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
+        }
+        assert!(has(&h, "menu Character") && has(&h, "menu Inventory") && has(&h, "menu Pets"));
+        h.ui.windows.rynthai.state.popup = None;
+        h.frame(&state);
+        drawer_open(&mut h, &state, "tab remote");
+        assert_eq!(has(&h, "remote Translate"), shown);
+        // Without Translate the two Rebuff keys share its room.
+        let rebuff = control(&h, "remote Rebuff");
+        let cfb = control(&h, "remote Full CFB");
+        let room = cfb.right() - rebuff.x;
+        if shown {
+            let translate = control(&h, "remote Translate");
+            assert!((translate.w - rebuff.w).abs() < 1.0);
+        } else {
+            assert!((rebuff.w - cfb.w).abs() < 1.0 && rebuff.w > room / 2.0 - 4.0);
+        }
+    }
+}
+
+/// The dashboard's menus that have a right-hand column (ON, OFF, OPEN, a command), and the plain
+/// ones beside them.
+fn menus_with_columns() -> Vec<Popup> {
+    use pyreal_rynthai_panel::{Drawer, FileKind};
+    let mut menus = vec![Popup::Options, Popup::Char, Popup::Side(Drawer::Remote)];
+    menus.extend(
+        [
+            FileKind::Profile,
+            FileKind::Nav,
+            FileKind::Loot,
+            FileKind::Meta,
+            FileKind::Buffs,
+            FileKind::Layout,
+        ]
+        .map(Popup::Files),
+    );
+    menus
+}
+
+/// The dashboard with every menu's switches set, so each shows its right-hand column.
+fn menus_set(h: &mut Harness) {
+    running(h);
+    with_profiles(h);
+    h.ui.windows.automation.view.recharge = Some(recharge_view());
+    for (key, word) in [
+        ("combat.selected_first", "yes"),
+        ("combat.debuff_all", "no"),
+    ] {
+        h.ui.windows
+            .automation
+            .view
+            .knobs
+            .insert(key, word.to_owned());
+    }
+}
+
+/// `popup` open at `size` percent, hung from near the screen's top right.
+fn menu_open(h: &mut Harness, state: &GameState, popup: Popup, size: u32) {
+    let rs = &mut h.ui.windows.rynthai.state;
+    rs.prefs.size = size;
+    rs.popup = Some((popup, (h.screen.0 - 40.0, 40.0)));
+    h.move_to(1.0, h.screen.1 - 1.0);
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn no_menu_label_runs_into_its_right_hand_column_at_any_size_or_interface_scale() {
+    let state = in_world();
+    // Every interface scale on a screen that offers them all, and 100% on a short screen, which
+    // shrinks the interface.
+    let cases = [
+        ((4320.0, 2592.0), 1.0),
+        ((4320.0, 2592.0), 1.5),
+        ((4320.0, 2592.0), 2.0),
+        ((4320.0, 2592.0), 3.0),
+        ((1366.0, 768.0), 1.0),
+    ];
+    for (screen, step) in cases {
+        let mut h = harness(ColourScheme::Horizon);
+        h.screen = screen;
+        h.ui.options.scale = Some(step);
+        menus_set(&mut h);
+        open(&mut h, &state);
+        let layout = h.ui.layout_scale(screen);
+        for size in (100..=200).step_by(10) {
+            #[allow(clippy::cast_precision_loss)]
+            let k = layout * size as f32 / 100.0;
+            for popup in menus_with_columns() {
+                menu_open(&mut h, &state, popup, size);
+                let rs = &h.ui.windows.rynthai.state;
+                let at = format!("{popup:?} at {size}% on {screen:?} at {step}");
+                let mut rows = 0;
+                for (name, row) in &rs.controls {
+                    let Some(label) = name.strip_prefix("menu ") else {
+                        continue;
+                    };
+                    rows += 1;
+                    let in_row: Vec<&Rect> = rs
+                        .text_spans
+                        .iter()
+                        .filter(|(_, r)| (r.y - row.y).abs() < 0.5 && r.x >= row.x - 0.5)
+                        .filter(|(_, r)| r.x < row.right())
+                        .map(|(_, r)| r)
+                        .collect();
+                    let text = rs
+                        .text_spans
+                        .iter()
+                        .find(|(t, r)| t == label && in_row.contains(&r))
+                        .map(|(_, r)| *r)
+                        .unwrap_or_else(|| panic!("{label}: no label drawn, {at}"));
+                    assert!(
+                        text.right() <= row.right() + 0.5,
+                        "{label} runs past its row, {at}"
+                    );
+                    for hint in in_row.iter().filter(|r| r.x > text.x + 0.5) {
+                        assert!(
+                            hint.x - text.right() >= 8.0 * k,
+                            "{label} runs into its right-hand column ({:.1} px apart), {at}",
+                            hint.x - text.right()
+                        );
+                        assert!(hint.right() <= row.right() + 0.5, "{label}'s column, {at}");
+                    }
+                }
+                assert!(rows > 0, "no rows, {at}");
+            }
+        }
+    }
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the options menu at Sizes 100%,
+/// 150% and 200% into `<PYREAL_UI_SHOTS>/rynthai-options-size-*.png`, cut to the menu.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_options_menu_at_its_sizes_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let (mut h, art) = harness_and_art(ColourScheme::Horizon);
+    h.screen = (1920.0, 1400.0);
+    h.ui.windows.rynth_unported = crate::ui_shots::unported();
+    menus_set(&mut h);
+    open(&mut h, &state);
+    for size in [100, 150, 200] {
+        for (popup, name) in [(Popup::Options, "options"), (Popup::Char, "char")] {
+            menu_open(&mut h, &state, popup, size);
+            let r =
+                h.ui.windows
+                    .rynthai
+                    .state
+                    .popup_rect
+                    .expect("the menu open");
+            let part = Rect::new(r.x - 8.0, r.y - 8.0, r.w + 16.0, r.h + 16.0);
+            crate::ui_shots::write_part(
+                &dir.join(format!("rynthai-{name}-size-{size}.png")),
+                &h,
+                &art,
+                Some(part),
+            );
+        }
+    }
 }
 
 /// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the RynthAi window running,
-/// each drawer out, the options menu open, and the window beside Automation and the Character
+/// each drawer out, the options and Char menus open, and the window beside Automation and the Character
 /// window, in the Horizon and Throne of Destiny schemes, into `<PYREAL_UI_SHOTS>/rynthai-*.png`.
+/// The dashboard's plain ground beside its header, drawn in full, as `0xRRGGBB`.
+fn dashboard_ground(h: &mut Harness, state: &GameState, art: &Art) -> u32 {
+    h.ui.windows.rynthai.state.prefs.opacity = 1.0;
+    for _ in 0..4 {
+        h.frame(state);
+    }
+    let head = control(h, "header");
+    let px = crate::ui_shots::pixels(h, art);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let at = (head.y + head.h / 2.0) as usize * h.screen.0 as usize + (head.x - 4.0) as usize;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let [r, g, b] = px[at].map(|c| c.round() as u32);
+    r << 16 | g << 8 | b
+}
+
+/// Each channel of `a` and `b` within a step or two of the other's.
+fn near(a: u32, b: u32) -> bool {
+    [16, 8, 0]
+        .iter()
+        .all(|s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= 2)
+}
+
+#[test]
+fn the_dashboard_stands_on_a_windows_body_in_every_scheme_and_custom_colours_are_drawn_as_set() {
+    use pyreal_ui_kit::colours::OWN_BODY;
+    let state = in_world();
+    let (mut h, art) = harness_and_art(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let horizon = dashboard_ground(&mut h, &state, &art);
+    assert!(near(horizon, OWN_BODY & 0x00FF_FFFF), "{horizon:06X}");
+    // The scheme changed with the dashboard open: its ground is the scheme's body at once.
+    for scheme in [ColourScheme::ThroneOfDestiny, ColourScheme::VirindiSickle] {
+        let art = Arc::new(art.with_scheme(scheme.scheme()));
+        h.ui.art = Arc::clone(&art);
+        let ground = dashboard_ground(&mut h, &state, &art);
+        assert!(
+            near(ground, art.fill_colour(OWN_BODY) & 0x00FF_FFFF),
+            "{ground:06X}"
+        );
+        assert!(
+            !near(ground, horizon),
+            "{} draws its own ground",
+            scheme.name()
+        );
+    }
+    // Custom: the player's background exactly, in any scheme.
+    let mut colours = pyreal_horizon::rynth_colours::own();
+    colours.background = 0xFF6A_1F8C;
+    h.ui.options.rynth_colours = pyreal_horizon::rynth_colours::Settings {
+        custom: true,
+        colours: Some(colours),
+    };
+    let art = Arc::clone(&h.ui.art);
+    assert_eq!(dashboard_ground(&mut h, &state, &art), 0x6A_1F8C);
+}
+
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_rynthai_window_for_a_person_to_look_at() {
@@ -840,6 +1667,7 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
     ] {
         let state = in_world();
         let (mut h, art) = harness_and_art(scheme);
+        h.ui.windows.rynth_unported = crate::ui_shots::unported();
         running(&mut h);
         h.ui.windows.automation.view.combat.reach = Some(ReachView {
             monster: 27,
@@ -855,6 +1683,18 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
             profiles: vec!["Mine".to_owned(), "Standard".to_owned()],
             chosen: "Standard".to_owned(),
         });
+        for (key, word) in [
+            ("hunt.avoid_floors", "yes"),
+            ("hunt.wall_metres", "1"),
+            ("combat.selected_first", "yes"),
+            ("combat.debuff_all", "no"),
+        ] {
+            h.ui.windows
+                .automation
+                .view
+                .knobs
+                .insert(key, word.to_owned());
+        }
         open(&mut h, &state);
         crate::ui_shots::write(&dir.join(format!("rynthai-{name}-dash.png")), &h, &art);
         for (tab, drawer) in [
@@ -926,8 +1766,13 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
         crate::ui_shots::write(&dir.join(format!("rynthai-{name}-options.png")), &h, &art);
         let r = control(&h, "options");
         click(&mut h, &state, r);
+        char_menu(&mut h, &state);
+        h.move_to(1900.0, 600.0);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join(format!("rynthai-{name}-char-menu.png")), &h, &art);
+        h.ui.windows.rynthai.state.popup = None;
+        h.frame(&state);
         // Beside Pyreal's own windows.
-        h.ui.windows.open(WindowId::Automation, 0.0);
         h.ui.windows.open(WindowId::Character, 0.0);
         for _ in 0..30 {
             h.frame(&state);
@@ -1431,9 +2276,9 @@ fn a_right_click_on_hunt_opens_the_outdoor_hunt_window_and_its_settings_ask_the_
         "Hunt Radius",
         "Roam when nothing is in range",
         "Go for",
-        "Nearest",
-        "Biggest pack",
-        "Most XP",
+        "NEAREST",
+        "BIGGEST PACK",
+        "MOST XP",
     ] {
         assert!(texts.iter().any(|x| x == t), "{t} is not drawn: {texts:?}");
     }
@@ -1548,4 +2393,250 @@ fn draw_the_outdoor_hunt_window_for_a_person_to_look_at() {
         }
         crate::ui_shots::write(&dir.join(format!("rynthai-hunt-{name}.png")), &h, &art);
     }
+}
+
+/// A timing, not a check: the interface's frame at 2x while the pointer moves over the
+/// dashboard's controls, each move drawing the dashboard again.
+#[test]
+#[ignore = "a timing: run in release under the machine lock"]
+fn time_the_dashboard_while_the_pointer_moves_over_it() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.screen = (3024.0, 1964.0);
+    h.ui.options.scale = Some(2.0);
+    running(&mut h);
+    open(&mut h, &state);
+    let controls: Vec<Rect> =
+        h.ui.windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .map(|(_, r)| *r)
+            .collect();
+    let n = 600;
+    let mut ms = Vec::with_capacity(n);
+    for f in 0..n {
+        let r = controls[(f / 4) % controls.len()];
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let t = std::time::Instant::now();
+        h.frame(&state);
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    ms.sort_by(f64::total_cmp);
+    #[allow(clippy::cast_precision_loss)]
+    let mean = ms.iter().sum::<f64>() / n as f64;
+    println!(
+        "2x, pointer over the dashboard: mean {mean:.3} ms, p95 {:.3} ms, max {:.3} ms",
+        ms[n * 95 / 100],
+        ms[n - 1]
+    );
+}
+
+#[test]
+fn a_dungeon_explore_shows_in_the_route_list_by_its_name() {
+    let mut state = in_world();
+    state.cell = Some(0x01E3_0104);
+    let mut h = harness(ColourScheme::Horizon);
+    with_routes(&mut h);
+    let hunt = &mut h.ui.windows.automation.view.combat.hunt;
+    hunt.patrol = true;
+    hunt.route_line = "Dungeon explore: 12 points, once.".to_owned();
+    h.ui.windows
+        .automation
+        .view
+        .features
+        .entry(BotFeature::CombatRoute)
+        .or_default()
+        .on = true;
+    drawer_open(&mut h, &state, "tab patrol");
+    h.frame(&state);
+    let row =
+        h.ui.windows
+            .rynthai
+            .view
+            .file(pyreal_rynthai_panel::FileKind::Nav)
+            .cloned();
+    assert_eq!(
+        row.as_ref().and_then(|r| r.current()),
+        Some("Dungeon explore")
+    );
+}
+
+#[test]
+fn starting_a_patrol_stops_the_route_and_the_route_list_can_be_set_to_none() {
+    let mut state = in_world();
+    state.cell = Some(0x01E3_0104);
+    let mut h = harness(ColourScheme::Horizon);
+    with_routes(&mut h);
+    h.ui.windows.automation.view.combat.hunt.route = Some(1);
+    h.ui.windows
+        .automation
+        .view
+        .features
+        .entry(BotFeature::CombatRoute)
+        .or_default()
+        .on = true;
+    drawer_open(&mut h, &state, "tab patrol");
+    let start = control(&h, "patrol start");
+    click(&mut h, &state, start);
+    h.frame(&state);
+    // The client lays the patrol and turns on what walks it: the key asks for no switch on, and
+    // keeps Hunting a route, which walks the patrol.
+    let asked = format!("{:?}", h.ui.windows.automation.take_requests());
+    assert!(!asked.contains("on: true"), "{asked}");
+    assert!(!asked.contains("CombatRoute, on: false"), "{asked}");
+    assert!(
+        !asked.contains("CombatRoam, on: true"),
+        "an area is not hunted: {asked}"
+    );
+    let row =
+        h.ui.windows
+            .rynthai
+            .view
+            .file(pyreal_rynthai_panel::FileKind::Nav)
+            .cloned();
+    assert_eq!(
+        row.as_ref().and_then(|r| r.current()),
+        Some("Dungeon patrol")
+    );
+    let first = row.and_then(|r| r.items.first().cloned());
+    assert_eq!(first.as_deref(), Some("(none)"));
+    assert_eq!(h.ui.windows.automation.view.combat.hunt.route, None);
+    let sent = format!("{:?}", h.ui.windows.automation.combat_requests());
+    assert!(
+        sent.contains(&format!("Route({})", usize::MAX)),
+        "no route asked: {sent}"
+    );
+    assert!(sent.contains("Patrol(true)"), "the patrol asked: {sent}");
+    // The Patrol key off turns Hunting a route off, and the route list no longer shows the patrol.
+    let start = control(&h, "patrol start");
+    click(&mut h, &state, start);
+    h.frame(&state);
+    let asked = format!("{:?}", h.ui.windows.automation.take_requests());
+    assert!(asked.contains("CombatRoute, on: false"), "{asked}");
+    let sent = format!("{:?}", h.ui.windows.automation.combat_requests());
+    assert!(sent.contains("Patrol(false)"), "{sent}");
+}
+
+/// The Loaded files drawer's loot row with two profiles, in the profile's mode.
+fn with_loot(h: &mut Harness) {
+    use pyreal_horizon::ui::panels::automation::LootView;
+    let v = &mut h.ui.windows.automation.view;
+    v.loot = Some(LootView {
+        profiles: vec!["Standard".into(), "Rares".into()],
+        profile: Some("Standard".into()),
+        combine_bags: true,
+    });
+    v.knobs.insert("rynth.loot_mode", "profile".into());
+}
+
+#[test]
+fn the_loot_mode_star_sets_the_looters_mode() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_loot(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    let star = control(&h, "loot mode");
+    click(&mut h, &state, star);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Knob("rynth.loot_mode", "rares".into())]
+    );
+    // Shown at once: the next press goes back to the profile.
+    click(&mut h, &state, star);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::Knob("rynth.loot_mode", "profile".into())]
+    );
+}
+
+#[test]
+fn the_patrol_drawer_marks_and_unmarks_the_cell_stood_in_only_in_a_dungeon() {
+    let mut state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    drawer_open(&mut h, &state, "tab patrol");
+    for name in ["hazard mark", "hazard unmark"] {
+        let r = control(&h, name);
+        click(&mut h, &state, r);
+    }
+    assert!(
+        h.ui.windows.automation.take_requests().is_empty(),
+        "outdoors"
+    );
+    state.cell = Some(0x0186_0105);
+    h.frame(&state);
+    for (name, word) in [("hazard mark", "add"), ("hazard unmark", "del")] {
+        let r = control(&h, name);
+        click(&mut h, &state, r);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Word(vec!["hazard".into(), word.into()])],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn pets_in_the_character_menu_opens_the_items_window_at_its_pets_section() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    char_menu(&mut h, &state);
+    let r = control(&h, "menu Pets");
+    click(&mut h, &state, r);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+}
+
+#[test]
+fn the_mini_remotes_pet_row_shows_the_time_left_and_its_pet_key_switches_summoning() {
+    use pyreal_horizon::ui::panels::automation::{PetOutView, PetRemoteView, PetsAsk};
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.pet = Some(PetRemoteView {
+        out: Some(PetOutView {
+            name: "Fire Banshee".into(),
+            left: Some(125),
+            lifespan: Some(300),
+            out_for: 175,
+        }),
+        line: Some(("Fire Banshee Essence".into(), "Out".into())),
+        summon: true,
+    });
+    drawer_open(&mut h, &state, "tab remote");
+    let texts = h.ui.windows.rynthai.state.texts.clone();
+    assert!(texts.iter().any(|t| t == "Fire Banshee"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "2:05 left"), "{texts:?}");
+    let r = control(&h, "remote pet");
+    click(&mut h, &state, r);
+    assert_eq!(
+        h.ui.windows.automation.combat_requests(),
+        [CombatRequest::Pets(PetsAsk::Summon(false))]
+    );
+    // Before its appraisal says, how long it has been out; with none out, the next essence.
+    h.ui.windows.automation.view.pet = Some(PetRemoteView {
+        out: Some(PetOutView {
+            name: "Fire Banshee".into(),
+            out_for: 65,
+            ..PetOutView::default()
+        }),
+        ..PetRemoteView::default()
+    });
+    h.frame(&state);
+    assert!(h
+        .ui
+        .windows
+        .rynthai
+        .state
+        .texts
+        .iter()
+        .any(|t| t == "Out 1:05"));
+    h.ui.windows.automation.view.pet = Some(PetRemoteView {
+        line: Some(("Acid Wasp Essence".into(), "Empty".into())),
+        ..PetRemoteView::default()
+    });
+    h.frame(&state);
+    let texts = &h.ui.windows.rynthai.state.texts;
+    assert!(texts.iter().any(|t| t == "Acid Wasp Essence"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Empty"), "{texts:?}");
 }

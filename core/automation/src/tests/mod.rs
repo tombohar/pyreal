@@ -1,10 +1,8 @@
 //! Scripted worlds with a fake clock: every test drives the engine tick by tick.
 
 mod actions;
-mod ai;
 mod away;
 mod buff;
-mod buff_others;
 mod chain;
 mod combat;
 mod combat_attacks;
@@ -20,14 +18,14 @@ mod hunt;
 mod hunt_area;
 mod lease;
 mod log;
-mod loot;
 mod order;
 mod priority;
 mod random;
 mod report;
+mod route_points;
 mod sell;
 mod server_status;
-mod shop;
+mod shop_window;
 mod status;
 mod switches;
 mod turns;
@@ -69,6 +67,8 @@ pub(crate) struct ScriptedWorld {
     /// Every call other than `observe` and `send`, in order.
     pub calls: Vec<String>,
     pub told: Vec<String>,
+    /// The actions the engine stopped waiting for, which the world let go of.
+    pub let_go: Vec<ActionId>,
 }
 
 impl ScriptedWorld {
@@ -88,6 +88,7 @@ impl ScriptedWorld {
             can_recall: true,
             calls: Vec::new(),
             told: Vec::new(),
+            let_go: Vec::new(),
         }
     }
 
@@ -142,7 +143,6 @@ impl World for ScriptedWorld {
         let o = self.obs.clone();
         self.obs.signals.clear();
         self.obs.answers.clear();
-        self.obs.tells.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
         self.obs.journeys.clear();
@@ -167,6 +167,11 @@ impl World for ScriptedWorld {
     fn cancel(&mut self, id: ActionId) {
         self.outstanding.remove(&id);
         self.calls.push(format!("cancel {}", id.0));
+    }
+
+    fn timed_out(&mut self, id: ActionId) {
+        self.outstanding.remove(&id);
+        self.let_go.push(id);
     }
 
     fn peace(&mut self) {

@@ -3,9 +3,9 @@
 //! set aside from the game window's ([`pyreal_engine::overlay::Overlay::swap_target`]).
 //!
 //! A window is drawn when its picture changes, and now and then besides, never faster than
-//! [`LEAST`] apart: it does not wait on its display, and a game running at hundreds of frames a
+//! `LEAST` apart: it does not wait on its display, and a game running at hundreds of frames a
 //! second does not present it as often. One showing a preview space is drawn more often
-//! ([`MOVING`]): its list does not say when the figure in it changes.
+//! (`MOVING`): its list does not say when the figure in it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -105,7 +105,7 @@ impl Popouts {
                 continue;
             }
             let made = gpu
-                .surface_for(window.handles.display, window.handles.window)
+                .surface_for(window.target.clone())
                 .map_err(|e| e.to_string())
                 .and_then(|surface| {
                     let caps = surface.get_capabilities(&gpu.adapter);

@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use pyreal_client_contract::panels::salvage::SalvageAction;
 use pyreal_client_contract::view::{DropTarget, InventoryIntent, PlayerOption};
 use pyreal_client_contract::UiRequest;
 use pyreal_client_runtime::frame_hook::{HookFrame, Outcome};
@@ -64,6 +65,8 @@ pub enum Kind {
     Wield(ObjectId),
     Inscribe(ObjectId),
     Salvage(Vec<ObjectId>),
+    /// The salvaging tool used, which opens the salvage panel.
+    OpenSalvage(ObjectId),
     VendorBuy,
     VendorSell,
     VendorClose,
@@ -113,6 +116,7 @@ impl Kind {
             Self::Wield(_) => "items.wield",
             Self::Inscribe(_) => "items.inscribe",
             Self::Salvage(_) => "items.salvage",
+            Self::OpenSalvage(_) => "items.open_salvage",
             Self::VendorBuy => "vendor.buy",
             Self::VendorSell => "vendor.sell",
             Self::VendorClose => "vendor.close",
@@ -140,6 +144,13 @@ impl Kind {
             Self::Attack(_) => "combat.attack",
             Self::CancelAttack => "combat.cancel_attack",
         }
+    }
+
+    /// Whether it waits while the player has the controls, as automation's own do: a cast, an
+    /// attack or a stance change.
+    #[must_use]
+    pub const fn yields_to_player(&self) -> bool {
+        matches!(self, Self::Cast(_) | Self::Attack(_) | Self::CombatMode(_))
     }
 
     /// Whether the client's item lock must be free before it is sent, and whether it takes the
@@ -602,6 +613,32 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
                 UiRequest::SetInscription { object, text },
                 Some(AutoDomain::Craft),
             )
+        }
+        "items.open_salvage" => {
+            let tool = match arg("tool") {
+                Value::Nil => salvage_tool(frame).ok_or_else(|| {
+                    CallError::Failed("items.open_salvage: no salvaging tool in the pack".into())
+                })?,
+                v => id_of(&v, "items.open_salvage's tool")?,
+            };
+            one(
+                Kind::OpenSalvage(tool),
+                UiRequest::Use(tool),
+                Some(AutoDomain::Craft),
+            )
+        }
+        "items.salvage" if arg("panel").as_bool() == Some(true) => {
+            let items = ids_of(&arg("ids"), "items.salvage's ids")?;
+            if items.is_empty() {
+                return Err(bad("items.salvage needs at least one item"));
+            }
+            let requests = panel_salvage(&view.salvage_list(), &items)?;
+            Plan {
+                kind: Kind::Salvage(items),
+                requests,
+                domain: Some(AutoDomain::Craft),
+                gesture_only: false,
+            }
         }
         "items.salvage" => {
             let items = ids_of(&arg("ids"), "items.salvage's ids")?;
@@ -1141,6 +1178,8 @@ pub struct ActionQueue {
     /// The plugin whose attack the client last sent: an attack goes on repeating after its promise
     /// settles, until something cancels it.
     last_attacker: Option<String>,
+    /// A meta queued a fellowship's creation, for fellowship management to see.
+    meta_fellowship: bool,
     /// An attack's swing is to be dropped (or, already out, cancelled): its target stopped being
     /// the selection, so it would go at something else.
     abort_swing: bool,
@@ -1237,6 +1276,9 @@ impl ActionQueue {
                 "a plugin may have at most {MAX_QUEUED} actions queued"
             )));
         }
+        if plugin == crate::automation::metas::RUNNER && plan.kind == Kind::FellowshipCreate {
+            self.meta_fellowship = true;
+        }
         self.next_id += 1;
         self.queue.push_back(Queued {
             id: self.next_id,
@@ -1245,6 +1287,11 @@ impl ActionQueue {
             queued_at: now,
         });
         Ok(self.next_id)
+    }
+
+    /// Whether a meta queued a fellowship's creation since this was last asked.
+    pub fn take_meta_fellowship(&mut self) -> bool {
+        std::mem::take(&mut self.meta_fellowship)
     }
 
     /// An action refused before it was queued (a world that forbids it): its id, settled failed
@@ -1316,6 +1363,17 @@ impl ActionQueue {
         (out, attacking)
     }
 
+    /// Drop `plugin`'s action `id`, queued or in flight, settling nothing: its asker stopped
+    /// waiting for it. Whether it was there. The next action may go at once, and the server's
+    /// answer to one already sent is not waited for.
+    pub fn drop_action(&mut self, plugin: &str, id: i64) -> bool {
+        let mine = |q: &Queued| q.plugin == plugin && q.id == id;
+        let before = self.queue.len();
+        self.queue.retain(|q| !mine(q));
+        let sent = self.sent.take_if(|s| mine(&s.q)).is_some();
+        sent || self.queue.len() < before
+    }
+
     /// Drop everything of `plugin`'s (it is being unloaded, or was suspended). Answers whether the
     /// client's current attack is the plugin's (the last attack sent was), which the caller then
     /// cancels while the client is still attacking: an attack repeats after its promise settles,
@@ -1339,6 +1397,14 @@ impl ActionQueue {
     /// its target is no longer the selection. Asking clears it.
     pub fn take_abort_swing(&mut self) -> bool {
         std::mem::take(&mut self.abort_swing)
+    }
+
+    /// Whether the action in flight is a cast of `plugin`'s.
+    #[must_use]
+    pub fn casting(&self, plugin: &str) -> bool {
+        self.sent
+            .as_ref()
+            .is_some_and(|s| s.q.plugin == plugin && matches!(s.q.plan.kind, Kind::Cast(_)))
     }
 
     /// Whether anything is queued or in flight.
@@ -1832,6 +1898,11 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         }
         // A salvage takes no use the client counts, and the server's answer is the items gone
         // into bags (with a result for each material), or a use acknowledgement or a refusal.
+        // The tool's use opens the panel on the client alone: the server is told nothing.
+        Kind::OpenSalvage(tool) => {
+            let panel = frame.view.salvage_list();
+            (panel.visible && panel.tool == Some(tool)).then_some(Ok(Value::Nil))
+        }
         Kind::Salvage(items) => {
             if let Some(r) = use_done(frame) {
                 return Some(r);
@@ -1846,7 +1917,8 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         Kind::Move { item, container } => {
             let arrived = container_of(item) == Some(container)
                 || (Some(container) == player
-                    && weenie(item).is_some_and(|x| x.pwd.wielder_id.is_none())
+                    && weenie(item)
+                        .is_some_and(|x| crate::reads::holder(x.pwd.wielder_id).is_none())
                     && container_of(item)
                         .is_some_and(|c| c == container || container_of(c) == Some(container))
                     && s.frames > 1
@@ -1859,7 +1931,9 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         }
         Kind::Drop(item) => {
             let on_ground = weenie(item).is_none_or(|x| {
-                x.pwd.container_id.is_none() && x.pwd.wielder_id.is_none() && !x.waiting
+                crate::reads::holder(x.pwd.container_id).is_none()
+                    && crate::reads::holder(x.pwd.wielder_id).is_none()
+                    && !x.waiting
             }) && s.frames > 1;
             item_request(s, item, on_ground)
         }
@@ -1942,24 +2016,42 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     }
 }
 
+/// The requests that put `items` in the open salvage panel and salvage them from it, as a
+/// player's drags and its button do.
+fn panel_salvage(
+    panel: &pyreal_client_contract::panels::salvage::SalvageListView,
+    items: &[ObjectId],
+) -> Result<Vec<UiRequest>, CallError> {
+    if !panel.visible || panel.tool.is_none() {
+        return Err(CallError::Failed(
+            "items.salvage: the salvage panel isn't open".into(),
+        ));
+    }
+    let mut requests = vec![UiRequest::SalvageList(SalvageAction::Clear)];
+    requests.extend(
+        items
+            .iter()
+            .map(|i| UiRequest::SalvageList(SalvageAction::Add(*i))),
+    );
+    requests.push(UiRequest::SalvageList(SalvageAction::Submit));
+    Ok(requests)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{option_named, Kind};
+    use super::{cancel_attack, option_named, panel_salvage, ActionQueue, Baseline, Kind, Sent};
     use pyreal_automation::ActionKind;
+    use pyreal_client_contract::panels::salvage::{SalvageAction, SalvageListView};
     use pyreal_client_contract::view::PlayerOption;
+    use pyreal_client_contract::UiRequest;
     use pyreal_primitives::ObjectId;
 
     #[test]
     fn the_engine_never_gives_up_on_an_action_before_the_queue_does() {
+        // Uses, casts and stance changes wait RynthAi's own times, and on running out the
+        // engine has the queue let go of the action (`ActionQueue::drop_action`).
         let o = ObjectId(1);
         for (kind, engine) in [
-            (Kind::Cast(1), ActionKind::Cast),
-            (Kind::Use(o), ActionKind::Use),
-            (Kind::UseOn { item: o, target: o }, ActionKind::Use),
-            (Kind::Appraise(o), ActionKind::Use),
-            (Kind::Wield(o), ActionKind::Use),
-            (Kind::Salvage(vec![o]), ActionKind::Use),
-            (Kind::CombatMode(true), ActionKind::Mode),
             (Kind::Attack(o), ActionKind::Attack),
             (Kind::CancelAttack, ActionKind::Attack),
             (
@@ -1979,6 +2071,53 @@ mod tests {
             let engine = engine.default_timeout().as_secs_f64();
             assert!(kind.timeout() < engine, "{kind:?}: {engine} s");
         }
+    }
+
+    #[test]
+    fn an_action_dropped_leaves_the_queue_and_the_rest_stays() {
+        let mut q = ActionQueue::default();
+        let a = q.push("p", cancel_attack(), 0.0).expect("queued");
+        let b = q.push("p", cancel_attack(), 0.0).expect("queued");
+        let other = q.push("q", cancel_attack(), 0.0).expect("queued");
+        assert!(!q.drop_action("q", a), "another's id is not dropped");
+        assert!(q.drop_action("p", a));
+        assert!(!q.drop_action("p", a), "only once");
+        let ids: Vec<i64> = q.queue.iter().map(|x| x.id).collect();
+        assert_eq!(ids, [b, other]);
+        // The one in flight goes too, so the next may be sent.
+        let sent = q.queue.pop_front().expect("b");
+        q.sent = Some(Sent {
+            q: sent,
+            at: 0.0,
+            frames: 0,
+            locked: false,
+            base: Baseline::default(),
+            error: None,
+        });
+        assert!(q.drop_action("p", b));
+        assert!(q.sent.is_none());
+        assert_eq!(q.queue.len(), 1);
+    }
+
+    #[test]
+    fn a_salvage_through_the_panel_empties_it_puts_the_items_in_and_presses_salvage() {
+        let shut = SalvageListView::default();
+        assert!(panel_salvage(&shut, &[ObjectId(5)]).is_err());
+        let open = SalvageListView {
+            visible: true,
+            tool: Some(ObjectId(9)),
+            ..SalvageListView::default()
+        };
+        assert_eq!(
+            panel_salvage(&open, &[ObjectId(5), ObjectId(6)]).expect("open"),
+            [
+                UiRequest::SalvageList(SalvageAction::Clear),
+                UiRequest::SalvageList(SalvageAction::Add(ObjectId(5))),
+                UiRequest::SalvageList(SalvageAction::Add(ObjectId(6))),
+                UiRequest::SalvageList(SalvageAction::Submit),
+            ]
+        );
+        assert_eq!(Kind::OpenSalvage(ObjectId(9)).name(), "items.open_salvage");
     }
 
     #[test]

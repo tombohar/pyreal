@@ -19,10 +19,12 @@ pub mod creation;
 pub mod death_recap;
 pub mod discovery;
 pub mod dungeon;
+pub mod dungeon_view;
 pub mod edit;
 pub mod explore;
 pub mod game;
 pub mod hide;
+pub mod hotkeys;
 pub mod hud;
 pub mod input;
 pub mod kit;
@@ -37,6 +39,7 @@ pub mod paste_item;
 pub mod plates;
 pub mod plugins;
 pub mod pregame;
+pub mod procs;
 pub mod quiet;
 pub mod scheme;
 pub mod sense;
@@ -93,6 +96,18 @@ pub struct Drag {
     pub command: Option<hud::cross::PluginCommand>,
     /// A command button, picked up from its window or a shortcut bar slot.
     pub button: Option<panels::command_buttons::ButtonDrag>,
+}
+
+impl Drag {
+    /// An item in hand that a drop on the world would give, put in or set down there.
+    fn lands_in_world(&self) -> bool {
+        self.active
+            && self.from_shortcut.is_none()
+            && self.spell.is_none()
+            && self.button.is_none()
+            && self.stance.is_none()
+            && self.command.is_none()
+    }
 }
 
 /// A spell bar slot: its tab and its slot.
@@ -152,7 +167,7 @@ pub struct Outcome {
     pub identify_spell: Option<u32>,
     /// Open the chat line with this already typed (a tell to a friend).
     pub chat_prefill: Option<String>,
-    /// Put this on the chat line after what is typed (Share Waypoint).
+    /// Put this on the chat line after what is typed (Share Location).
     pub chat_paste: Option<String>,
     /// Put this item's line on the chat line at the caret (Paste to Chat).
     pub chat_item: Option<paste_item::Line>,
@@ -172,6 +187,8 @@ pub struct Outcome {
     pub button_place: Option<(u32, Option<u32>, Option<u32>)>,
     /// An item shortcut dropped on a bar slot: the slot, and the one it was picked up from.
     pub item_on_bar: Option<(u32, Option<u32>)>,
+    /// Where each drop on the world among the requests was let go, in order.
+    pub drops_at: Vec<(f32, f32)>,
     /// Plugins' commands the player ran from a cross hotbar slot, `(plugin, verb)`.
     pub plugin_commands: Vec<(String, String)>,
     /// The book window was closed.
@@ -211,7 +228,7 @@ pub struct HorizonUi {
     pub popouts_offered: bool,
     /// The popped-out windows' own shares of the interface.
     pub panes: panels::popout::Panes,
-    /// Low-Power Mode's card: the last tells and the rows the running feature adds.
+    /// Low-Power Mode's card: the last tells.
     pub low_power: low_power::CardMemory,
     /// Seconds since the interface came up.
     pub time: f64,
@@ -221,6 +238,8 @@ pub struct HorizonUi {
     pub drops: Vec<(crate::draw::Rect, Option<kit::Drop>)>,
     /// Whether the pointer is over something of the interface this frame.
     pub pointer_over_ui: bool,
+    /// Whether an item in hand is over the world, where the world's pick still follows the pointer.
+    pub drag_over_world: bool,
     /// Whether a text box has the keyboard.
     pub text_focus: bool,
     preview_shown: bool,
@@ -288,7 +307,10 @@ impl HorizonUi {
             None => String::new(),
         };
         self.windows.options_page.waypoint_style = self.options.waypoint_style;
+        self.windows.options_page.distance_units = self.options.distance_units;
         self.windows.options_page.nav_marks = self.options.nav_marks;
+        self.windows.options_page.rynth_colours = self.options.rynth_colours;
+        self.windows.options_page.land_view = self.options.land_view;
         self.windows.dungeon.follow(
             state,
             &self.art,
@@ -296,6 +318,9 @@ impl HorizonUi {
             &who,
             self.time,
         );
+        self.windows
+            .dungeon_window
+            .load(self.hud.settings_dir.as_deref());
         self.follow_discovery(state, &who, out);
         self.windows.sense.load(self.hud.settings_dir.as_deref());
         for text in self.windows.sense.follow(state, self.time) {
@@ -351,17 +376,12 @@ impl HorizonUi {
                 });
             }
         }
-        // A trip under way points the ring at where it walks next.
-        let next = state
-            .travel
-            .going
-            .then(|| state.travel.route.first().copied())
-            .flatten()
-            .map(|(ns, ew)| waypoint::Waypoint { ns, ew, name: None });
-        let Some(w) = next.as_ref().or(waypoints.active.as_ref()) else {
+        // The ring points where the radar's arrow and the Navigation card's compass do.
+        let Some((bearing, _)) =
+            waypoint::target(self.hud.nav_card.as_ref(), state, waypoints.active.as_ref())
+        else {
             return;
         };
-        let (bearing, _) = w.way_from(here);
         self.waypoint_ring = (!state.in_dungeon && self.options.waypoint_style.on_character())
             .then_some(pyreal_client_contract::overlay::WaypointRing {
                 bearing,
@@ -384,6 +404,7 @@ impl HorizonUi {
             StartScreen::Game => Screen::Game,
         };
         let mut windows = panels::Windows::default();
+        windows.rynthsuite = options.rynthsuite;
         for w in &options.open {
             windows.open_by_name(w);
         }
@@ -392,8 +413,6 @@ impl HorizonUi {
         hud.log.rules.clone_from(&options.chat_rules);
         hud.log.left.clone_from(&options.chat_left);
         hud.combat_ammo = options.combat_ammo;
-        hud.hide_automation_menu = !options.automation_menu;
-        hud.log.automations_on = options.automation_menu;
         hud.main_hand = options.dual_wield_main_hand;
         Self {
             art,
@@ -413,6 +432,7 @@ impl HorizonUi {
             wants_escape: false,
             drops: Vec::new(),
             pointer_over_ui: false,
+            drag_over_world: false,
             text_focus: false,
             preview_shown: false,
             in_world_since: None,
@@ -462,6 +482,7 @@ impl HorizonUi {
     ) -> Outcome {
         self.time += dt;
         list.clear();
+        crate::ui::waypoint::use_units(self.options.distance_units);
         // With no server to reach, a start on the game screen shows the HUD over a sample player.
         let preview;
         let world = state;
@@ -499,11 +520,11 @@ impl HorizonUi {
                 .death_came(self.options.death_recap_opens, self.time);
         }
         self.follow_waypoint(state, &mut out);
-        self.windows.automation.begin_frame();
-        self.windows.travel.controls.clear();
-        self.windows.travel.texts.clear();
+        self.windows.follow_dreamweave(state);
+        self.windows.navigate.controls.clear();
+        self.windows.navigate.texts.clear();
         self.windows
-            .follow_trip(&state.travel, state.in_world, self.time);
+            .follow_navigate(p.art, state, self.time, &mut out);
         if state.in_world {
             let dir = self.hud.settings_dir.as_deref();
             self.windows
@@ -541,15 +562,19 @@ impl HorizonUi {
             self.windows
                 .sort_rules
                 .load_for(dir, &state.address, &state.name);
-            let down = input.down[0];
             self.windows
-                .follow_automation(dir, &state.address, &state.name, scale, down);
+                .follow_automation(dir, &state.address, &state.name);
             self.windows
                 .follow_command_buttons(dir, &state.address, &state.name);
             // Only where windows can be popped out: elsewhere the file is left as it is.
-            if self.popouts_offered {
+            if self.popouts_offered && self.options.allow_popouts {
                 self.windows
                     .follow_popouts(dir, &state.address, &state.name, self.time);
+            }
+            // After the pop-outs, so a window popped out is theirs to open again.
+            if self.options.remember_windows {
+                self.windows
+                    .follow_places(dir, &state.address, &state.name, self.time);
             }
             let server: Vec<_> = state
                 .shortcuts
@@ -563,6 +588,7 @@ impl HorizonUi {
         } else {
             self.windows.marks.left_world();
             self.windows.monsters.left_world();
+            self.windows.keep_places_now();
         }
         // The scripted steps: the first three seconds into the world, then one every two.
         if state.in_world && state.connected {
@@ -647,8 +673,10 @@ impl HorizonUi {
                 self.screen = Screen::Lobby;
             }
         }
-        // Panels pop out in the world only.
-        self.windows.popouts_offered = self.popouts_offered && self.screen == Screen::Game;
+        // Panels pop out in the world only, while the player allows it.
+        self.windows.popouts_offered =
+            self.popouts_offered && self.options.allow_popouts && self.screen == Screen::Game;
+        self.windows.options_page.popouts_host = self.popouts_offered;
         // The map's world is built in the background from the log-on, so the map opens drawn.
         if matches!(
             self.screen,
@@ -695,6 +723,7 @@ impl HorizonUi {
                     || self.windows.is_open(panels::WindowId::BugReport)
                 {
                     self.windows.options_page.scale = self.options.scale;
+                    self.windows.options_page.cursor_size = self.options.cursor_size;
                     self.windows.options_page.window = screen;
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
                     self.windows
@@ -754,6 +783,7 @@ impl HorizonUi {
                 let open = self.windows.any_open();
                 if open {
                     self.windows.options_page.scale = self.options.scale;
+                    self.windows.options_page.cursor_size = self.options.cursor_size;
                     self.windows.options_page.window = screen;
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
                 }
@@ -803,7 +833,7 @@ impl HorizonUi {
                     ctx.input.keys.clear();
                     ctx.input.chars.clear();
                 }
-                self.hud.key_layout = self.options.key_layout.unwrap_or_default();
+                self.hud.key_layout = self.options.key_layout_in_effect();
                 // Any modal box still up from last frame, whoever asked it.
                 let modal = self.hud.log_out_open()
                     || (state.in_world && self.options.asks_key_layout())
@@ -819,6 +849,10 @@ impl HorizonUi {
                         std::mem::take(&mut ctx.input.wheel),
                     )
                 });
+                // The box answers Enter: the chat keys do not open the line under it.
+                if modal {
+                    ctx.input.actions.retain(|a| !chat::is_chat_action(*a));
+                }
                 // The game's boxes are drawn last, over everything: a press on one is the box's,
                 // and nothing drawn under it may take it first.
                 let (mx, my) = ctx.input.mouse;
@@ -837,6 +871,7 @@ impl HorizonUi {
                     .is_some()
                     .then(|| hide::Blind::begin(&p, &mut ctx));
                 self.hud.other_text_focus = self.windows.has_text_focus();
+                let window_text = self.windows.text_focus_mark();
                 // The plugins' windows open, closed and sized as the plugins have them; a press
                 // off an open plugin choice's list closes it before anything under it sees it.
                 self.windows.follow_plugins(&p, &ctx);
@@ -852,14 +887,7 @@ impl HorizonUi {
                     self.rules_seen.clone_from(&self.options.chat_rules);
                 }
                 if self.options.chat != self.chat_seen {
-                    // The settings never hold the Automation tab: it stays where it is.
-                    let auto = self.hud.log.tabs.automation().cloned();
-                    let place = self.hud.log.tabs.automation_window;
                     self.hud.log.tabs.clone_from(&self.options.chat);
-                    self.hud.log.tabs.automation_window = place;
-                    if let Some(a) = auto {
-                        self.hud.log.tabs.add_automation(Some(&a));
-                    }
                     self.chat_seen.clone_from(&self.options.chat);
                 }
                 // The HUD is under every window: the pointer over a window is not over it.
@@ -926,7 +954,17 @@ impl HorizonUi {
                     .huds(&mut p, &mut ctx, &mut self.hud.layout, editing, &game);
                 ctx.input.occluders = hud_occluders;
                 self.windows.spell_tab = self.hud.spell_tab();
+                for name in panels::rynth_settings::HUD_ELEMENTS {
+                    let size = self
+                        .hud
+                        .layout
+                        .placements
+                        .get(name)
+                        .map_or(1.0, |p| p.scale);
+                    self.windows.rynth_settings.hud_sizes.insert(name, size);
+                }
                 self.windows.options_page.scale = self.options.scale;
+                self.windows.options_page.cursor_size = self.options.cursor_size;
                 self.windows.options_page.window = screen;
                 self.windows.options_page.orbit = self.options.orbit;
                 self.windows.options_page.pad = self.options.pad;
@@ -943,13 +981,18 @@ impl HorizonUi {
                 self.windows.tracker.notify_all = self.options.quest_notices_all;
                 self.windows.options_page.assess_on_hover = self.options.assess_on_hover;
                 self.windows.options_page.assess_looted = self.options.assess_looted;
+                self.windows.options_page.character_backup = self.options.character_backup;
                 self.windows.compare_worn = self.options.compare_worn;
                 self.hud.keep_spells_lit = !self.options.spell_dimming;
                 self.windows.options_page.spell_dimming = self.options.spell_dimming;
                 self.hud.combat_ammo = self.options.combat_ammo;
                 self.hud.main_hand = self.options.dual_wield_main_hand;
                 self.windows.options_page.combat_ammo = self.options.combat_ammo;
+                self.hud.bars_locked = self.options.bars_locked;
+                self.windows.options_page.bars_locked = self.options.bars_locked;
                 self.windows.options_page.compare_worn = self.options.compare_worn;
+                self.windows.skill_formulas = self.options.skill_formulas;
+                self.windows.options_page.skill_formulas = self.options.skill_formulas;
                 self.windows.show_item_counts = self.options.item_counts;
                 self.windows.sort_loot = self.options.sort_loot;
                 self.windows.options_page.sort_loot = self.options.sort_loot;
@@ -958,21 +1001,25 @@ impl HorizonUi {
                 self.hud.ending.threshold = self.options.effects_ending;
                 self.windows.options_page.low_health = self.options.low_health;
                 self.windows.options_page.death_recap_opens = self.options.death_recap_opens;
-                self.hud.hide_automation_menu = !self.options.automation_menu;
-                self.hud.log.automations_on = self.options.automation_menu;
-                self.windows.options_page.automation_menu = self.options.automation_menu;
+                self.windows.rynthsuite = self.options.rynthsuite;
+                self.windows.options_page.rynthsuite = self.options.rynthsuite;
                 self.hud.spell_rows = self.options.spell_rows;
                 self.hud.status_style = self.options.status_style;
                 self.hud.combat_numbers.switches = self.options.combat_numbers;
                 self.windows.options_page.combat_numbers = self.options.combat_numbers;
                 self.windows.options_page.status_style = self.options.status_style;
                 self.windows.options_page.colour_scheme = self.options.colour_scheme;
+                self.windows.options_page.allow_popouts = self.options.allow_popouts;
+                self.windows.options_page.remember_windows = self.options.remember_windows;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
+                self.windows.options_page.distance_units = self.options.distance_units;
                 self.windows.options_page.nav_marks = self.options.nav_marks;
+                self.windows.options_page.rynth_colours = self.options.rynth_colours;
+                self.windows.options_page.land_view = self.options.land_view;
                 self.hud.waypoint_style = self.options.waypoint_style;
                 self.hud.awareness = self.options.awareness;
                 self.windows.options_page.awareness = self.options.awareness;
-                self.windows.options_page.chat = self.hud.log.tabs.without_automation();
+                self.windows.options_page.chat = self.hud.log.tabs.clone();
                 self.windows
                     .options_page
                     .chat_rules
@@ -982,7 +1029,8 @@ impl HorizonUi {
                     .chat_rule_counts
                     .clone_from(&self.hud.log.rule_counts);
                 self.windows.options_page.chat_style = self.options.chat_style;
-                self.windows.options_page.key_layout = self.options.key_layout.unwrap_or_default();
+                self.windows.options_page.key_layout = self.options.key_layout_in_effect();
+                self.windows.options_page.inverted_camera_keys = self.options.inverted_camera_keys;
                 self.hud.log.style = self.options.chat_style;
                 self.windows
                     .options_page
@@ -1005,9 +1053,6 @@ impl HorizonUi {
                 let windows_only = ctx.input.occluders.len();
                 ctx.input.occluders.extend(layout);
                 self.hud.log.overlays(&mut p, &mut ctx, state, &mut out);
-                for ask in self.hud.log.take_automation_asks() {
-                    self.windows.automation_glyph(ask, self.time);
-                }
                 // A tab menu's Rules opens Settings on the Chat page's rules.
                 if std::mem::take(&mut out.open_chat_rules) {
                     self.windows.open(panels::WindowId::Options, self.time);
@@ -1055,6 +1100,9 @@ impl HorizonUi {
                     state,
                     &mut out,
                 );
+                for ask in std::mem::take(&mut self.windows.rynth_settings.hud_asks) {
+                    self.hud.rynth_ask(ask, &mut self.windows);
+                }
                 if let Some(text) = out.chat_prefill.take() {
                     self.hud.open_chat(text);
                 }
@@ -1102,6 +1150,11 @@ impl HorizonUi {
                 self.windows.questions(&mut p, &mut ctx, state, &mut out);
                 self.windows.keep_question(&mut p, &mut ctx);
                 self.windows.group_question(&mut p, &mut ctx, &mut out);
+                // A window's box not drawn with the keyboard this frame lets it go; one in a
+                // popped-out window is drawn there.
+                let drawn =
+                    ctx.input.text_focus || self.hud.log.has_text_focus() || self.panes.typing();
+                self.windows.let_go_undrawn_text(window_text, drawn);
                 let part = self.windows.part_of_stack();
                 // A picked item of a group carries the whole group.
                 let group = ctx
@@ -1121,7 +1174,9 @@ impl HorizonUi {
                 // A drag of a picked item onto a pack moves the whole group.
                 self.windows.group_requests(state, &mut out.requests);
                 // What would sell, salvage, trade, give or drop a Keep item waits for a yes.
-                self.windows.hold_keep(state, &mut out.requests);
+                out.drops_at = self
+                    .windows
+                    .hold_keep(state, ctx.input.mouse, &mut out.requests);
                 if let Some((slot, bind)) = out.cross_bind.take() {
                     self.hud.cross.assign(slot, Some(bind));
                 }
@@ -1129,7 +1184,9 @@ impl HorizonUi {
                     self.windows
                         .place_command_button(state, id, from, to, &mut out.requests);
                 }
-                if let Some((to, from)) = out.item_on_bar.take() {
+                // A command button kept off the bar while RynthSuite is off stays where it was.
+                if let Some((to, from)) = out.item_on_bar.take().filter(|_| self.windows.rynthsuite)
+                {
                     self.windows.command_buttons.item_dropped_on_bar(to, from);
                 }
                 if let Some((spell, from, to)) = out.spell_place.take() {
@@ -1206,6 +1263,7 @@ impl HorizonUi {
         hud::pad::overlays(&mut p, &mut ctx);
         self.drops = std::mem::take(&mut ctx.drops);
         self.pointer_over_ui = ctx.hot || ctx.input.captured;
+        self.drag_over_world = !ctx.hot && ctx.drag.as_ref().is_some_and(Drag::lands_in_world);
         self.text_focus = ctx.input.text_focus;
         // Escape is the interface's while it has something to close or let go of; otherwise it is
         // the game's (cancel a use, let a power bar go).
@@ -1220,6 +1278,8 @@ impl HorizonUi {
             || self.windows.admin.map_armed
             || (self.screen == Screen::Game
                 && (hud::escape_deselects(state, false) || hud::escape_logs_out(state, false)));
+        // The hotkeys fired since the last frame are carried out, and `/rc hotkey` answered.
+        self.windows.follow_hotkeys(state, self.time, &mut out);
         // Low-Power Mode draws its card alone, in place of the world and the interface.
         if world.low_power_for.is_some() {
             low_power::draw_card(

@@ -4,7 +4,7 @@
 //! The table's answers are RynthAi's (RynthSuite `rc/2026.11.next`, `ExpressionEngine.cs`), most
 //! taken from the cases of its own tests (`ExpressionTests.cs`), with the same made-up world for the
 //! cases that read the game ([`crate::vm::World`]). A row marked with a known difference is one where
-//! the two engines are known to disagree and Pyreal's author is to decide which is right: when the
+//! the two engines are known to disagree and the developer is to decide which is right: when the
 //! answers differ it is listed under that difference, not as a failure.
 
 use crate::vm::Vm;
@@ -34,7 +34,7 @@ pub struct Case {
 pub enum Outcome {
     /// The same answer.
     Pass,
-    /// A different answer on a row of a known difference: for Pyreal's author to decide.
+    /// A different answer on a row of a known difference: for the developer to decide.
     Known(String),
     /// A different answer.
     Mismatch,

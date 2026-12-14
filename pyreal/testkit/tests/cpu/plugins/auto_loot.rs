@@ -157,7 +157,10 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     let (mut run, mut dir) = rig(
         "auto-loot-profile",
         &[
-            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            (
+                "auto-loot.toml",
+                "profile = \"Loot.utl\"\nrynth_loot_like_kept = true\n",
+            ),
             ("Loot.utl", &profile()),
         ],
         vec![opal, creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
@@ -210,7 +213,48 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     let row = row.feature(BotFeature::Loot).expect("row");
     assert_eq!(
         row.report.settings.as_deref(),
-        Some("Items you marked Keep, and Loot.utl.")
+        Some("RynthAi's looter with Loot.utl. My kills.")
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn auto_loot_leaves_items_like_a_keep_item_to_the_profile_while_loot_items_marked_keep_is_off() {
+    let opal = item(
+        0x5000_0201,
+        "Black Opal",
+        SCRIPTED_PLAYER,
+        10,
+        item_type::GEM,
+    );
+    let (mut run, mut dir) = rig(
+        "auto-loot-like-kept-off",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![opal, creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
+    );
+    run.host()
+        .set_automation_marks(BTreeMap::from([(0x5000_0201, Mark::Keep)]));
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut another_opal = item(0x8000_0701, "Black Opal", c, 10, item_type::GEM);
+    another_opal.class = 0x0201;
+    run.spawn(vec![
+        corpse_of(c, "Drudge Skulker", (0.0, 0.01)),
+        another_opal,
+        item(0x8000_0702, "Diamond Ring", c, 9000, item_type::JEWELRY),
+    ]);
+    run.advance(15.0);
+    assert!(in_pack(&run, 0x8000_0702), "the profile takes the ring");
+    assert!(
+        !in_pack(&run, 0x8000_0701),
+        "no rule takes the opal, and the carried one's Keep mark is its own: {:#?}",
+        picked(&run)
     );
     dir.cleanup().expect("cleaned up");
 }
@@ -298,7 +342,7 @@ fn a_profile_picked_on_the_row_changes_what_the_next_kill_gives_without_logging_
             .report
             .settings
             .as_deref(),
-        Some("Items you marked Keep, and Everything.utl.")
+        Some("RynthAi's looter with Everything.utl. My kills.")
     );
     // None: the Keep marks only, and nothing here is marked.
     run.host().set_automation_loot(LootChange::Profile(None));
@@ -316,7 +360,7 @@ fn a_profile_picked_on_the_row_changes_what_the_next_kill_gives_without_logging_
             .report
             .settings
             .as_deref(),
-        Some("Items you marked Keep.")
+        Some("RynthAi's looter with no loot profile. My kills.")
     );
     dir.cleanup().expect("cleaned up");
 }
@@ -483,8 +527,16 @@ fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_ch
     run.server_says(&[pyreal_testkit::scripted_fights::death_motion(theirs)]);
     run.advance(1.5);
     run.remove(theirs);
+    // As the server describes a corpse: "Killed by" its killer.
+    let killed_by = |mut c: ScriptedObject, by: &str| {
+        c.strings = vec![(16, format!("Killed by {by}."))];
+        c
+    };
     run.spawn(vec![
-        corpse_of(0x8000_0602, "Drudge Skulker", (0.01, 0.0)),
+        killed_by(
+            corpse_of(0x8000_0602, "Drudge Skulker", (0.01, 0.0)),
+            "Stranger",
+        ),
         item(
             0x8000_0702,
             "Drudge Charm",
@@ -496,7 +548,10 @@ fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_ch
     run.advance(0.5);
     run.remove(mine);
     run.spawn(vec![
-        corpse_of(0x8000_0601, "Drudge Skulker", (0.0, 0.01)),
+        killed_by(
+            corpse_of(0x8000_0601, "Drudge Skulker", (0.0, 0.01)),
+            "Alba",
+        ),
         item(
             0x8000_0701,
             "Drudge Charm",
@@ -545,7 +600,7 @@ fn an_item_the_server_refuses_or_too_heavy_is_left_once_with_its_line() {
     let notes = lines(&mut run, LineKind::Note);
     for line in [
         "Auto-Loot: Left the Quest Key in the Corpse of Drudge Skulker (#1) because you can carry only one.",
-        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker (#1) because it is too heavy to carry.",
+        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker (#1) because you can't carry any more weight.",
     ] {
         assert_eq!(notes.iter().filter(|l| *l == line).count(), 1, "{line}: {notes:#?}");
     }
@@ -572,15 +627,6 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
         container: Some(SCRIPTED_PLAYER),
         ..ScriptedObject::default()
     };
-    let mut mace = item(
-        0x5000_0302,
-        "Iron Mace",
-        SCRIPTED_PLAYER,
-        200,
-        item_type::MELEE_WEAPON,
-    );
-    mace.material = Some(64);
-    mace.workmanship = Some(5.0);
     let bag = |id: u32, units: u16| ScriptedObject {
         id,
         name: format!("Salvage ({units})"),
@@ -597,19 +643,33 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
     let (mut run, mut dir) = rig(
         "auto-loot-salvage",
         &[
-            ("auto-loot.toml", "profile = \"Loot.utl\"\ntidy = false\n"),
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
             ("Loot.utl", &profile()),
         ],
-        vec![ust, mace, bag(0x5000_0401, 30), bag(0x5000_0402, 40)],
+        vec![
+            ust,
+            bag(0x5000_0401, 30),
+            bag(0x5000_0402, 40),
+            creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01)),
+        ],
     );
     switch(&mut run, BotFeature::Loot);
-    run.advance(20.0);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    // The looter salvages what it took by a Salvage rule: a mace from its own kill.
+    let c = 0x8000_0601;
+    let mut mace = item(0x8000_0702, "Iron Mace", c, 200, item_type::MELEE_WEAPON);
+    mace.material = Some(64);
+    mace.workmanship = Some(5.0);
+    run.spawn(vec![corpse_of(c, "Drudge Skulker", (0.0, 0.01)), mace]);
+    run.advance(30.0);
     let sent = run.sent();
     assert!(
         sent.iter().any(|s| s.as_str() == "CreateTinkeringTool"),
         "the mace salvaged: {sent:#?}"
     );
-    assert!(!in_pack(&run, 0x5000_0302));
+    assert!(!in_pack(&run, 0x8000_0702));
     // Every bag of iron at workmanship 4 or 5 in one now.
     let bags = run.salvage_bags();
     let units: u32 = bags.iter().map(|(_, u, _)| *u).sum();
@@ -619,17 +679,71 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
 }
 
 #[test]
-fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back() {
-    let wares = ScriptedObject {
-        id: 0x7000_0001,
-        name: "Mana Charge".into(),
-        obj_type: item_type::MISC,
-        container: Some(0x8000_0901),
-        value: 40,
-        max_stack: Some(100),
-        stack: Some(1),
+fn autosalvage_by_command_takes_only_what_nothing_protects_through_the_client() {
+    const NUM_TIMES_TINKERED: u32 = 171;
+    const BONDED: u32 = 33;
+    const GOOD: u32 = 0x5000_0302;
+    let ust = ScriptedObject {
+        id: 0x5000_0301,
+        name: "Ust".into(),
+        obj_type: item_type::TINKERING_TOOL,
+        container: Some(SCRIPTED_PLAYER),
         ..ScriptedObject::default()
     };
+    let mace = |id: u32, name: &str, value: u32, ints: Vec<(u32, i32)>| {
+        let mut m = item(id, name, SCRIPTED_PLAYER, value, item_type::MELEE_WEAPON);
+        m.material = Some(64);
+        m.workmanship = Some(5.0);
+        m.ints = ints;
+        m
+    };
+    let (mut run, mut dir) = rig(
+        "auto-loot-autosalvage",
+        &[
+            (
+                "auto-loot.toml",
+                "looter = \"rynth\"
+profile = \"Loot.utl\"
+rynth_salvage_carried = true
+",
+            ),
+            ("Loot.utl", &profile()),
+        ],
+        vec![
+            ust,
+            mace(GOOD, "Iron Mace", 200, Vec::new()),
+            mace(
+                0x5000_0303,
+                "Tinkered Mace",
+                200,
+                vec![(NUM_TIMES_TINKERED, 1)],
+            ),
+            mace(0x5000_0304, "Bonded Mace", 200, vec![(BONDED, 1)]),
+            mace(0x5000_0305, "Prize Mace", 6000, Vec::new()),
+        ],
+    );
+    switch(&mut run, BotFeature::Loot);
+    run.advance(10.0);
+    // Nothing carried is salvaged on its own.
+    assert!(in_pack(&run, GOOD));
+    run.type_line("/ub autosalvage force");
+    run.advance(30.0);
+    let printed = run.printed();
+    assert!(!in_pack(&run, GOOD), "{printed:#?}");
+    for id in [0x5000_0303, 0x5000_0304, 0x5000_0305] {
+        assert!(in_pack(&run, id), "{id:#x} {printed:#?}");
+    }
+    assert!(
+        printed
+            .iter()
+            .any(|l| l == "Salvage would take 1 item you carry. Iron Mace."),
+        "{printed:#?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn auto_sell_walks_to_the_vendor_when_two_slots_are_left_sells_junk_and_walks_back() {
     let vendor = ScriptedObject {
         id: 0x8000_0901,
         name: "Thomas the Shopkeeper".into(),
@@ -664,13 +778,24 @@ fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back
         &[
             ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
             ("Loot.utl", &profile()),
-            (
-                "auto-sell.toml",
-                "free_slots = 200\n[[restock]]\nname = \"Mana Charge\"\ncount = 3\n",
-            ),
+            // An older file's settings are passed over: the trip waits for 2 free slots.
+            ("auto-sell.toml", "free_slots = 200\n"),
         ],
-        vec![vendor, wares, junk, bracelet, keep],
+        vec![vendor, junk, bracelet, keep],
     );
+    // The pack of 102 holds the three and 97 pebbles: 2 slots left.
+    let fill: Vec<ScriptedObject> = (0..97)
+        .map(|i| {
+            item(
+                0x5000_1000 + i,
+                "Pebble",
+                SCRIPTED_PLAYER,
+                1,
+                item_type::MISC,
+            )
+        })
+        .collect();
+    run.spawn(fill);
     run.host().set_automation_marks(BTreeMap::from([
         (0x5000_0501, Mark::Junk),
         (0x5000_0503, Mark::Keep),
@@ -704,8 +829,8 @@ fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back
         "the Keep-marked one kept"
     );
     assert!(
-        sent.iter().any(|s| s.starts_with("vendor_buy")),
-        "the restock bought: {sent:#?}"
+        !sent.iter().any(|s| s.starts_with("vendor_buy")),
+        "nothing bought: {sent:#?}"
     );
     let end = run.player_place().expect("a place");
     let d = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
@@ -906,56 +1031,36 @@ fn auto_loot_snapshot_timings_over_a_big_corpse() {
     dir.cleanup().expect("cleaned up");
 }
 
-/// A character trained in War Magic who doesn't know Incantation of Acid Arc, in a world of
-/// `era`, over a corpse of its kill holding a quill, an ink and a glyph that spell's scroll is
-/// made from and a glyph no unknown spell needs: what Auto-Loot takes.
-fn level_viii_taken(era: pyreal_primitives::EraId) -> Vec<u32> {
-    let dir = pyreal_dat::testing::ScratchDir::new("auto-loot-viii").expect("a scratch folder");
-    let auto = dir.path().join("automation");
-    std::fs::create_dir_all(&auto).expect("the automation folder");
-    std::fs::write(auto.join("auto-loot.toml"), "").expect("a settings file");
-    let mut run = PluginRun::new().with_spells(&[(4423, "Incantation of Acid Arc", 1)], false);
-    run.host().set_automation_dir(Some(dir.path().to_owned()));
-    run.scripted_world(
-        "Alba",
-        vec![creature(0x8000_0501, "Pristine Shard Golem", (0.0, 0.01))],
-    );
-    run.world_mut().set_era_features(era.features());
-    run.set_skill("War Magic", 300);
-    run.place_player(HERE.0, HERE.1);
-    run.advance(0.5);
-    switch(&mut run, BotFeature::Loot);
-    fight(&mut run, 20);
-    kill(&mut run, 0x8000_0501);
-    run.remove(0x8000_0501);
-    let c = 0x8000_0601;
-    let misc = item_type::SPELL_COMPONENTS;
-    run.spawn(vec![
-        corpse_of(c, "Pristine Shard Golem", (0.0, 0.01)),
-        item(0x8000_0701, "Quill of Infliction", c, 50_000, misc),
-        item(0x8000_0702, "Parabolic Ink", c, 50_000, misc),
-        item(0x8000_0703, "Glyph of Corrosion", c, 50_000, misc),
-        item(0x8000_0704, "Glyph of Healing", c, 50_000, misc),
-    ]);
-    run.advance(15.0);
-    let taken = [0x8000_0701, 0x8000_0702, 0x8000_0703, 0x8000_0704]
-        .into_iter()
-        .filter(|id| in_pack(&run, *id))
-        .collect();
-    let mut dir = dir;
-    dir.cleanup().expect("cleaned up");
-    taken
-}
-
 #[test]
-fn level_viii_components_for_unknown_spells_are_looted_in_end_of_retail_and_never_in_2005_or_1999()
-{
-    use pyreal_primitives::EraId;
-    assert_eq!(
-        level_viii_taken(EraId::Eor),
-        [0x8000_0701, 0x8000_0702, 0x8000_0703],
-        "the glyph no unknown spell needs is left"
+fn auto_stack_leaves_a_stack_on_the_sell_list_alone_through_the_client() {
+    const FULLER: u32 = 0x5000_0701;
+    const LISTED: u32 = 0x5000_0702;
+    let pea = |id: u32, stack: u16| ScriptedObject {
+        stack: Some(stack),
+        max_stack: Some(100),
+        class: 77,
+        ..item(id, "Lead Pea", SCRIPTED_PLAYER, 1, item_type::MISC)
+    };
+    let (mut run, mut dir) = rig(
+        "auto-stack-sell-list",
+        &[("auto-loot.toml", "looter = \"rynth\"\n")],
+        vec![pea(FULLER, 90), pea(LISTED, 30)],
     );
-    assert!(level_viii_taken(EraId::Infiltration).is_empty());
-    assert!(level_viii_taken(EraId::Launch).is_empty());
+    run.world_mut()
+        .shop
+        .sell_list
+        .push((pyreal_primitives::ObjectId(LISTED), 1));
+    switch(&mut run, BotFeature::Loot);
+    run.advance(6.0);
+    let merges = |run: &PluginRun| {
+        run.sent()
+            .into_iter()
+            .filter(|s| s.starts_with("Stackable"))
+            .count()
+    };
+    assert_eq!(merges(&run), 0, "{:#?}", run.sent());
+    run.world_mut().shop.sell_list.clear();
+    run.advance(6.0);
+    assert_eq!(merges(&run), 1, "{:#?}", run.sent());
+    dir.cleanup().expect("cleaned up");
 }

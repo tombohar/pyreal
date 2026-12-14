@@ -179,10 +179,14 @@ pub struct HorizonFrontEnd {
     preview_clock: Option<f64>,
     /// Whether each pointer button went down over the world, so its release goes there too.
     world_press: [bool; 2],
+    /// Where each drop on the world waiting in the outbox was let go, in order.
+    drops_at: std::collections::VecDeque<(f32, f32)>,
     /// The player's input since [`Self::take_player_input`] last read it.
     player_input: PlayerInput,
     /// Whether each pointer button's last release ended a drag, as the front end says.
     release_dragged: [bool; 2],
+    /// Enter is held: the keyboard's repeats of it are no new presses.
+    enter_down: bool,
     /// The Admin window's teleport over the world: the pointer's window pixel, and a left or right
     /// click on the world since the last frame.
     tele_pointer: (i32, i32),
@@ -240,6 +244,8 @@ pub struct HorizonFrontEnd {
     /// The selection the ring lies under, kept from the frame, and the time it was kept at.
     ring_target: Option<(ObjectId, crate::ui::game::Relation)>,
     ring_time: f64,
+    /// What the selection asks the server about what is selected, as every interface asks.
+    selection_asks: pyreal_client_runtime::ui_context::SelectionAsks,
     /// Whether the ring's picture is uploaded.
     ring_uploaded: bool,
     /// Whether the art gives the ring an inner layer, which turns against the outer one.
@@ -319,8 +325,10 @@ impl HorizonFrontEnd {
             last_time: None,
             preview_clock: None,
             world_press: [false; 2],
+            drops_at: std::collections::VecDeque::new(),
             player_input: PlayerInput::default(),
             release_dragged: [false; 2],
+            enter_down: false,
             tele_pointer: (0, 0),
             tele_clicks: (false, false),
             strings: crate::strings::Strings::default(),
@@ -352,6 +360,7 @@ impl HorizonFrontEnd {
             patch: crate::state::PatchProgress::default(),
             ring_target: None,
             ring_time: 0.0,
+            selection_asks: Default::default(),
             ring_uploaded: false,
             ring_inner: false,
             was_gameplay: None,
@@ -401,6 +410,14 @@ impl HorizonFrontEnd {
             .options_page
             .settings_dir
             .clone_from(&self.ui.hud.settings_dir);
+        // The hotkeys are the PC's, kept beside the interface's settings.
+        let hotkeys = self
+            .ui
+            .hud
+            .settings_dir
+            .as_ref()
+            .map(|d| d.join(crate::ui::hotkeys::FILE_NAME));
+        self.ui.windows.hotkeys.load(hotkeys);
         self.ui.hud.log_out_text = self.strings.text(
             &store,
             pyreal_ui_logic::panels::logout::STRING_TABLE_ENUM,
@@ -501,7 +518,7 @@ impl HorizonFrontEnd {
     ) -> String {
         use pyreal_client_model::cmd::waypoint::WaypointCommand;
         match command {
-            WaypointCommand::Travel(to) => self.ui.windows.travel_command(&to, self.ui.time),
+            WaypointCommand::Travel(to) => self.ui.windows.travel_command(&to),
             other => self.ui.windows.waypoints.command(other),
         }
     }
@@ -541,6 +558,8 @@ impl HorizonFrontEnd {
     pub fn focus_lost(&mut self) {
         let f = &mut self.frame_input;
         (f.ctrl, f.shift, f.alt) = (false, false, false);
+        // No key-ups come for the keys still down.
+        self.ui.windows.hotkeys.tracker.reset();
     }
 
     /// The clipboard's text, for this frame's paste key.
@@ -719,12 +738,48 @@ impl HorizonFrontEnd {
         // While the HUD is being laid out the pointer, the wheel and the keys are the layout's:
         // nothing goes on to the game but a release, so nothing stays held.
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
-        // A key typed in a popped-out window is that window's while a text box of it has the
-        // keyboard, and Escape is always its own; the key bindings page takes any key.
-        let mut pane = match event {
-            HostEvent::KeyboardInput { key, .. } if !laying_out && !self.capturing_key() => {
-                self.ui.panes.takes_key(key.virtual_key)
+        // A key a hotkey takes, or the hotkeys editor's capture, goes nowhere else: neither to
+        // the game's key map nor to the interface. The key bindings page's capture comes first.
+        // Hotkeys are RynthSuite's, so none fires while Enable RynthSuite is off.
+        if let HostEvent::KeyboardInput { key, pressed, .. } = event {
+            if !self.capturing_key() {
+                let may_fire = !laying_out && self.ui.options.rynthsuite;
+                let f = &self.frame_input;
+                let mods = crate::ui::hotkeys::Mods::held(f.ctrl, f.alt, f.shift);
+                let typing = self.ui.text_focus || self.ui.panes.typing();
+                let in_world = self.in_gameplay();
+                if self.ui.windows.hotkeys.key(
+                    key.virtual_key,
+                    key.scan_code,
+                    *pressed,
+                    mods,
+                    in_world,
+                    typing,
+                    may_fire,
+                ) {
+                    self.player_input.pressed = true;
+                    return Routed { forward: false };
+                }
             }
+        }
+        // A held Enter's repeats neither send the line it opened nor open it again.
+        if let HostEvent::KeyboardInput { key, pressed, .. } = event {
+            if key.virtual_key == crate::ui::input::vk::ENTER && !self.frame_input.alt {
+                let repeat = *pressed && self.enter_down;
+                self.enter_down = *pressed;
+                if repeat {
+                    return Routed { forward: false };
+                }
+            }
+        }
+        // A key typed in a popped-out window is that window's while a text box of it has the
+        // keyboard, its step list's own keys while the list has it, and Escape is always its own;
+        // the key bindings page takes any key.
+        let mut pane = match event {
+            HostEvent::KeyboardInput { key, .. } if !laying_out && !self.capturing_key() => self
+                .ui
+                .panes
+                .takes_key(key.virtual_key, self.frame_input.ctrl),
             _ => None,
         };
         let f = &mut self.frame_input;
@@ -796,9 +851,11 @@ impl HorizonFrontEnd {
                 if matches!(key.virtual_key, 0x11 | 0xA2 | 0xA3) {
                     f.ctrl = *pressed;
                 }
-                // Keys go to the text box that has the keyboard, and never on to the world; a
-                // release is still forwarded so no action stays held.
-                if (self.ui.text_focus || laying_out || pane.is_some()) && *pressed && !switch {
+                // Keys go to the text box that has the keyboard, and the step list's own keys to
+                // it, and never on to the world; a release is still forwarded so no action stays
+                // held.
+                let kept = self.ui.text_focus || self.ui.windows.keeps_key(key.virtual_key, f.ctrl);
+                if (kept || laying_out || pane.is_some()) && *pressed && !switch {
                     forward = false;
                 }
                 // Control-C or Control-Insert copying the log's selection is the interface's: the
@@ -863,6 +920,16 @@ impl HorizonFrontEnd {
         let mut rest = Vec::with_capacity(events.len());
         for e in events {
             let a = e.action.0;
+            // A key shown on an open item menu's row chooses that row, on the menu's own item.
+            if gameplay
+                && self.ui.windows.item_menu.is_some()
+                && self.ui.windows.menu_keys.contains(&a)
+            {
+                if e.start {
+                    self.ui.windows.menu_key_pressed = Some(a);
+                }
+                continue;
+            }
             // The actions the interface answers itself: shortcut and window keys, and logging
             // out. Taken on the press; the release goes nowhere. Explore mode keeps its map and
             // Settings keys.
@@ -907,7 +974,10 @@ impl HorizonFrontEnd {
         }
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
         self.tele_pointer = mouse;
-        if gameplay && !self.ui.pointer_over_ui && !laying_out && !self.ui.windows.admin.map_armed {
+        // An item carried over the world hovers too, so what a drop would reach is lit, as
+        // retail named it while dragging.
+        let over_world = !self.ui.pointer_over_ui || self.ui.drag_over_world;
+        if gameplay && over_world && !laying_out && !self.ui.windows.admin.map_armed {
             cx.hover(mouse, None, true, now);
         }
         rest
@@ -933,8 +1003,9 @@ impl HorizonFrontEnd {
         // A right-click on something in the world other than a creature opens what can be done
         // with it.
         cx.set_right_click_menu(true);
-        // The shortcut slots holding command buttons are not empty to the runtime.
-        cx.set_held_shortcut_slots(self.ui.windows.command_buttons.held_slots());
+        // The shortcut slots holding command buttons are not empty to the runtime, while
+        // RynthSuite is on.
+        cx.set_held_shortcut_slots(self.ui.windows.bar_button_slots());
         if let Some(id) = cx.take_world_menu() {
             self.ui.windows.ask_world_menu(id);
         }
@@ -957,12 +1028,18 @@ impl HorizonFrontEnd {
         // only when a message arrives, and what counts down stalls and jumps.
         cx.hud_mut().now = now;
         cx.sync_hud();
+        // The selection's health and mana, asked of the server as every interface asks: a
+        // creature, a player or a pet for its health, something of the player's own for its mana,
+        // and a thing of no one's for neither.
+        self.selection_asks.frame(cx);
         let chat = cx.hud_mut().take_chat_lines(u64::from(self.in_gameplay()));
         let entering = cx.pregame().in_world
             || cx.pregame().phase == pyreal_client_contract::pregame::GamePhase::EnteringWorld;
         let in_game = self.in_gameplay();
         let chat = hold_early_chat(&mut self.early_chat, in_game, entering, chat);
         let combat = cx.hud_mut().take_combat_lines();
+        let damage_hits = cx.take_damage_hits();
+        let proc_scripts = cx.take_proc_scripts();
         let own_deaths = cx.hud_mut().take_own_deaths();
         let mut state = crate::state::snapshot(cx, chat);
         if in_game {
@@ -970,6 +1047,21 @@ impl HorizonFrontEnd {
                 .into_iter()
                 .map(crate::ui::game::ChatLine::from_message)
                 .collect();
+            let world = cx.model();
+            state.own_pets = damage_hits
+                .iter()
+                .flat_map(|h| [h.attacker, h.target])
+                .map(pyreal_primitives::ObjectId)
+                .filter(|id| {
+                    world.player.is_some()
+                        && world
+                            .weenie(*id)
+                            .is_some_and(|w| w.pwd.pet_owner == world.player)
+                })
+                .collect();
+            state.damage_hits = damage_hits;
+            state.proc_scripts = proc_scripts;
+            state.damage_feed = world.damage_feed.sent;
             state.own_deaths = own_deaths;
         }
         if self.ui.windows.admin_wants_weenies() {
@@ -1036,6 +1128,17 @@ impl HorizonFrontEnd {
         {
             let view = cx.hud().view(cx.objects());
             state.assessed = crate::state::assessed(&view, &state);
+            let healths = &cx.model().healths;
+            state.health_feed = healths.sent();
+            if state.health_feed {
+                state.healths = state
+                    .nameplates
+                    .iter()
+                    .map(|n| n.id)
+                    .chain(state.target.as_ref().map(|t| t.id))
+                    .filter_map(|id| Some((id, healths.share(id)?)))
+                    .collect();
+            }
             state.cast_at = cx
                 .model()
                 .magic
@@ -1182,6 +1285,7 @@ impl HorizonFrontEnd {
         state.key_bindings.clone_from(&self.keys);
         if let Some(keys) = state.key_bindings.as_mut() {
             crate::ui::panels::admin::offer_admin_key(keys, state.is_admin);
+            crate::ui::hud::offer_rynthsuite_keys(keys, self.ui.options.rynthsuite);
         }
         state.spell_tab_keys = spell_tab_keys(self.keys.as_ref());
         // A disconnection's notice, in the game's words: a token of the disconnect table, or the
@@ -1367,6 +1471,7 @@ impl HorizonFrontEnd {
             }
             if let Some(id) = self.ground {
                 state.loot = crate::state::loot(&view, id);
+                state.loot_on_behalf = view.used_on_behalf() == Some(id);
                 state.loot_packs = crate::state::loot_packs(&view, id);
                 state.loot_look = state
                     .loot
@@ -1493,7 +1598,8 @@ impl HorizonFrontEnd {
                 break;
             }
             for request in pending {
-                // A drop on the world picks what is under the pointer where the item was let go.
+                // A drop on the world picks what is under the pointer where the item was let go,
+                // which for one a Keep question held is not where the pointer is now.
                 if matches!(
                     request,
                     UiRequest::DragDrop {
@@ -1501,7 +1607,7 @@ impl HorizonFrontEnd {
                         ..
                     }
                 ) {
-                    let (x, y) = self.frame_input.mouse;
+                    let (x, y) = self.drops_at.pop_front().unwrap_or(self.frame_input.mouse);
                     cx.note_pointer(
                         pyreal_primitives::num::to_i32(x.round()),
                         pyreal_primitives::num::to_i32(y.round()),
@@ -1522,6 +1628,7 @@ impl HorizonFrontEnd {
             }
             cx.deliver_selection_notices(now);
         }
+        self.drops_at.clear();
         if !unowned.is_empty() {
             cx.queue(Vec::new(), unowned);
         }
@@ -1629,6 +1736,7 @@ impl HorizonFrontEnd {
                 .iter()
                 .chain(&out.action_taps)
                 .any(|&a| player_deed(a));
+        self.drops_at.extend(out.drops_at);
         for request in out.requests {
             self.outbox.emit(request);
         }
@@ -1691,6 +1799,9 @@ impl HorizonFrontEnd {
             match name.as_str() {
                 // `auto` lets the window choose again.
                 "scale" => options.scale = value.parse::<f32>().ok().map(|s| s.clamp(0.5, 3.0)),
+                crate::options::CURSOR_SIZE_KEY => {
+                    options.cursor_size = crate::options::parse_cursor_size(value);
+                }
                 "movement" => {
                     if let Some(m) = crate::options::parse_movement(value) {
                         options.orbit.movement = m;
@@ -1720,8 +1831,14 @@ impl HorizonFrontEnd {
                 "minimap-rotates" => options.minimap_rotates = value == "true",
                 "assess-on-hover" => options.assess_on_hover = value == "true",
                 "assess-looted" => options.assess_looted = value == "true",
+                crate::options::CHARACTER_BACKUP_KEY => {
+                    options.character_backup = value == "true";
+                }
                 "spell-dimming" => options.spell_dimming = value == "true",
                 "combat-ammo" => options.combat_ammo = value == "true",
+                crate::options::BARS_LOCKED_KEY | crate::options::SPELL_BARS_LOCKED_KEY => {
+                    options.bars_locked = value == "true";
+                }
                 "dual-wield-main-hand" => options.dual_wield_main_hand = value == "true",
                 crate::ui::panels::xp_tracker::ON_KEY => {
                     options.experience_tracker = value == "true";
@@ -1733,6 +1850,11 @@ impl HorizonFrontEnd {
                     options.quest_notices_all = value == "true";
                 }
                 "compare-worn" => options.compare_worn = value == "true",
+                crate::options::SKILL_FORMULAS_KEY => options.skill_formulas = value == "true",
+                crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
+                crate::options::REMEMBER_WINDOWS_KEY => {
+                    options.remember_windows = value == "true";
+                }
                 "item-counts" => options.item_counts = value == "true",
                 "sort-loot" => options.sort_loot = value == "true",
                 "effects-ending" => {
@@ -1743,13 +1865,17 @@ impl HorizonFrontEnd {
                 key if options.combat_numbers.set(key, value) => {}
                 key if options.awareness.set(key, value) => {}
                 key if options.nav_marks.set(key, value) => {}
+                key if options.rynth_colours.set(key, value) => {}
+                key if options.land_view.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         options.low_health = at;
                     }
                 }
                 crate::ui::death_recap::OPENS_KEY => options.death_recap_opens = value == "true",
-                "automation-menu" => options.automation_menu = value == "true",
+                crate::options::RYNTHSUITE_KEY | "automation-menu" => {
+                    options.rynthsuite = value == "true";
+                }
                 "spell-rows" => {
                     if let Some(n) = crate::options::parse_rows(value) {
                         options.spell_rows = n;
@@ -1770,10 +1896,18 @@ impl HorizonFrontEnd {
                         options.key_layout = Some(l);
                     }
                 }
+                crate::options::INVERTED_CAMERA_KEYS => {
+                    options.inverted_camera_keys = value == "true";
+                }
                 "chat-left" => options.chat_left = crate::ui::channels::parse(value),
                 "waypoints" => {
                     if let Some(s) = crate::ui::waypoint::WaypointStyle::from_word(value) {
                         options.waypoint_style = s;
+                    }
+                }
+                crate::ui::waypoint::UNITS_KEY => {
+                    if let Some(u) = crate::ui::waypoint::Units::from_word(value) {
+                        options.distance_units = u;
                     }
                 }
                 "mouse-turn" | "key-turn" | "tilt-min" | "tilt-max" | "camera-height"
@@ -1872,13 +2006,10 @@ impl HorizonFrontEnd {
         let target = self.ring_target.filter(|_| self.in_gameplay() && shown);
         if target.is_some() && !self.ring_uploaded {
             self.ring_uploaded = true;
-            let inner = crate::ring::inner_picture(&self.ui.art);
+            let (ring, inner) = crate::ring::pictures(&self.ui.art);
             self.ring_inner = inner.is_some();
-            let pictures = std::iter::once((
-                crate::ring::RING_TEXTURE,
-                crate::ring::picture(&self.ui.art),
-            ))
-            .chain(inner.map(|p| (crate::ring::RING_INNER_TEXTURE, p)));
+            let pictures = std::iter::once((crate::ring::RING_TEXTURE, ring))
+                .chain(inner.map(|p| (crate::ring::RING_INNER_TEXTURE, p)));
             for (texture, picture) in pictures {
                 if let Err(e) = cx.present_mut().overlay_upload(texture, &picture) {
                     self.ring_uploaded = false;
@@ -1995,27 +2126,16 @@ impl HorizonFrontEnd {
             }
             self.creation_built = Some(built);
         }
+        // The figure at its sex's size, as the character made stands in the world.
+        let scale = creation_scale(state.sex(&tables.chargen).map(|s| s.scale));
+        present.preview_set_scale(id, 0, scale);
         // While the face is chosen, the camera comes in on the face and shoulders.
         let close = creation.close_up();
-        let camera = pyreal_presentation::creation::camera(
-            heritage,
-            close,
-            pyreal_presentation::DisplayVariant::Modern,
-        );
-        let distance = if close {
-            CREATION_FACE_DISTANCE
-        } else {
-            CREATION_DISTANCE
-        };
+        let camera = creation_camera(heritage, close, scale);
         // A lens of its own, framing a whole figure from the camera's distance whatever the
         // world camera's field of view.
         present.preview_set_fov(id, CREATION_FOV);
-        // Stood further back than the shared camera, so the whole figure stands in its frame
-        // with the world around it.
-        present.preview_set_camera_position(
-            id,
-            pyreal_primitives::Vec3::new(camera[0], camera[1] * distance, camera[2]),
-        );
+        present.preview_set_camera_position(id, camera);
         present
             .preview_set_camera_direction_degrees(id, pyreal_primitives::Vec3::new(-5.0, 0.0, 0.0));
         present.preview_set_heading(id, 0, heading);
@@ -2202,10 +2322,10 @@ impl HorizonFrontEnd {
         self.overlay.items()
     }
 
-    /// Whether the Automations switch in Options is on; off, the engine runs nothing.
+    /// Whether the Enable RynthSuite switch in Options is on; off, the engine runs nothing.
     #[must_use]
     pub fn automations_allowed(&self) -> bool {
-        self.ui.options.automation_menu
+        self.ui.options.rynthsuite
     }
 
     /// The world's policy, for the client's own features it turns off
@@ -2250,35 +2370,37 @@ impl HorizonFrontEnd {
         self.ui.windows.set_monster_weakness(name, words);
     }
 
-    /// How the navigation marks are drawn this frame: the player's settings while they are on, on
-    /// the game screen with the interface shown (as the selection's ring is); `None` otherwise.
+    /// How the navigation marks are drawn this frame: the player's settings on the game screen with
+    /// the interface shown (as the selection's ring is), and `None` otherwise.
     #[must_use]
     pub fn nav_marks_shown(&self) -> Option<crate::nav_marks::Settings> {
         let s = self.ui.options.nav_marks;
-        (s.on && self.in_gameplay() && self.ui.hidden.is_none()).then_some(s)
+        (self.in_gameplay() && self.ui.hidden.is_none()).then_some(s)
     }
 
-    /// Turn the navigation marks on or off, kept with the interface's settings: what a switch for
-    /// them outside the Settings window (a dashboard's) calls.
-    pub fn set_nav_markers(&mut self, on: bool) {
-        self.apply_settings(&[crate::nav_marks::setting(on)]);
+    /// What of the land a character can't cross RynthSuite colours on the ground: none while
+    /// RynthSuite is off, its views are off, or the game isn't being played.
+    pub fn land_shade_shown(&self) -> Option<pyreal_client_contract::overlay::LandShade> {
+        let o = &self.ui.options;
+        if !o.rynthsuite || !self.in_gameplay() || self.ui.hidden.is_some() {
+            return None;
+        }
+        o.land_view.shade()
     }
 
-    /// What the run controller says for the Automation window and the status strip this frame.
+    /// The text over a route's points this frame, each with where it falls on screen.
+    pub fn set_nav_labels(&mut self, labels: Vec<(f32, f32, String)>) {
+        self.ui.hud.nav_labels = labels;
+    }
+
+    /// The Navigation card's route lines this frame. `None` leaves the card to the waypoint.
+    pub fn set_nav_card(&mut self, card: Option<crate::nav_marks::NavCard>) {
+        self.ui.hud.nav_card = card;
+    }
+
+    /// What the run controller says for the automation windows this frame.
     pub fn set_automation(&mut self, view: crate::ui::panels::automation::AutomationView) {
         self.ui.windows.automation.view = view;
-    }
-
-    /// The player's hold as the engine has it this frame: when they last acted, and how much of
-    /// the hold is left.
-    pub fn set_automation_hold(
-        &mut self,
-        since: Option<std::time::Duration>,
-        left: Option<std::time::Duration>,
-    ) {
-        let view = &mut self.ui.windows.automation.view;
-        view.held_since = since;
-        view.held_left = left;
     }
 
     /// The buyer's Player Shop window as the host has it, at `now` (seconds): it opens when one
@@ -2298,8 +2420,8 @@ impl HorizonFrontEnd {
         self.ui.windows.take_player_shop_requests()
     }
 
-    /// The Keep and Junk marks of the items carried while Auto-Loot or Auto-Sell is on, by item
-    /// id, and a count that moves whenever they change.
+    /// The Keep and Junk marks of the items carried, by item id, and a count that moves whenever
+    /// they change.
     #[must_use]
     pub fn automation_marks(
         &self,
@@ -2309,6 +2431,12 @@ impl HorizonFrontEnd {
     ) {
         let (n, m) = &self.ui.windows.automation_marks;
         (*n, m)
+    }
+
+    /// Items automation sent out of the main pack: the Sort Into rules still apply to them.
+    pub fn note_automation_moved(&mut self, items: &[u32]) {
+        let now = self.ui.time;
+        self.ui.windows.sorter.note_moved(items, now);
     }
 
     /// Tidy the main pack as its Tidy button does, for Auto-Loot.
@@ -2382,18 +2510,6 @@ impl HorizonFrontEnd {
         self.ui.windows.rynthai.set_prefs_lines(panel);
     }
 
-    /// What the Connect Claude window asked since the last call.
-    pub fn take_connect_requests(
-        &mut self,
-    ) -> Vec<crate::ui::panels::connect_claude::ConnectRequest> {
-        std::mem::take(&mut self.ui.windows.connect_claude.requests)
-    }
-
-    /// What the Connect Claude window shows of the key and the limits this frame.
-    pub fn set_connect_view(&mut self, view: crate::ui::panels::connect_claude::ConnectView) {
-        self.ui.windows.connect_claude.view = view;
-    }
-
     /// Show the While You Were Away report (none says there is no run yet) and open its window.
     pub fn show_away_report(
         &mut self,
@@ -2402,44 +2518,16 @@ impl HorizonFrontEnd {
         self.ui.windows.automation.show_report(report);
     }
 
-    /// What the Import Settings and Export Settings windows show this frame.
-    pub fn set_automation_files(&mut self, view: crate::ui::panels::automation::files::FilesView) {
-        self.ui.windows.automation.files.view = view;
-    }
-
-    /// What the Import Settings and Export Settings windows asked since the last call.
-    pub fn take_automation_files_requests(
-        &mut self,
-    ) -> Vec<crate::ui::panels::automation::files::FilesRequest> {
-        self.ui.windows.automation.files.take_requests()
-    }
-
-    /// Whether the Import Settings or Export Settings window is open, so the host fills it.
-    #[must_use]
-    pub fn automation_files_shown(&self) -> (bool, bool) {
-        (
-            self.ui
-                .windows
-                .is_open(crate::ui::panels::WindowId::ImportSettings),
-            self.ui
-                .windows
-                .is_open(crate::ui::panels::WindowId::ExportSettings),
-        )
-    }
-
     /// The changes to Auto-Combat's rules and the Test presses since the last call.
     pub fn take_combat_requests(&mut self) -> Vec<crate::ui::panels::automation::CombatRequest> {
         self.ui.windows.automation.take_combat_requests()
     }
 
-    /// Whether the Automation window is open on its Auto-Combat tab, or the Monsters or Items
-    /// window is open: each shows the weapons carried.
+    /// Whether the Monsters or Items window is open: each shows the weapons carried.
     #[must_use]
     pub fn automation_combat_shown(&self) -> bool {
         let windows = &self.ui.windows;
-        (windows.automation.tab == crate::ui::panels::automation::Tab::AutoCombat
-            && windows.is_open(crate::ui::panels::WindowId::Automation))
-            || windows.is_open(crate::ui::panels::WindowId::Monsters)
+        windows.is_open(crate::ui::panels::WindowId::Monsters)
             || windows.is_open(crate::ui::panels::WindowId::Items)
     }
 
@@ -2447,6 +2535,20 @@ impl HorizonFrontEnd {
     pub fn items_wanted(&mut self) -> bool {
         let windows = &mut self.ui.windows;
         windows.is_open(crate::ui::panels::WindowId::Items) && windows.item_rules.view_wanted()
+    }
+
+    /// RynthAi's `/ra pets`: `show`, `hide` or `toggle` the Items window at its Pets section.
+    pub fn pets_window(&mut self, how: &str) {
+        let now = self.ui.time;
+        self.ui.windows.pets_window(how, now);
+    }
+
+    /// RynthAi's `/ra ammo show` opens the Settings window at its Combat tab, where Make ammo is.
+    pub fn ammo_window(&mut self) {
+        let now = self.ui.time;
+        let w = &mut self.ui.windows;
+        w.rynth_settings.show_tab("Combat");
+        w.open(crate::ui::panels::WindowId::RynthSettings, now);
     }
 
     /// The Items window's lists as the client has them.
@@ -2468,12 +2570,13 @@ impl HorizonFrontEnd {
         self.ui.windows.monster_rules.set_facts(facts);
     }
 
-    /// Whether the Navigation window is open, and so wants the route open in it.
+    /// Whether the Navigation window or the Dungeon Map is open, and so wants the route open in
+    /// them.
     #[must_use]
     pub fn navigation_shown(&self) -> bool {
-        self.ui
-            .windows
-            .is_open(crate::ui::panels::WindowId::Navigation)
+        use crate::ui::panels::WindowId;
+        let windows = &self.ui.windows;
+        windows.is_open(WindowId::Navigation) || windows.is_open(WindowId::DungeonMap)
     }
 
     /// The route open in the Navigation window, as the client holds it.
@@ -2504,16 +2607,10 @@ impl HorizonFrontEnd {
         self.ui.windows.open_loot_editor(profile);
     }
 
-    /// Whether the Automation window's Low-Power switch is ticked for the character.
+    /// Whether the Low-Power switch is ticked for the character.
     #[must_use]
     pub fn automation_low_power_switch(&self) -> bool {
         self.ui.windows.automation.low_power_switch
-    }
-
-    /// The rows the running feature adds to Low-Power's card, by name: "Components", "AI today",
-    /// "Today", "Lowest stock".
-    pub fn set_low_power_rows(&mut self, rows: Vec<(String, String)>) {
-        self.ui.low_power.rows = rows;
     }
 
     /// The plugins this frame, as the host has them: their windows, HUDs, bar and marks.
@@ -2687,6 +2784,34 @@ pub fn idle_cycle(
         .unwrap_or_default()
 }
 
+/// The size the creation model stands at from its sex's scale in percent: 1 where the table gives
+/// none.
+fn creation_scale(percent: Option<u32>) -> f32 {
+    #[allow(clippy::cast_precision_loss)] // a percentage
+    percent.filter(|p| *p > 0).map_or(1.0, |p| p as f32 / 100.0)
+}
+
+/// Where the creation camera stands for `heritage`, on the face while `close`: further back than
+/// the shared camera, so the whole figure stands in its frame, and moved out by the figure's
+/// `scale`, so a bigger figure is framed as the others are.
+fn creation_camera(heritage: u32, close: bool, scale: f32) -> pyreal_primitives::Vec3 {
+    let camera = pyreal_presentation::creation::camera(
+        heritage,
+        close,
+        pyreal_presentation::DisplayVariant::Modern,
+    );
+    let distance = if close {
+        CREATION_FACE_DISTANCE
+    } else {
+        CREATION_DISTANCE
+    };
+    pyreal_primitives::Vec3::new(
+        camera[0] * scale,
+        camera[1] * distance * scale,
+        camera[2] * scale,
+    )
+}
+
 /// `state` as the creation model shows it: with its clothes while `dressed`, and with none of the
 /// four garments otherwise.
 fn undressed(state: &pyreal_chargen::CharGenState, dressed: bool) -> pyreal_chargen::CharGenState {
@@ -2738,6 +2863,7 @@ fn watched_appraisals(
             if let Some(a) = last.get(&id).filter(|a| {
                 a.delivery == p.delivery
                     && a.spell_known == p.spell_known
+                    && a.spell_untrained_school == p.spell_untrained_school
                     && a.unmet == pyreal_presentation::equip::unmet(&p)
             }) {
                 return Some(a.clone());
@@ -2753,6 +2879,34 @@ fn watched_appraisals(
 mod tests {
     use super::*;
     use pyreal_client_model::chat::{TalkFocus, TalkFocusNotice};
+
+    #[test]
+    fn a_creation_model_stands_at_its_sexs_scale() {
+        // The End of Retail Empyrean male and female, and a sex with no scale given.
+        assert!((creation_scale(Some(120)) - 1.2).abs() < 1e-6);
+        assert!((creation_scale(Some(115)) - 1.15).abs() < 1e-6);
+        assert_eq!(creation_scale(Some(100)), 1.0);
+        assert_eq!(creation_scale(Some(0)), 1.0);
+        assert_eq!(creation_scale(None), 1.0);
+    }
+
+    #[test]
+    fn a_bigger_creation_model_is_framed_from_further_back_by_its_scale() {
+        for close in [false, true] {
+            let plain = creation_camera(9, close, 1.0);
+            let big = creation_camera(9, close, 1.2);
+            for (b, p) in [(big.x, plain.x), (big.y, plain.y), (big.z, plain.z)] {
+                assert!(
+                    (b - p * 1.2).abs() < 1e-5,
+                    "the camera moves out along its line by the scale (close {close})"
+                );
+            }
+            assert!(
+                plain.y < 0.0 && plain.z > 0.0,
+                "in front of the figure, above its feet"
+            );
+        }
+    }
 
     #[test]
     fn a_click_on_the_world_counts_and_a_drag_of_the_camera_does_not() {
@@ -2845,7 +2999,7 @@ mod tests {
     fn a_scroll_s_watched_details_change_when_its_spell_is_learned_with_no_new_reply() {
         use pyreal_client_contract::view::{AppraisalView, GameView};
         #[derive(Debug)]
-        struct View(Option<bool>);
+        struct View(Option<bool>, Option<u32>);
         impl GameView for View {
             fn name(&self, _: ObjectId) -> Option<&str> {
                 Some("Scroll of Revitalize Other I")
@@ -2855,23 +3009,34 @@ mod tests {
                     success: true,
                     delivery: 1,
                     spell_known: self.0,
+                    spell_untrained_school: self.1,
                     ..AppraisalView::default()
                 })
             }
         }
         let id = ObjectId(2);
         let mut last = BTreeMap::new();
-        let note = |v: &View, last: &mut BTreeMap<_, _>| {
-            watched_appraisals(v, &[id], last)[0].detail.note.clone()
+        let notes = |v: &View, last: &mut BTreeMap<_, _>| {
+            watched_appraisals(v, &[id], last)[0].detail.notes.clone()
         };
+        let unknown = ("You do not know this spell yet.".to_owned(), 0);
         assert_eq!(
-            note(&View(Some(false)), &mut last),
-            Some(("You do not know this spell yet.".into(), 0))
+            notes(&View(Some(false), None), &mut last),
+            std::slice::from_ref(&unknown)
         );
         assert_eq!(
-            note(&View(Some(true)), &mut last),
-            Some(("You already know this spell.".into(), 2))
+            notes(&View(Some(true), None), &mut last),
+            [("You already know this spell.".to_owned(), 2)]
         );
+        // Untraining the school at the same reply adds the red line, and training it removes it.
+        assert_eq!(
+            notes(&View(Some(false), Some(2)), &mut last),
+            [
+                unknown.clone(),
+                ("You are not trained in Life Magic.".to_owned(), 2)
+            ]
+        );
+        assert_eq!(notes(&View(Some(false), None), &mut last), [unknown]);
     }
 
     #[test]
@@ -2912,7 +3077,11 @@ mod tests {
         let id = ObjectId(3);
         let mut last = BTreeMap::new();
         let note = |v: &View, last: &mut BTreeMap<_, _>| {
-            watched_appraisals(v, &[id], last)[0].detail.note.clone()
+            watched_appraisals(v, &[id], last)[0]
+                .detail
+                .notes
+                .first()
+                .cloned()
         };
         assert_eq!(
             note(&View(150), &mut last),

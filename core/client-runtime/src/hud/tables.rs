@@ -365,6 +365,7 @@ impl Hud {
                     level,
                     effective,
                     vitae,
+                    formula: base_formula(&base.formula),
                 }
             })
             .collect()
@@ -585,9 +586,18 @@ pub(super) fn contract_location(p: pyreal_primitives::Position) -> Option<String
     if p.cell.0 == 0 {
         return None;
     }
-    let coords = pyreal_physics::landdefs::gid_to_lcoord(p.cell)
-        .map(|(x, y)| pyreal_primitives::position::landscape_coordinates(x, y));
-    Some(pyreal_client_model::quests::contract_location_text(coords))
+    Some(pyreal_client_model::quests::contract_location_text(
+        contract_coords(p),
+    ))
+}
+
+/// The landscape coordinates of a contract's `Position`, `None` indoors or where it has none.
+pub(super) fn contract_coords(p: pyreal_primitives::Position) -> Option<(f64, f64)> {
+    if p.cell.0 == 0 {
+        return None;
+    }
+    pyreal_physics::landdefs::gid_to_lcoord(p.cell)
+        .map(|(x, y)| pyreal_primitives::position::landscape_coordinates(x, y))
 }
 
 /// The skill-level experience threshold, clamped for the footer's meter.
@@ -697,6 +707,18 @@ pub(super) fn component_row(
 
 /// One skill's three row values from the player's qualities as they are now: its raw level, its
 /// enchanted level, and vitae's part of that, zero or negative.
+/// A skill table formula in the contract's terms.
+pub(crate) fn base_formula(f: &pyreal_assets::tables::SkillFormula) -> SkillBaseFormula {
+    SkillBaseFormula {
+        attr1: f.attr1,
+        attr2: f.attr2,
+        mult1: f.x,
+        mult2: f.y,
+        add: f.w,
+        divisor: f.z,
+    }
+}
+
 pub(crate) fn skill_values(
     q: &pyreal_client_model::Qualities,
     table: &SkillTable,

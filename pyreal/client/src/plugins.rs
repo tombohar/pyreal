@@ -665,9 +665,6 @@ pub struct DesktopPlugins {
     pub policy_source: Option<String>,
     /// The server's address, to find it in Pyreal's list of known servers' rules.
     pub server_host: Option<String>,
-    /// The AI answers reach Claude with the owner's key from the system keychain; off in tests,
-    /// which never touch the keychain.
-    pub claude: bool,
     /// `--weakness-table`: the address of the world's own weakness table.
     pub weakness_table: Option<String>,
 }
@@ -747,9 +744,6 @@ impl DesktopPlugins {
                 Ok(p) => host = host.with_peers(Box::new(p)),
                 Err(e) => tracing::warn!("the plugin bus between clients is off: {e}"),
             }
-        }
-        if self.claude {
-            host.set_claude(crate::claude::courier());
         }
         self.apply_policy(&mut host);
         host.set_weakness_table(self.weakness_table.clone());

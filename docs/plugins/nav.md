@@ -25,7 +25,7 @@ the character as a player at the keyboard would. The server sees ordinary moveme
 - **The player's own movement** (a movement key or button pressed or released, the run lock, a
   jump, under any interface: a pad's stick and the mouse's run included) ends a plugin's movement
   at once: it fails `interrupted`. The run lock is then the
-  player's; the host does not let go of it for them. For 10 seconds after the player's own
+  player's; the host does not let go of it for them. For 3 seconds after the player's own
   movement, a movement no gesture asked for (`nav.move_to`, `nav.move_along`, `nav.follow`, `nav.face`,
   `nav.autorun(true)`) is refused as `player_moving`; one the player asked for with a gesture is
   not.
@@ -33,6 +33,11 @@ the character as a player at the keyboard would. The server sees ordinary moveme
   the controls while it is under way: a plugin's movement or journey running fails `travelling`,
   and every movement and journey asked for is refused as `travelling`, gesture or not, until the
   trip ends.
+- **The client's own automation** moving the character (Follow and Assist, a hunt, Auto-Combat
+  stepping back, any feature's walk) has the controls too: a movement no gesture asked for is
+  refused as `automation_running` while it moves, and while Follow and Assist or a hunt is on
+  ([automation](automation.md#the-control-lease-automation)). A plugin holding a lease on such a
+  feature runs its movement itself.
 - **The server taking control of the character's movement** (to walk it to something used or
   attacked, a stance change, a teleport) ends a plugin's movement too (`interrupted`), and the run
   lock the host set is let go, so nothing of a plugin's fights the server's approach.

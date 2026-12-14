@@ -278,11 +278,12 @@ pub mod pyreal {
     pub const AUTOMATION_PANIC: super::ActionId = super::ActionId(0x2000_003B);
     /// Open the Journal at its Sense tab, or shut it: names to look for within 250 metres.
     pub const TOGGLE_SENSE: super::ActionId = super::ActionId(0x2000_003C);
-    /// Open the Automation window at its Command Buttons tab, or shut it: the player's buttons
-    /// that each send a chat line.
+    /// Open the Settings window at its Command Buttons tab, or shut it: the player's buttons that
+    /// each send a chat line.
     pub const TOGGLE_COMMAND_BUTTONS: super::ActionId = super::ActionId(0x2000_003D);
-    /// Open the Automation window, or shut it.
-    pub const TOGGLE_AUTOMATION: super::ActionId = super::ActionId(0x2000_003E);
+    /// Retired: the Automation window, gone with RynthSuite's own; kept by name so a key map that
+    /// bound it still reads.
+    pub const RETIRED_TOGGLE_AUTOMATION: super::ActionId = super::ActionId(0x2000_003E);
     /// Stop everything automated.
     pub const STOP_ALL_AUTOMATION: super::ActionId = super::ActionId(0x2000_003F);
     /// Cast spell slot 13, the first of the Horizon spell bar's rows past the first; slots 14 to
@@ -290,8 +291,11 @@ pub mod pyreal {
     pub const USE_SPELL_SLOT_13: super::ActionId = super::ActionId(0x2000_0040);
     /// How many spell slot actions follow from [`USE_SPELL_SLOT_13`].
     pub const SPELL_SLOT_ACTIONS: u32 = 48;
-    /// Open the Travel window, or shut it. The first id past the spell slots.
-    pub const TOGGLE_TRAVEL: super::ActionId = super::ActionId(0x2000_0070);
+    /// Navigate to the waypoint: RynthSuite's Navigation window opens on a route there. The first
+    /// id past the spell slots; saved as `ToggleTravel`, the Travel window's key it was.
+    pub const NAVIGATE: super::ActionId = super::ActionId(0x2000_0070);
+    /// Open RynthSuite's dashboard (the RynthAi window), or shut it, while RynthSuite is enabled.
+    pub const TOGGLE_RYNTHSUITE: super::ActionId = super::ActionId(0x2000_0071);
 }
 
 /// The action names: the enum table the client writes an action out with (field `0x19` of a
@@ -924,7 +928,10 @@ pub mod names {
             super::pyreal::TOGGLE_COMMAND_BUTTONS.0,
             "ToggleCommandButtons",
         ),
-        (super::pyreal::TOGGLE_AUTOMATION.0, "ToggleAutomation"),
+        (
+            super::pyreal::RETIRED_TOGGLE_AUTOMATION.0,
+            "ToggleAutomation",
+        ),
         (super::pyreal::STOP_ALL_AUTOMATION.0, "StopAllAutomation"),
         (super::pyreal::USE_SPELL_SLOT_13.0, "UseSpellSlot_13"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 1, "UseSpellSlot_14"),
@@ -974,7 +981,8 @@ pub mod names {
         (super::pyreal::USE_SPELL_SLOT_13.0 + 45, "UseSpellSlot_58"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 46, "UseSpellSlot_59"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 47, "UseSpellSlot_60"),
-        (super::pyreal::TOGGLE_TRAVEL.0, "ToggleTravel"),
+        (super::pyreal::NAVIGATE.0, "ToggleTravel"),
+        (super::pyreal::TOGGLE_RYNTHSUITE.0, "ToggleRynthSuite"),
     ];
 
     /// Every named action: the retail table, then this client's own.

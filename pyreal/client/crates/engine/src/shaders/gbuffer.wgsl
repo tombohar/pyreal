@@ -188,6 +188,19 @@ fn bearing(rows: array<vec4<f32>, 3>) -> f32 {
     return atan2(dot(to, ay) / max(dot(ay, ay), 1e-8), dot(to, ax) / max(dot(ax, ax), 1e-8));
 }
 
+// The picture scroll of the material visible entry word `word` names, repeats a second
+// (`VIEWS_SCROLL`); none unless the word is marked `DRAW_SCROLLS`.
+fn scroll_of(word: u32) -> vec2<f32> {
+    if ((word & DRAW_SCROLLS) == 0u) {
+        return vec2<f32>(0.0);
+    }
+    let m = materials[word & 0xFFFFu];
+    if ((m.views & VIEWS_SCROLL) == 0u || (m.flags & (M_IMPOSTOR | M_FACE | M_TINTED_ICE)) != 0u) {
+        return vec2<f32>(0.0);
+    }
+    return m.emissive.yz;
+}
+
 // An impostor's quad corner (x across, z up) turned about the axis to face the eye at `turn`.
 fn facing(local: vec3<f32>, turn: f32) -> vec3<f32> {
     return vec3<f32>(-sin(turn) * local.x, cos(turn) * local.x, local.z);
@@ -199,7 +212,7 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     let inst = instances[e.x];
     // The material word carries the drawn level's billboard mode in its top byte and its
     // crossfade code below it.
-    let mode = e.y >> 24u;
+    let mode = (e.y >> 24u) & 0x7Fu;
     let m = billboard(array<vec4<f32>, 3>(inst.m0, inst.m1, inst.m2), mode);
     let p = billboard(array<vec4<f32>, 3>(inst.p0, inst.p1, inst.p2), mode);
     var local = v.position;
@@ -234,12 +247,20 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
     out.normal = normalize(xform_dir(m[0], m[1], m[2], oct_decode(v.normal)));
-    out.uv = v.uv;
+    let scroll = scroll_of(e.y);
+    out.uv = v.uv + fract(scroll * frame.shore.z);
     out.cur = out.clip;
     out.prev = frame.prev_view_proj * vec4<f32>(prev, 1.0);
     out.material = e.y & 0xFFFFu;
     // A posed body's word is where it stood; any other's, the ground's cell or a polygon's hold.
     out.extra = select(v.extra, 0u, posed);
+    if (!posed) {
+        out.extra |= ((v.extra2 >> WEAR_SHIFT) & 3u) << WEAR_HELD;
+    }
+    // A scrolling picture repeats, never held to its edge.
+    if (any(scroll != vec2<f32>(0.0))) {
+        out.extra &= ~3u;
+    }
     // The share left out while it appears or vanishes rides in the cell's top byte.
     out.cell = (inst.cell & 0xFFFFFFu) | (appear_share(inst.sway) << 24u);
     out.fade = fade_word(inst.cell >> 24u, (e.y >> 16u) & 0xFFu, e.x);
@@ -257,7 +278,113 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
         let flip = (v.extra2 & BLEND_FLIP) != 0u;
         out.shade = select(2.0, 4.0, flip) + f32((v.extra2 >> 8u) & 255u) / 255.0;
     }
+    // An overlay's share of its surface (`overlay_kept`) rides in `shade` from 6.
+    if (!posed && (v.extra2 & COVERAGE) != 0u) {
+        out.shade = 6.0 + f32((v.extra2 >> 8u) & 255u) / 255.0;
+    }
     return out;
+}
+
+// An overlay's vertex (pack.rs `COVERAGE`), its share of the surface in the byte above.
+const COVERAGE: u32 = 262144u;
+// Which of Wear Patterns' stains lies over a polygon (mesh.rs `WEAR_SHIFT`: 0 none, 1 a dungeon
+// room's, 2 a building's rooms', 3 its outside's), carried on in `extra` from `WEAR_HELD`.
+const WEAR_SHIFT: u32 = 19u;
+const WEAR_HELD: u32 = 29u;
+// The face of a building's outside that looks at least this far up is its roof's.
+const WEAR_ROOF_UP: f32 = 0.5;
+
+// How much a stain (`w`, a row of `frame.weathering`) darkens `p` (render space) on a face of
+// normal `n`, 0 to 1: one stamp of its picture to each square of `w.z` metres along the face's
+// nearest world plane, each placed, turned, sized and mirrored by a hash of its square, so a place
+// always looks the same and no two rooms match. A stamp fades out toward its inscribed circle, so
+// any picture, tiling or not, lies as a round patch. An upright stain (`WEATHER_UPRIGHT`) keeps its
+// picture's top up on a wall, mirrored at most, for streaks and soot. Its two pictures (`w.x`, the
+// second's slot from bit 16) hold up to eight stains, one a channel (`WEATHER_CHANNELS`); each stamp
+// takes one by another hash. With `WEATHER_FOOT` the last two lie only at a wall's foot, fading
+// out up to `WEAR_FOOT_TOP` metres above its model's floor (`foot`).
+const WEATHER_UPRIGHT: u32 = 1u;
+// Shown in red as deep as it would darken, for review (`WEATHER_SHOW`).
+const WEATHER_SHOW: u32 = 2u;
+const WEATHER_FOOT: u32 = 8u;
+// The stains in its pictures' channels less one, three bits from here.
+const WEATHER_CHANNELS: u32 = 4u;
+const WEAR_FOOT_TOP: f32 = 2.5;
+fn weathering(w: vec4<f32>, p: vec3<f32>, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, foot: f32) -> f32 {
+    let size = w.z;
+    let flags = bitcast<u32>(w.w);
+    let upright = (flags & WEATHER_UPRIGHT) != 0u;
+    let channels = f32(((flags >> WEATHER_CHANNELS) & 7u) + 1u);
+    let slots = bitcast<u32>(w.x);
+    // The foot's stains, none above it.
+    let low = select(1.0, 1.0 - smoothstep(1.0, WEAR_FOOT_TOP, foot), (flags & WEATHER_FOOT) != 0u);
+    let a = abs(n);
+    var q = p.xy;
+    var gx = wdx.xy;
+    var gy = wdy.xy;
+    // The plane, and which slab of it along its normal: facing walls and storeys differ.
+    var shift = vec2<f32>(origin_block()) * (192.0 / size);
+    let o = origin_cells(size);
+    var plane = 2 + 8 * i32(floor(p.z / size));
+    if (a.x >= a.y && a.x >= a.z) {
+        q = p.yz; gx = wdx.yz; gy = wdy.yz; shift = vec2<f32>(shift.y, 0.0);
+        plane = 8 * (i32(floor(p.x / size + o.z)) + i32(o.x));
+    } else if (a.y >= a.z) {
+        q = p.xz; gx = wdx.xz; gy = wdy.xz; shift = vec2<f32>(shift.x, 0.0);
+        plane = 1 + 8 * (i32(floor(p.y / size + o.w)) + i32(o.y));
+    }
+    let whole = floor(shift);
+    let t = q / size + (shift - whole) - 0.5;
+    let base = floor(t);
+    var clean = 1.0;
+    for (var k = 0; k < 4; k++) {
+        let c = base + vec2<f32>(f32(k & 1), f32(k >> 1u));
+        let cell = vec2<i32>(c) + vec2<i32>(whole);
+        let h0 = land_hash(cell + vec2<i32>(plane * 7919, 0));
+        let h1 = land_hash(cell + vec2<i32>(31, plane * 104729 + 17));
+        let h2 = land_hash(cell + vec2<i32>(-53, 211 + plane));
+        let h3 = land_hash(cell + vec2<i32>(977, -401 - plane));
+        // Its middle within 0.3 of its square's, its picture 0.9 to 1.3 squares across.
+        let mid = c + 0.5 + (vec2<f32>(h0, h1) - 0.5) * 0.6;
+        let span = 0.9 + 0.4 * h2;
+        let ang = h3 * 6.2831853;
+        let flip = select(1.0, -1.0, fract(h3 * 61.0) > 0.5);
+        var rot = mat2x2<f32>(cos(ang) * flip, sin(ang), -sin(ang) * flip, cos(ang));
+        // On a wall the second axis runs up, the picture's down.
+        if (upright && a.z < 0.7) {
+            rot = mat2x2<f32>(flip, 0.0, 0.0, -1.0);
+        }
+        let uv = rot * ((t + 0.5 - mid) / span) + 0.5;
+        let r = length(uv - 0.5);
+        if (r < 0.5) {
+            let g = mip_scale() / (size * span);
+            let k = u32(min(floor(fract(h2 * 7.31 + h0 * 3.17) * channels), channels - 1.0));
+            let slot = select(slots & 0xFFFFu, slots >> 16u, k >= 4u);
+            let t4 = textureSampleGrad(textures[slot], samp_repeat, uv, rot * gx * g, rot * gy * g);
+            let c = k & 3u;
+            var d = dot(t4, vec4<f32>(f32(c == 0u), f32(c == 1u), f32(c == 2u), f32(c == 3u)));
+            if (k >= 6u) {
+                d *= low;
+            }
+            clean *= 1.0 - d * smoothstep(0.5, 0.38, r);
+        }
+    }
+    return 1.0 - clean;
+}
+
+// Whether an overlay covering `share` of its surface is kept at `uv`: where its height stands
+// above the share left bare, its highest first, so its edge breaks up along its own picture; a
+// dithered fringe the temporal resolve softens.
+fn overlay_kept(m: Material, share: f32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, hold: u32,
+           p: vec2<f32>) -> bool {
+    if (share >= 1.0) {
+        return true;
+    }
+    var h = 0.5;
+    if ((m.flags & M_HAS_HEIGHT) != 0u) {
+        h = pic_grad(m.tex_height, uv, dx, dy, hold).r;
+    }
+    return h * 0.85 + door(p) * 0.15 > 1.0 - share;
 }
 
 // `ground_blend`'s copy and the way its noise runs, in a vertex's second word.
@@ -266,14 +393,21 @@ const BLEND_FLIP: u32 = 131072u;
 // How far the noise moves a ground's border from where the shares meet, a share of the way.
 const BLEND_RAGGED: f32 = 0.45;
 
+// Where `shade` turns from a baked shade (0 to 1) to a ground's copy (from 2), to a flipped copy
+// (from 4) and to an overlay (from 6): mid-gap, since interpolating a corner's 6 across a triangle
+// may land a hair under it, which drew a bare overlay's triangle whole.
+const SHADE_COPY: f32 = 1.5;
+const SHADE_FLIP: f32 = 3.5;
+const SHADE_OVERLAY: f32 = 5.5;
+
 // Whether a ground's copy over its neighbour's border is kept at `world` (its `shade` as
 // `vs_main` gives it): where its share and a ragged noise outweigh the ground under it, so the
 // border wanders as the land's does. Anything else is kept.
 fn blend_kept(shade: f32, world: vec2<f32>) -> bool {
-    if (shade < 2.0) {
+    if (shade < SHADE_COPY || shade >= SHADE_OVERLAY) {
         return true;
     }
-    let flip = shade >= 4.0;
+    let flip = shade >= SHADE_FLIP;
     let share = shade - select(2.0, 4.0, flip);
     let n = land_noise(world, 0.9) * 0.65 + land_noise(world + vec2<f32>(7.3, 2.9), 0.3) * 0.35 - 0.5;
     return share + BLEND_RAGGED * select(n, -n, flip) > 0.5;
@@ -281,7 +415,7 @@ fn blend_kept(shade: f32, world: vec2<f32>) -> bool {
 
 // A vertex's baked shade inside what it wears; none on a ground's copy.
 fn inside_shade(shade: f32) -> f32 {
-    return select(shade, 0.0, shade >= 2.0);
+    return select(shade, 0.0, shade >= SHADE_COPY);
 }
 
 // The ground's depth prepass: the same vertices, no outputs, the rooms cut out.
@@ -375,22 +509,16 @@ fn impostor_uv(m: Material, uv: vec2<f32>, turn: f32, pick: f32) -> vec4<f32> {
     return vec4<f32>((tile + clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998))) / grid, 1.0 / grid);
 }
 
-// A level of pictures from round a model: the view nearest the eye's bearing, its colour cut out,
-// its normal (the model's own, in its frame) turned by the instance.
-fn impostor(in: VsOut, m: Material, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
-    let at = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
-    let gx = dx * at.zw * mip_scale();
-    let gy = dy * at.zw * mip_scale();
-    var c = m.base_color;
-    if ((m.flags & M_HAS_BASE) != 0u) {
-        c *= textureSampleGrad(textures[m.tex_base], samp_clamp, at.xy, gx, gy);
-    }
+// A level of pictures from round a model: the view nearest the eye's bearing (its picture read at
+// `uv`, with its slopes), its colour `c` cut out, its normal (the model's own, in its frame) turned
+// by the instance.
+fn impostor(in: VsOut, m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
     if (c.a < m.alpha_cutoff) {
         discard;
     }
     var n = normalize(in.normal);
     if (m.tex_normal != NO_TEXTURE) {
-        let t = textureSampleGrad(textures[m.tex_normal], samp_clamp, at.xy, gx, gy).rgb * 2.0 - 1.0;
+        let t = textureSampleGrad(textures[m.tex_normal], samp_clamp, uv, dx * mip_scale(), dy * mip_scale()).rgb * 2.0 - 1.0;
         n = normalize(t.x * in.ax + t.y * in.ay + t.z * cross(in.ax, in.ay));
     }
     var bits = 0u;
@@ -543,7 +671,8 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 override HAS_FACE: bool = true;
 override HAS_PROJECTED: bool = true;
 
-// `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`).
+// `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`), and the
+// wear over it from `WEAR_HELD`.
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)
         || !blend_kept(in.shade, in.world.xy)) {
@@ -558,18 +687,28 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let ldy = dpdy(in.local);
     let grow = sqrt(max(dot(wdx, wdx) + dot(wdy, wdy), 1e-20) / max(dot(ldx, ldx) + dot(ldy, ldy), 1e-20));
     let m = materials[in.material];
-    if (web_card_hidden(m.flags)) {
+    if (web_card_hidden(m.flags) || lip_hidden(m)) {
         discard;
     }
-    if ((m.flags & M_IMPOSTOR) != 0u) {
-        return impostor(in, m, dx, dy);
-    }
+    let card = (m.flags & M_IMPOSTOR) != 0u;
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
     }
+    let face_n = n;
     // Every picture is read where the view meets the height (the surface's own place without one).
-    let at = relief(m, in, n, wdx, wdy, dx, dy, hold);
+    // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
+    // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
+    var at = Relief(in.uv, 1.0, 0.0);
+    var tile = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    // Retail's acid drawn as ooze takes none of a pack material's maps.
+    let ooze_on = m.kind == KIND_OOZE && has(F_OOZE) && !card;
+    if (card) {
+        tile = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
+        at.uv = tile.xy;
+    } else if (!ooze_on) {
+        at = relief(m, in, n, wdx, wdy, dx, dy, hold);
+    }
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
     let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
     var uv = at.uv;
@@ -587,8 +726,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         if (projected) {
             c *= tri_pic(m.tex_base, pp, pdx, pdy, m.alpha_cutoff, tw);
         } else {
-            c *= pic_grad(m.tex_base, uv, dx, dy, hold);
+            c *= pic_grad(m.tex_base, uv, dx * tile.zw, dy * tile.zw, select(hold, 3u, card));
         }
+    }
+    if (card) {
+        return impostor(in, m, c, uv, dx * tile.zw, dy * tile.zw);
     }
     var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0));
     if (HAS_FACE && (m.flags & M_FACE) != 0u) {
@@ -598,7 +740,10 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((m.flags & M_CUTOUT) != 0u && c.a < m.alpha_cutoff) {
         discard;
     }
-    if ((m.flags & M_HAS_NORMAL) != 0u) {
+    if (in.shade >= SHADE_OVERLAY && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
+        discard;
+    }
+    if ((m.flags & M_HAS_NORMAL) != 0u && !ooze_on) {
         // A pack material's bend on a retail picture is depth mapping's.
         let k = select(1.0, frame.relief.y, (m.flags & M_PACKED_SURFACE) != 0u);
         if (projected) {
@@ -611,7 +756,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     var rough = m.roughness;
     var metal = m.metal;
     var occlusion = 1.0;
-    if ((m.flags & M_HAS_ROUGH_METAL) != 0u) {
+    if ((m.flags & M_HAS_ROUGH_METAL) != 0u && !ooze_on) {
         var rm: vec4<f32>;
         if (projected) {
             rm = tri_pic(m.tex_rough_metal, pp, pdx, pdy, m.alpha_cutoff, tw);
@@ -627,6 +772,10 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
             metal = rm.b;
         }
     }
+    // A mirror is all metal.
+    if (m.kind == KIND_MIRROR || m.kind == KIND_PLAIN_MIRROR) {
+        metal = 1.0;
+    }
     // A face: its relief, its eyes wet and its skin soft; the metal channel carries how much is
     // skin, for the lighting's light through skin (a face is never a metal).
     if (HAS_FACE && (m.flags & M_FACE) != 0u) {
@@ -640,7 +789,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         metal *= k;
         c = vec4<f32>(c.rgb * mix(1.0, m.emissive.w, k), c.a);
     }
-    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION) {
+    if ((m.flags & (M_HAS_OCCLUSION | M_PACKED_SURFACE)) == M_HAS_OCCLUSION && !ooze_on) {
         occlusion = pic_grad(m.tex_occlusion, uv, dx, dy, hold).r;
     }
     var heat = vec2<f32>(0.0);
@@ -649,6 +798,23 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     // A map's occlusion darkens the colour itself: the G-buffer has no channel for it.
     c = vec4<f32>(c.rgb * mix(occlusion, 1.0, heat.x), c.a);
+    // Wear Patterns' stain over a dungeon's or a building's surfaces, darkening as a black layer
+    // at its strength would over the picture's sRGB: the rooms' own, or the outside's, whose faces
+    // looking up are its roofs.
+    // Read from `hold`: the cover passes none, its `extra` being its tint.
+    let wear = (hold >> WEAR_HELD) & 3u;
+    if (wear != 0u) {
+        let row = select(wear - 1u, 3u, wear == 3u && face_n.z > WEAR_ROOF_UP);
+        let w = frame.weathering[row];
+        if (w.y > 0.0) {
+            let d = weathering(w, in.world, face_n, wdx, wdy, in.local.z);
+            if ((bitcast<u32>(w.w) & WEATHER_SHOW) != 0u) {
+                c = vec4<f32>(mix(c.rgb, vec3<f32>(0.9, 0.02, 0.02), min(d * 1.5, 1.0)), c.a);
+            } else {
+                c = vec4<f32>(c.rgb * pow(1.0 - w.y * d, 2.2), c.a);
+            }
+        }
+    }
     var bits = 0u;
     if ((m.flags & M_WATER) != 0u) {
         bits |= G_WATER;
@@ -668,6 +834,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let windowed = night_lit(c.rgb, m.emissive.x, m.flags);
     c = vec4<f32>(windowed.rgb, c.a);
     var emissive = windowed.w;
+    // A glow that blinks, faintly lit between its blinks as a bulb's filament is.
+    if ((m.views & VIEWS_BLINK) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && m.emissive.y > 0.0) {
+        let f = fract(frame.shore.z / m.emissive.y + m.emissive.z);
+        emissive *= select(BLINK_DIM, 1.0, f < m.emissive.w);
+    }
     if (brew) {
         let b = brew_bubbles(uv, m.emissive.w);
         c = vec4<f32>(c.rgb * (1.0 + BREW_BUBBLE_BRIGHT * b.x), c.a);
@@ -682,6 +853,18 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         emissive = max(emissive, glow.w);
         bits |= G_GLOWS;
     }
+    if (ooze_on) {
+        // Down a lip's side the ooze is laid out as far as the lip has dropped from its top.
+        var at = in.world.xy;
+        if ((m.views & VIEWS_LIP) != 0u) {
+            let side = length(face_n.xy);
+            at += face_n.xy / max(side, 1e-3) * max(m.emissive.y - in.local.z, 0.0) * smoothstep(0.0, 0.2, side);
+        }
+        let o = ooze(c.rgb, m.tex_base, n, at, wdx, wdy);
+        c = vec4<f32>(o.c, c.a);
+        n = o.n;
+        rough = o.rough;
+    }
     if ((m.flags & M_POLISHED) != 0u) {
         let s = polish_sheen(n, normalize(frame.camera.xyz - in.world), (in.cell & 0xFFFFFFu) != 0u);
         if (s > 0.01) {
@@ -689,14 +872,33 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
             bits |= G_GLOWS;
         }
     }
+    // Rougher where the normal turns within the pixel, so a highlight spreads over the pixel
+    // rather than popping between frames; water keeps its own glints.
+    let held = pixel_rough(n, rough);
+    if ((bits & G_WATER) == 0u) {
+        rough = held;
+    }
     var g = pack(c.rgb, n, rough, metal, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = at.lit;
     g.object = in.object;
     return g;
 }
 
+// `rough` widened by how far the normal `n` turns across the pixel (Tokuyoshi and Kaplanyan's
+// specular anti-aliasing, the widening held to 0.18 of alpha squared).
+fn pixel_rough(n: vec3<f32>, rough: f32) -> f32 {
+    let dx = dpdx(n);
+    let dy = dpdy(n);
+    let spread = min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+    let a = rough * rough;
+    return sqrt(sqrt(min(a * a + spread, 1.0)));
+}
+
 // How much brighter a brew's bubble skin is than the liquid round it.
 const BREW_BUBBLE_BRIGHT: f32 = 1.6;
+
+// How much of its glow a blinking bulb keeps between its blinks.
+const BLINK_DIM: f32 = 0.08;
 
 // A brew's picture stirred `swirl` hard on the clock (frame.shore.z, seconds in a ten-minute wrap,
 // which every period here divides and whose drift is whole repeats of the picture).
@@ -743,6 +945,185 @@ fn brew_bubbles(uv: vec2<f32>, boil: f32) -> vec3<f32> {
         }
     }
     return out;
+}
+
+// Whether `m` is retail's acid's lip while the acid is not drawn as ooze: not drawn.
+fn lip_hidden(m: Material) -> bool {
+    return (m.views & VIEWS_LIP) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && !has(F_OOZE);
+}
+
+// Retail's acid drawn as ooze (`KIND_OOZE`): its picture's lime lumps, dark green between them and
+// pale gloss on their rims, drawn live. Each lump swells out of the ooze, runs into its neighbours
+// and collapses, leaving a ring. Every size here divides a block (192 m) and the noise repeats each
+// block, so render space's origin moving by whole blocks leaves it in place; every period divides
+// the clock's ten-minute wrap (frame.shore.z).
+// The lumps' two grids, metres, and their reach on each, the least and the most (the edge shows at
+// about half of it); how far a lump drifts over its life; the share of its life it swells for
+// before it pops, receding at once; the share of its next life its dimple takes to fill.
+const OOZE_CELL = vec2<f32>(0.96, 0.64);
+const OOZE_REACH = vec4<f32>(0.56, 1.0, 0.3, 0.6);
+const OOZE_DRIFT: f32 = 0.15;
+const OOZE_SWELLS_FOR: f32 = 0.93;
+const OOZE_FILLS_FOR: f32 = 0.12;
+// The noise that bends the lumps' outlines, coarse and fine: metres across, seconds to change, how
+// far it bends.
+const OOZE_BEND = vec3<f32>(1.2, 20.0, 0.32);
+const OOZE_WOBBLE = vec3<f32>(0.32, 10.0, 0.07);
+// The grain over the lumps and the valleys: metres across, and how much it darkens.
+const OOZE_GRAIN = vec2<f32>(0.12, 0.35);
+// The picture's colours, linear, from the valleys' deepest to the lumps' gloss (end of retail's
+// picture, whose mean is `OOZE_MEAN`; another era's palette scales them by its own mean).
+const OOZE_DEEP = vec3<f32>(0.022, 0.1, 0.004);
+const OOZE_VALLEY = vec3<f32>(0.043, 0.178, 0.0095);
+const OOZE_EDGE = vec3<f32>(0.133, 0.42, 0.029);
+const OOZE_BODY = vec3<f32>(0.35, 0.88, 0.031);
+const OOZE_TOP = vec3<f32>(0.51, 0.965, 0.07);
+const OOZE_GLOSS = vec3<f32>(0.74, 0.99, 0.36);
+const OOZE_MEAN = vec3<f32>(0.216, 0.509, 0.035);
+// Where a lump's gloss lies: the side of its rim toward `OOZE_LIT` across the surface.
+const OOZE_LIT = vec2<f32>(-0.6, 0.8);
+// The pixel's width, metres, over which the lumps give way to retail's picture far off.
+const OOZE_FAR = vec2<f32>(0.05, 0.14);
+
+// Four hashes of lattice point `k` wrapped every `period` points.
+fn ooze_hash(k: vec3<i32>, period: vec3<i32>) -> vec4<f32> {
+    let w = vec3<u32>(((k % period) + period) % period);
+    var h = w.x * 1664525u + w.y * 1013904223u + w.z * 2654435761u + 0x9E3779B9u;
+    h = (h ^ (h >> 16u)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15u)) * 0x846CA68Bu;
+    let a = h ^ (h >> 16u);
+    let b = a * 0x27D4EB2Du;
+    return vec4<f32>(vec4<u32>(a, b, b ^ (a >> 7u), a ^ (b << 3u)) & vec4<u32>(0xFFFFu)) / 65535.0;
+}
+
+// Smooth value noise at `p`, its lattice `size` metres across in xy and `time` seconds in z.
+fn ooze_noise(p: vec2<f32>, size: f32, time: f32) -> f32 {
+    let q = vec3<f32>(p / size, frame.shore.z / time);
+    let period = vec3<i32>(i32(round(192.0 / size)), i32(round(192.0 / size)), i32(round(600.0 / time)));
+    let i = vec3<i32>(floor(q));
+    let f = fract(q);
+    let u = f * f * (3.0 - 2.0 * f);
+    var z = array<f32, 2>(0.0, 0.0);
+    for (var c = 0; c < 2; c++) {
+        let a = ooze_hash(i + vec3<i32>(0, 0, c), period).x;
+        let b = ooze_hash(i + vec3<i32>(1, 0, c), period).x;
+        let d = ooze_hash(i + vec3<i32>(0, 1, c), period).x;
+        let e = ooze_hash(i + vec3<i32>(1, 1, c), period).x;
+        z[c] = mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+    }
+    return mix(z[0], z[1], u.z);
+}
+
+// One grid's lumps at `q` (metres, bent): `cell` its spacing, `reach` the least and the most; x
+// their field, y how deep a popped lump's dimple is, z the gloss of a popping lump's edge.
+fn ooze_grid(q: vec2<f32>, cell: f32, reach: vec2<f32>, layer: i32) -> vec3<f32> {
+    let at = vec2<i32>(floor(q / cell));
+    let period = vec3<i32>(i32(round(192.0 / cell)), i32(round(192.0 / cell)), 4);
+    var out = vec3<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = at + vec2<i32>(i, j);
+            let h = ooze_hash(vec3<i32>(k, 2 * layer), period);
+            let g = ooze_hash(vec3<i32>(k, 2 * layer + 1), period);
+            // Lives of 3, 4, 5 or 6 seconds.
+            let life = 3.0 + floor(h.z * 3.999);
+            let t = fract(frame.shore.z / life + h.x);
+            let a = 6.2831853 * g.w;
+            let centre = (vec2<f32>(k) + 0.25 + 0.5 * g.xy) * cell + vec2<f32>(cos(a), sin(a)) * OOZE_DRIFT * t;
+            let most = mix(reach.x, reach.y, h.w);
+            let d = length(q - centre);
+            let x0 = min(d / most, 1.0);
+            let under = (1.0 - x0 * x0) * (1.0 - x0 * x0);
+            if (t < OOZE_SWELLS_FOR) {
+                // Swelling up out of the ooze to its widest, rounding out as it goes.
+                let s = t / OOZE_SWELLS_FOR;
+                let x = min(d / (most * (0.15 + 0.85 * sqrt(s))), 1.0);
+                out.x += (1.0 - x * x) * (1.0 - x * x) * (0.5 + 0.6 * smoothstep(0.0, 0.3, s) + 0.1 * s);
+                // The dimple the last lump left, filling.
+                out.y += under * max(1.0 - t / OOZE_FILLS_FOR, 0.0);
+            } else {
+                // Popping: it recedes at once, its edge flashing as it goes, and leaves a dimple.
+                let s = (t - OOZE_SWELLS_FOR) / (1.0 - OOZE_SWELLS_FOR);
+                let r = most * (1.0 - s);
+                let x = min(d / max(r, 1e-4), 1.0);
+                out.x += (1.0 - x * x) * (1.0 - x * x) * 1.2 * (1.0 - s);
+                out.y += under * s;
+                out.z += exp(-pow((d - 0.55 * r) / (0.03 + 0.05 * s), 2.0)) * (1.0 - s * s);
+            }
+        }
+    }
+    return out;
+}
+
+// The lumps at `p` (metres): x their field (a lump's edge at 0.5, its top past 1), y how deep the
+// dimples popped lumps leave are, z the gloss of a popping lump's edge.
+fn ooze_lumps(p: vec2<f32>) -> vec3<f32> {
+    let bend = vec2<f32>(ooze_noise(p, OOZE_BEND.x, OOZE_BEND.y), ooze_noise(p + 0.5 * OOZE_BEND.x, OOZE_BEND.x, OOZE_BEND.y));
+    let wobble = vec2<f32>(ooze_noise(p, OOZE_WOBBLE.x, OOZE_WOBBLE.y), ooze_noise(p + 0.5 * OOZE_WOBBLE.x, OOZE_WOBBLE.x, OOZE_WOBBLE.y));
+    let q = p + (bend - 0.5) * 2.0 * OOZE_BEND.z + (wobble - 0.5) * 2.0 * OOZE_WOBBLE.z;
+    return ooze_grid(q, OOZE_CELL.x, OOZE_REACH.xy, 0) + ooze_grid(q, OOZE_CELL.y, OOZE_REACH.zw, 1);
+}
+
+// Retail's acid at `p` (metres), its picture `slot` read as `c` there, under normal `n`, with
+// `wdx`/`wdy` the pixel's steps across the world: its colour, its normal and its roughness.
+struct Ooze {
+    c: vec3<f32>,
+    n: vec3<f32>,
+    rough: f32,
+}
+
+fn ooze(c: vec3<f32>, slot: u32, n: vec3<f32>, p: vec2<f32>, wdx: vec3<f32>, wdy: vec3<f32>) -> Ooze {
+    var o: Ooze;
+    o.c = c;
+    o.n = n;
+    o.rough = KIND_ROUGHNESS[KIND_OOZE];
+    let near = 1.0 - smoothstep(OOZE_FAR.x, OOZE_FAR.y, max(length(wdx), length(wdy)));
+    if (near <= 0.0) {
+        return o;
+    }
+    // Another era's palette: its picture's mean over end of retail's.
+    let mean = textureSampleLevel(textures[slot], samp_repeat, vec2<f32>(0.5), 16.0).rgb;
+    let tint = clamp(mean / OOZE_MEAN, vec3<f32>(0.5), vec3<f32>(2.0));
+    let e = 0.03;
+    let f = ooze_lumps(p);
+    let fx = ooze_lumps(p + vec2<f32>(e, 0.0)).x;
+    let fy = ooze_lumps(p + vec2<f32>(0.0, e)).x;
+    let grad = vec2<f32>(fx - f.x, fy - f.x) / e;
+    let lump = smoothstep(0.44, 0.52, f.x);
+    let dome = clamp((f.x - 0.48) / 0.7, 0.0, 1.0);
+    let width = max(length(wdx), length(wdy));
+    let fine = 1.0 - smoothstep(0.01, 0.04, width);
+    let grain = mix(0.5, ooze_noise(p, OOZE_GRAIN.x, 600.0) * 0.6 + ooze_noise(p, OOZE_GRAIN.x * 0.5, 600.0) * 0.4, fine);
+    // The valleys: mottled deep green, darkest at a lump's foot and in a fresh dimple, with pale
+    // gloss winding along the lumps' outlines a little way out, broken here and there.
+    var valley = mix(OOZE_DEEP * 0.55, OOZE_VALLEY * 0.85, smoothstep(0.3, 0.8, grain));
+    valley = mix(valley, OOZE_DEEP * 0.7, smoothstep(0.22, 0.44, f.x) * 0.7 + min(f.y, 1.0));
+    let broken = smoothstep(0.35, 0.6, ooze_noise(p, 0.48, 8.0));
+    let lines = exp(-pow((f.x - 0.3) / 0.022, 2.0)) * broken;
+    valley = mix(valley, OOZE_GLOSS * 0.55, min(lines, 1.0) * 0.8);
+    // The lumps: their edge, their body, their top, mottled, their side away from the light darker.
+    let slope = length(grad);
+    let toward = dot(-grad / max(slope, 1e-4), OOZE_LIT);
+    let steep = smoothstep(0.6, 3.0, slope);
+    var body = mix(OOZE_EDGE, OOZE_BODY, smoothstep(0.0, 0.15, dome));
+    body = mix(body, OOZE_TOP, smoothstep(0.4, 1.0, dome) * 0.55);
+    // Creases where lumps run into each other.
+    body = mix(body, OOZE_EDGE * 0.7, exp(-pow((f.x - 0.75) / 0.03, 2.0)) * max(-toward, 0.0) * 0.6);
+    body = mix(body, OOZE_EDGE * 0.8, max(-toward, 0.0) * steep * 0.7);
+    body *= mix(0.85, 1.1, grain);
+    // Gloss on the rim toward the light and along a line over each lump's shoulder: thin pale
+    // streaks, as retail's picture paints them.
+    let rim = smoothstep(0.45, 0.9, toward) * steep * exp(-pow((f.x - 0.6) / 0.07, 2.0));
+    let shoulder = smoothstep(0.2, 0.8, toward) * exp(-pow((f.x - 0.87) / 0.035, 2.0)) * broken;
+    let spot = smoothstep(0.85, 1.0, dome) * smoothstep(0.62, 0.8, ooze_noise(p, 0.24, 6.0));
+    var lit = mix(valley, body, lump);
+    lit = mix(lit, OOZE_GLOSS, clamp(rim + shoulder * 0.8 + spot * 0.6, 0.0, 1.0));
+    // A popping lump's edge flashes as it recedes.
+    lit = mix(lit, OOZE_GLOSS * 1.2, clamp(f.z, 0.0, 1.0) * 0.85);
+    o.c = mix(c, lit * tint, near);
+    o.n = normalize(n + vec3<f32>(-grad * 0.12 * near, 0.0) * step(0.5, n.z));
+    o.rough = mix(0.28, 0.1, lump);
+    return o;
 }
 
 // `c` turned `a` radians round the hues, its brightness kept (a turn in YIQ).
@@ -1458,7 +1839,9 @@ fn fs_terrain(in: VsOut) -> GOut {
     // A bend leans the retail triangle's normal by its east and north parts.
     let n = far_relief(in.world, normalize(vec3<f32>(n0.xy + bent * n0.z, n0.z)));
     c = far_look(in.world, c, n0);
-    var g = pack(c, n, rough, 0.0, emissive, bits, in.material, in.cur, in.prev);
+    // Rougher where the ground's relief turns within the pixel, as an object's is.
+    let held = pixel_rough(n, rough);
+    var g = pack(c, n, select(held, rough, (bits & G_WATER) != 0u), 0.0, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = raised.lit;
     return g;
 }

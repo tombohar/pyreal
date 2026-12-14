@@ -105,8 +105,18 @@ fn family(cat: &Catalogue, name: &str) -> FamilyKey {
         .unwrap_or_else(|| panic!("{name} is a family: {keys:?}"))
 }
 
+/// The character forgets Zongo's Fist, a Strength buff no character can learn. It is level VII
+/// with difficulty 420, so Spell Difficulty would cast it from 335 ahead of Might of the Lugians.
+pub(crate) fn unlearnable_forgotten(mut c: Character) -> Character {
+    let book = Arc::make_mut(&mut c.book);
+    let cat = Arc::clone(&book.catalogue);
+    book.known
+        .retain(|id| cat.spells.get(id).is_none_or(|s| s.name != "Zongo's Fist"));
+    c
+}
+
 fn best(era: Era, name: &str, skill: u32) -> String {
-    let c = knowing_all(catalogue(era), skill, &[]);
+    let c = unlearnable_forgotten(knowing_all(catalogue(era), skill, &[]));
     let key = family(&c.book.catalogue, name);
     buff::best(&c, key, &BuffSettings::default())
         .map(|s| s.name.clone())
@@ -159,17 +169,19 @@ fn strength_self_has_six_levels_in_1999_seven_in_2005_and_eight_at_the_end_of_re
 
 #[test]
 fn a_familys_best_castable_level_follows_the_skill_in_each_era() {
-    // Difficulty plus a margin of 20: VI is 250, VII 300, VIII 400.
+    // RynthAi's spell levels: III asks for 135, VI 285, VII 335, VIII 435.
     for (era, skill, want) in [
         (Era::Launch, 150, "Strength Self III"),
         (Era::Launch, 290, "Strength Self VI"),
         (Era::Launch, 450, "Strength Self VI"),
         (Era::Classic, 290, "Strength Self VI"),
-        (Era::Classic, 320, "Might of the Lugians"),
+        (Era::Classic, 334, "Strength Self VI"),
+        (Era::Classic, 335, "Might of the Lugians"),
         (Era::Classic, 450, "Might of the Lugians"),
-        (Era::Retail, 319, "Strength Self VI"),
+        (Era::Retail, 334, "Strength Self VI"),
         (Era::Retail, 400, "Might of the Lugians"),
-        (Era::Retail, 420, "Incantation of Strength Self"),
+        (Era::Retail, 434, "Might of the Lugians"),
+        (Era::Retail, 435, "Incantation of Strength Self"),
     ] {
         assert_eq!(
             best(era, "Strength Self", skill),
@@ -177,10 +189,8 @@ fn a_familys_best_castable_level_follows_the_skill_in_each_era() {
             "{era:?} at {skill}"
         );
     }
-    assert_eq!(
-        best(Era::Retail, "Strength Self", 15),
-        "Strength Self I needs Creature Enchantment of 21 to cast reliably, and this character has 15."
-    );
+    // Level I is always cast.
+    assert_eq!(best(Era::Retail, "Strength Self", 15), "Strength Self I");
 }
 
 #[test]
@@ -264,7 +274,7 @@ fn the_standard_profile_names_each_eras_own_skill_buffs_in_pyramid_order() {
     ] {
         assert!(names.contains(&want), "{want} in {names:?}");
     }
-    let pyramid: Vec<&str> = names.iter().copied().take(6).collect();
+    let pyramid: Vec<&str> = names.iter().copied().take(buff::PYRAMID.len()).collect();
     assert_eq!(pyramid, buff::PYRAMID);
     // A profile naming a spell the era lacks says so.
     let launch = knowing_all(catalogue(Era::Launch), 400, &[]);
@@ -466,108 +476,5 @@ fn armor_spells_land_on_all_armor_from_oneself_in_2005_and_at_the_end_of_retail_
             .spells
             .iter()
             .all(|id| !cat.spells[id].on_all_armor));
-    }
-}
-
-/// Buff Others' default words in each era: every family a word casts is a spell the era has,
-/// buffs and protections whole, and each world's own weapon masteries.
-#[test]
-fn buff_others_default_words_resolve_in_every_era() {
-    use pyreal_automation::buff_others::{default_profiles, offers, BuffOthersSettings};
-    let st = BuffOthersSettings::default();
-    let old_weapons = [
-        "sword", "axe", "mace", "spear", "staff", "dagger", "unarmed", "bow", "crossbow", "thrown",
-    ];
-    for era in [Era::Launch, Era::Classic, Era::Retail] {
-        let cat = catalogue(era);
-        let (o, which) = offers(&st, Some(&cat));
-        for offer in &o {
-            for f in &offer.families {
-                assert!(
-                    pyreal_automation::buff_others::family_for(&cat, f).is_some(),
-                    "{era:?} {}: {f}",
-                    offer.key
-                );
-            }
-        }
-        // The weapon buffs: auras cast on the player at the end of retail, spells cast on the held
-        // item before; each era has all six one way or the other.
-        let weapon = o.iter().find(|x| x.key == "weapon").expect("weapon");
-        let forms: Vec<String> = weapon
-            .families
-            .iter()
-            .filter_map(|f| pyreal_automation::buff_others::family_for(&cat, f))
-            .map(|(k, plain)| format!("{plain}: {:?}", k.aim))
-            .collect();
-        println!("{era:?}: weapon {forms:?}");
-        let aim = if era == Era::Retail {
-            Aim::Other
-        } else {
-            Aim::Item
-        };
-        let resolved: Vec<_> = weapon
-            .families
-            .iter()
-            .filter_map(|f| pyreal_automation::buff_others::family_for(&cat, f))
-            .collect();
-        assert!(
-            !resolved.is_empty() && resolved.iter().all(|(k, _)| k.aim == aim),
-            "{era:?}: {forms:?}"
-        );
-        for whole in ["buffs", "protections"] {
-            let want = default_profiles()
-                .into_iter()
-                .find(|p| p.name == whole)
-                .expect("a default")
-                .families;
-            let got = &o.iter().find(|x| x.key == whole).expect(whole).families;
-            assert_eq!(got, &want, "{era:?} {whole}");
-        }
-        let words: Vec<&str> = o
-            .iter()
-            .filter(|x| !x.main && !x.key.contains(' '))
-            .map(|x| x.key.as_str())
-            .collect();
-        let main: Vec<&str> = o
-            .iter()
-            .filter(|x| x.main)
-            .map(|x| x.key.as_str())
-            .collect();
-        let which: Vec<String> = which
-            .iter()
-            .map(|(b, p)| format!("{b}: {}", p.join(" ")))
-            .collect();
-        println!("{era:?}: main {main:?}; masteries {words:?}; second word {which:?}");
-        if era == Era::Retail {
-            assert_eq!(
-                words,
-                [
-                    "heavy",
-                    "light",
-                    "finesse",
-                    "two-handed",
-                    "war",
-                    "void",
-                    "life",
-                    "creature",
-                    "item",
-                    "shield",
-                    "dual-wield",
-                    "recklessness",
-                    "sneak-attack",
-                    "dirty-fighting",
-                    "summoning",
-                    "mana-conversion"
-                ]
-            );
-            assert!(
-                main.contains(&"missile"),
-                "one missile mastery: no second word"
-            );
-        } else {
-            let mut want: Vec<&str> = old_weapons.to_vec();
-            want.extend(["war", "life", "creature", "item", "mana-conversion"]);
-            assert_eq!(words, want, "{era:?}");
-        }
     }
 }

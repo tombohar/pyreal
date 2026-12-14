@@ -488,9 +488,14 @@ fn weak_to_spells(shares: &Shares) -> Vec<DamageType> {
         .filter_map(|t| shares.spell(t).map(|s| (t, s)))
         .collect();
     let elements = known.iter().filter(|(t, _)| *t != Nether);
-    let worst = elements.clone().map(|(_, s)| *s).fold(f32::INFINITY, f32::min);
+    let worst = elements
+        .clone()
+        .map(|(_, s)| *s)
+        .fold(f32::INFINITY, f32::min);
     let best_element = elements.map(|(_, s)| *s).fold(0.0, f32::max);
-    if known.iter().filter(|(t, _)| *t != Nether).count() < 2 || best_element < worst * choose::CLEARLY_BETTER {
+    if known.iter().filter(|(t, _)| *t != Nether).count() < 2
+        || best_element < worst * choose::CLEARLY_BETTER
+    {
         return Vec::new();
     }
     let nether_leads = known

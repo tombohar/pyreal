@@ -6,12 +6,15 @@ use crate::low_power::{Change, Running, Woken};
 
 impl<S: Shell> App<S> {
     /// Follow what automation runs, once a frame, from the host: whether anything runs (the
-    /// keep-awake hold), the kind (the frame's rate) and whether Low-Power turns on by itself (the
-    /// Automation window's switch, and a buff bot or unattended combat running).
-    pub fn follow_automation(&mut self, running: Running, unattended: bool, switch: bool) {
+    /// keep-awake hold and the asks after quiet monsters), the kind (the frame's rate) and whether
+    /// Low-Power turns on by itself (RynthSuite's switch, with anything running).
+    pub fn follow_automation(&mut self, running: Running, switch: bool) {
         let now = self.clock.monotonic_secs();
-        self.kept_awake.follow(running.any(), now);
-        self.low_power.set_automatic(switch && unattended, running);
+        // `--low-power` stands for automation running in the power runs, so it takes the hold too.
+        self.kept_awake
+            .follow(running.any() || self.low_power.held_ms().is_some(), now);
+        self.objects.ask_after_quiet_monsters_while(running.any());
+        self.low_power.set_automatic(switch, running);
     }
 
     /// Low-Power while the window isn't the active one, whatever runs, or not: Play Several's
@@ -63,7 +66,30 @@ impl<S: Shell> App<S> {
             }
             None => {}
         }
+        if self.low_power.take_rest(now) {
+            self.present.rest();
+        }
+        self.follow_slowed_packet_watch();
         self.low_power.showing()
+    }
+
+    /// Watch the socket while a background frame is slowed with automation running, so a datagram
+    /// wakes it as it wakes a Low-Power frame.
+    fn follow_slowed_packet_watch(&mut self) {
+        let showing = self.low_power.showing();
+        let slowed = !showing
+            && !self.pump.state.is_active_app
+            && self.low_power.running_tick_ms().is_some()
+            && crate::platform::clock::slowed_in_background(false).is_some();
+        if slowed && !self.slowed_watch {
+            self.packet_watch = self
+                .window
+                .packet_waker()
+                .and_then(|wake| self.link.as_ref()?.watch_packets(wake));
+        } else if !slowed && !showing && self.slowed_watch {
+            self.packet_watch = None;
+        }
+        self.slowed_watch = slowed;
     }
 
     /// After the frame read the socket: watch it again, so the next datagram wakes the frame.

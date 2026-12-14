@@ -31,9 +31,9 @@ pub mod effects_ending;
 pub(crate) mod glyphs;
 mod lamps;
 pub mod pad;
+mod rounded_tab;
 pub mod sense_marks;
 pub mod spell_slots;
-mod trip;
 pub mod waypoint_card;
 
 /// The chat type of the game's own feedback to the player: refusals and warnings.
@@ -43,6 +43,22 @@ const FEEDBACK_CHAT_TYPE: u8 = 0x1A;
 /// units: the spell bar's tab keys, or in gamepad mode the left cross hotbar held up. The log
 /// window docked at the bottom left stops short of it.
 pub const FOOT_REACH: f32 = 380.0;
+
+/// The radar's reach where the world names none, in metres, and how many reaches it may zoom out
+/// to while it draws the land.
+const RADAR_REACH: f32 = 75.0;
+const RADAR_LAND_MOST: f32 = 4.0;
+
+/// The most metres across the radar shows: zoomed all the way out over the land.
+#[must_use]
+pub fn radar_widest(state: &GameState) -> f32 {
+    let reach = if state.radar_range > 0.0 {
+        state.radar_range
+    } else {
+        RADAR_REACH
+    };
+    2.0 * reach * RADAR_LAND_MOST
+}
 
 /// The hotbars' slots across the screen, the same for every row: their left edge and width,
 /// centred on the middle. The parameter bar and the EXP bar share them.
@@ -128,8 +144,9 @@ const SPELL_LIFT: f32 = 10.0;
 const PLATE_PAD: f32 = 6.0;
 /// How far a slot's frame stands above the slot.
 const FRAME_RISE: f32 = 2.0;
-/// The spell bar's tabs on its plate's top edge: their width, their height and their pitch.
-const TAB: (f32, f32, f32) = (22.0, 16.0, 24.0);
+/// The spell bar's tabs on its plate's top edge: their height, the gap between two and how round
+/// their top corners are.
+const TAB: (f32, f32, f32) = (16.0, 2.0, 7.0);
 /// The spell bar's plate: its ground, its edge and the faint line inside the edge.
 const PLATE: (u32, u32, u32) = (0xC014_2448, 0xE070_A8F0, 0x5070_A8F0);
 /// The spell bar's plate's edge dims and comes back: how far it dims, and its pace.
@@ -155,6 +172,8 @@ pub const OUT_OF_RANGE_TINT: u32 = 0x33FF_FFFF;
 pub const LACKING_TEXT: u32 = 0xFFFF_5A4A;
 /// The colour of a spell tooltip's line saying its target is out of range: yellow.
 pub const OUT_OF_RANGE_TEXT: u32 = 0xFFFF_E060;
+/// The colour of a spell's line saying its school is untrained: red.
+pub const UNTRAINED_TEXT: u32 = LACKING_TEXT;
 
 /// The tint a spell bar slot draws its spell in for why it cannot be cast.
 #[must_use]
@@ -185,6 +204,21 @@ struct Tip {
     colours: Vec<u32>,
 }
 
+/// The icon at the top of the screen while panels are out in windows of their own, and its list.
+#[derive(Debug, Default, Clone)]
+pub struct PoppedOut {
+    /// Whether the list is open.
+    pub open: bool,
+    /// When it was last opened or closed.
+    pub opened_at: f64,
+    /// The icon, while it shows, before the layout places it.
+    pub icon: Option<Rect>,
+    /// Each panel's Bring Back button in the list.
+    pub rows: Vec<(WindowId, Rect)>,
+    /// The list's Bring All Back button.
+    pub all: Option<Rect>,
+}
+
 /// The HUD's state across frames.
 #[derive(Debug, Default)]
 pub struct Hud {
@@ -192,21 +226,30 @@ pub struct Hud {
     pub log: crate::ui::chat::ChatLog,
     /// The commands asked quietly for the windows, whose answers stay out of the log.
     pub quiet: crate::ui::quiet::QuietAsks,
+    /// The Timers' quests asked once a sign-in.
+    pub sign_in_ask: crate::ui::quiet::SignInAsk,
     /// The damage and healing numbers over bodies in the world.
     pub combat_numbers: crate::ui::combat_numbers::CombatNumbers,
+    /// What attacks set off, and the player's Dirty Fighting effects still up.
+    pub procs: crate::ui::procs::Procs,
+    /// The text over a route's points near the character, with where each falls on screen.
+    pub nav_labels: Vec<(f32, f32, String)>,
+    /// The Navigation card's route lines, while a route is walked or recorded.
+    pub nav_card: Option<crate::nav_marks::NavCard>,
     /// The main menu entry whose sub-menu is open.
     menu_open: Option<usize>,
     /// The open sub-menu's rows as drawn this frame: each entry's name and its key.
     menu_rows: Vec<(String, Option<String>)>,
-    /// Automation is left off the Character menu.
-    pub hide_automation_menu: bool,
+    /// Where the server's line begins at its own place, which the popped-out windows' icon
+    /// stands left of.
+    server_left: f32,
+    /// The popped-out windows' icon and list, as last drawn.
+    popped: PoppedOut,
     /// The low health warning.
     pub low_health: crate::ui::low_health::LowHealth,
     /// The selected creature's weakness table row in a sentence, for its tooltip.
     pub target_weakness: Option<(pyreal_primitives::ObjectId, String)>,
     tip: Option<Tip>,
-    /// The selection the last health query was sent for.
-    queried: Option<pyreal_primitives::ObjectId>,
     /// Smoothed vitals, for the delayed "damage chunk".
     shown: [f32; 3],
     /// Each shortcut slot's cooldown as last told: its seconds left and when it was told, so
@@ -238,8 +281,15 @@ pub struct Hud {
     spell_fitted: Option<(usize, usize)>,
     /// A spell is being dragged, so the spell bar is up in any stance to take it.
     spell_drag: bool,
+    /// The tab a drag is held over, and since when, to turn the spell bar to it.
+    tab_held: Option<(usize, f64)>,
+    /// A press on the spell bars or the shortcut bar uses what is there; only a Shift-drag picks
+    /// it up.
+    pub bars_locked: bool,
     /// Where each spell stands on the spell bar, by tab.
     pub spell_slots: spell_slots::SpellSlots,
+    /// The shape of the spell bar's tabs.
+    tab_shape: rounded_tab::RoundedTab,
     /// The log-out question is up.
     log_out_asked: bool,
     /// Its words, from the game's string table.
@@ -282,12 +332,10 @@ pub struct Hud {
     /// keeps while that still serves.
     pub above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
     above_last: Option<pyreal_client_contract::overlay::AboveAsk>,
-    /// The trip's way as the radar drew it this frame, piece by piece.
-    pub trip_on_radar: Vec<[(f32, f32); 2]>,
-    /// Whether the waypoint card offers Walk There at all.
-    pub walk_to: crate::ui::travel::WalkTo,
     /// What the health bars over creatures remember.
     pub plates: crate::ui::plates::Plates,
+    /// The game was last told the health bars are off; it takes them as on until told.
+    health_bars_off_told: bool,
     /// The corpses of the player's kills, for the radar.
     pub kills: crate::ui::awareness::Kills,
     /// How far the radar may zoom out, in its reaches: 1, or 4 while it draws the land.
@@ -506,13 +554,11 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0 => {
             WindowId::BugReport
         }
-        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_AUTOMATION.0 => {
-            WindowId::Automation
-        }
-        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0 => WindowId::Travel,
-        // Command Buttons is a tab of the Automation window.
+        // Navigate's key, offered with RynthSuite's Navigation window.
+        a if a == pyreal_client_contract::actions::pyreal::NAVIGATE.0 => WindowId::Navigation,
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0 => WindowId::RynthAi,
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0 => {
-            WindowId::Automation
+            WindowId::CommandButtons
         }
         // The death recap's and Sense's keys, for the Journal's Deaths and Sense tabs.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 => {
@@ -521,6 +567,14 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 => WindowId::Journal,
         _ => return None,
     })
+}
+
+/// The key page's rows, without the keys of RynthSuite's windows while it is off.
+pub fn offer_rynthsuite_keys(keys: &mut crate::ui::game::KeyBindingsView, rynthsuite: bool) {
+    if !rynthsuite {
+        keys.rows
+            .retain(|r| !window_for_action(r.action).is_some_and(WindowId::is_rynthsuite));
+    }
 }
 
 /// The system a window key belongs to, where its window holds more than that system.
@@ -587,7 +641,7 @@ impl Hud {
                     ShortcutAction::Use { slot, primary } => {
                         let Some(s) = state.shortcuts.iter().find(|s| s.index == slot) else {
                             // A command button there sends its one line.
-                            let button = windows.command_buttons.on_bar(slot);
+                            let button = windows.bar_button(slot);
                             if let Some(b) = button.filter(|_| primary) {
                                 let line = b.line.trim();
                                 if state.in_world && state.connected && !line.is_empty() {
@@ -621,10 +675,15 @@ impl Hud {
                     windows.toggle_deaths(ctx.time);
                 } else if action == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 {
                     windows.toggle_sense(ctx.time);
-                } else if action
-                    == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0
-                {
-                    windows.toggle_command_buttons(ctx.time);
+                } else if action == pyreal_client_contract::actions::pyreal::NAVIGATE.0 {
+                    if let Some(w) = windows.waypoints.active.clone() {
+                        let to = crate::ui::travel::Destination {
+                            name: w.label(),
+                            ns: w.ns,
+                            ew: w.ew,
+                        };
+                        windows.navigate(to, state, ctx.time, out);
+                    }
                 } else if (id != WindowId::Admin || state.is_admin)
                     && !key_surface(action).is_some_and(|s| windows.refuses(s))
                 {
@@ -795,6 +854,7 @@ impl Hud {
         self.level_banner_at = None;
         self.low_health = crate::ui::low_health::LowHealth::default();
         self.plates.left_world();
+        self.procs.left_world();
     }
 
     /// Whether the log-out question is up.
@@ -845,14 +905,18 @@ impl Hud {
             return;
         }
         let names = KeyLayout::ALL.map(KeyLayout::name);
-        if let Some(b) = crate::ui::pregame::dialog_box(
+        let enter = KeyLayout::ALL
+            .iter()
+            .position(|l| *l == KeyLayout::default())
+            .unwrap_or(0);
+        if let (Some(b), _) = crate::ui::pregame::dialog_box_keyed(
             p,
             ctx,
-            "Key Layout",
-            KEY_LAYOUT_QUESTION,
+            ("Key Layout", KEY_LAYOUT_QUESTION),
             &names,
             true,
             0,
+            enter,
         ) {
             out.settings
                 .push(("key-layout".into(), KeyLayout::ALL[b].word().into()));
@@ -953,7 +1017,11 @@ impl Hud {
             }
         }
         // A window's quiet ask is sent, the lines of open asks' answers are taken from this
-        // frame's, and an ask that ended gives its window the answer.
+        // frame's, and an ask that ended gives its window the answer. The Timers ask once a
+        // sign-in.
+        if self.sign_in_ask.due(state, ctx.time) {
+            windows.ask_quests = true;
+        }
         if std::mem::take(&mut windows.ask_quests) {
             let quiet = state.allows_feature("quiet_replies");
             if self
@@ -963,11 +1031,33 @@ impl Hud {
                 windows.asked_quiet = quiet;
             }
         }
+        // The DreamWeave window's asks go one at a time, while the character stands in the world.
+        let dreamweave = crate::ui::panels::dreamweave::on_dreamweave(state);
+        let dw_open = |q: &crate::ui::quiet::QuietAsks| {
+            q.open_asks().any(|a| a != crate::ui::quiet::Ask::Quests)
+        };
+        if dreamweave && state.in_world && !state.teleporting {
+            if let Some((a, text)) = windows.dreamweave.next_ask(ctx.time, dw_open(&self.quiet)) {
+                let quiet = state.allows_feature("quiet_replies");
+                if self.quiet.ask_as(a, &text, ctx.time, quiet, out) {
+                    windows.dreamweave.sent(a, ctx.time);
+                }
+            }
+        }
         let quiet = self.quiet.sort(&state.new_chat, ctx.time);
+        if dreamweave {
+            windows.hear_dreamweave(state, ctx.time, out);
+        }
         for answer in self.quiet.finished(ctx.time) {
+            self.sign_in_ask.answered(&state.address, &answer);
             windows.answered(&answer, state);
+            windows.dreamweave.answered(answer.ask, answer.gave_up);
         }
         windows.asking_quests = self.quiet.asking(crate::ui::quiet::Ask::Quests);
+        windows.dreamweave.asking = self
+            .quiet
+            .open_asks()
+            .find(|a| *a != crate::ui::quiet::Ask::Quests);
         let taken = |line: &crate::ui::game::ChatLine| {
             quiet.iter().any(|i| {
                 state
@@ -977,7 +1067,9 @@ impl Hud {
             })
         };
         let alert = self.log.take(state, ctx.time, |line| {
-            line.chat_type != FEEDBACK_CHAT_TYPE && !taken(line)
+            line.chat_type != FEEDBACK_CHAT_TYPE
+                && !taken(line)
+                && !crate::ui::panels::dreamweave::secret(state, line)
         });
         out.requests.extend(alert);
         if let Some(text) = self.ending.step(&state.effects, ctx.time) {
@@ -986,15 +1078,6 @@ impl Hud {
         if self.notices.len() > 3 {
             let extra = self.notices.len() - 3;
             self.notices.drain(..extra);
-        }
-        // Ask the server for the selection's health once per new selection, as the game's own
-        // target panel does, and for none (id 0) once nothing is selected, so the server drops it.
-        let target_id = state.target.as_ref().map(|t| t.id);
-        if target_id != self.queried {
-            out.requests.push(UiRequest::QueryHealth(
-                target_id.unwrap_or(pyreal_primitives::ObjectId(0)),
-            ));
-            self.queried = target_id;
         }
         if state.level != self.level_seen {
             if self.level_seen != 0 && state.level > self.level_seen {
@@ -1034,12 +1117,23 @@ impl Hud {
         self.layout.editing = editing;
         self.layout.outlines.clear();
         // The names in the world first, under everything of the HUD.
+        // A world that sends every creature's health stops while the bars are off.
+        let bars = state.allows_feature(crate::ui::awareness::PLATES_FEATURE)
+            && self.awareness.health_bars != crate::ui::awareness::HealthBars::Off;
+        if self.health_bars_off_told == bars {
+            self.health_bars_off_told = !bars;
+            out.requests.push(UiRequest::HealthBars(bars));
+        }
+        self.procs.take(state, ctx.time);
         self.plates.follow(state, ctx.time, p.art);
+        self.plates.landed(&self.procs.landed, ctx.time, p.art);
         self.kills.follow(state, ctx.time);
         if !state.teleporting {
             self.nameplates(p, ctx, state);
+            self.nav_labels(p);
         }
         self.combat_numbers.take(state, ctx.time);
+        self.combat_numbers.procs(&self.procs.landed, ctx.time);
         self.combat_numbers.draw(p, state, ctx.time);
         // An element a plugin hides is not drawn at all, and takes no pointer.
         macro_rules! element {
@@ -1052,6 +1146,7 @@ impl Hud {
             }};
         }
         element!("server", self.server_info(p, ctx, state));
+        element!("popouts", self.popped_out(p, ctx, windows, editing));
         self.waypoint_distance = None;
         self.corpse_stone = None;
         element!("minimap", self.minimap(p, ctx, state, windows, out));
@@ -1079,16 +1174,12 @@ impl Hud {
         element!("target", self.target_bar(p, ctx, state, windows));
         element!("party", self.party_list(p, ctx, state, out));
         let sent_from = out.requests.len();
-        self.log
-            .follow_automation(&windows.automation.view, ctx.time);
         element!("chat", self.log.frame(p, ctx, state, out));
-        for ask in self.log.take_automation_asks() {
-            windows.automation_glyph(ask, ctx.time);
-        }
         // A command the player sent that a quiet ask is waiting on shows its answer.
         for r in &out.requests[sent_from..] {
             if let UiRequest::ChatLine { text, .. } = r {
                 self.quiet.typed(text);
+                windows.dreamweave.typed(text, ctx.time);
             }
         }
         self.log.dock = self.layout.map_rect("chat", self.log.dock, p.scale);
@@ -1143,6 +1234,8 @@ impl Hud {
             windows.ask(ask, ctx.time);
         }
         self.level_banner(p, ctx, state);
+        // Over every element, as it hangs from its icon wherever the layout put that.
+        self.popped_out_list(p, ctx, windows);
     }
 
     /// The warnings and notices at the top of the screen: over every window, under the menus and
@@ -1280,16 +1373,53 @@ impl Hud {
         let unsaved = self.layout_unsaved();
         let save = b.offset(2.0 * bw + apart + gap, 0.0);
         if kit::button_lit(p, ctx, save, "Save", unsaved, unsaved) {
-            if let Err(e) = self.layout.save() {
-                tracing::warn!("the HUD layout was not saved: {e}");
-            }
-            self.log.save_places();
-            if let Some(n) = self.rows_edit.take().filter(|n| *n != self.spell_rows) {
-                self.spell_rows = n;
-                self.rows_saved = Some(n);
-            }
+            self.keep_layout();
         }
         windows.set_state(WindowId::Layout, state);
+    }
+
+    /// The HUD Layout window's Save: the layout as it stands is kept.
+    fn keep_layout(&mut self) {
+        if let Err(e) = self.layout.save() {
+            tracing::warn!("the HUD layout was not saved: {e}");
+        }
+        self.log.save_places();
+        if let Some(n) = self.rows_edit.take().filter(|n| *n != self.spell_rows) {
+            self.spell_rows = n;
+            self.rows_saved = Some(n);
+        }
+    }
+
+    /// What a row of the RynthSuite Settings window asked of the HUD's layout.
+    pub(crate) fn rynth_ask(
+        &mut self,
+        ask: crate::ui::panels::rynth_settings::HudAsk,
+        windows: &mut Windows,
+    ) {
+        use crate::ui::panels::rynth_settings::HudAsk;
+        match ask {
+            HudAsk::Keep => {
+                if windows.is_open(WindowId::Layout) {
+                    self.keep_layout();
+                    windows.close(WindowId::Layout);
+                }
+            }
+            HudAsk::Size(name, size) => {
+                // The HUD Layout window holds the layout while it is open.
+                if windows.is_open(WindowId::Layout) {
+                    return;
+                }
+                let (lo, hi) = crate::ui::layout::SCALE_RANGE;
+                self.layout
+                    .placements
+                    .entry(name.to_owned())
+                    .or_default()
+                    .scale = size.clamp(lo, hi);
+                if let Err(e) = self.layout.save() {
+                    tracing::warn!("the HUD layout was not saved: {e}");
+                }
+            }
+        }
     }
 
     /// What draws over the windows: the tooltip.
@@ -1326,8 +1456,10 @@ impl Hud {
     }
 
     /// Carry out a spell dropped by a drag: put it in the slot `to` it was dropped on, or take it
-    /// off the tab `from` it was picked up from when it landed nowhere. The requests bring the
-    /// game's lists to the slots' order.
+    /// off the tab `from` it was picked up from when it landed nowhere. A spell it lands on
+    /// changes places with it when both are on the tab; otherwise it is replaced, and goes back to
+    /// the slot of another tab the dragged spell came from, or off the bar. The requests bring
+    /// the game's lists to the slots' order.
     pub fn place_spell(
         &mut self,
         state: &GameState,
@@ -1337,7 +1469,8 @@ impl Hud {
     ) -> Vec<UiRequest> {
         let mut out = Vec::new();
         let list = |tab: usize| state.spell_tabs.get(tab).cloned().unwrap_or_default();
-        if let Some((tab, _)) = from.filter(|(tab, _)| to.map(|(t, _)| t) != Some(*tab)) {
+        let other_tab = from.filter(|(tab, _)| to.map(|(t, _)| t) != Some(*tab));
+        if let Some((tab, _)) = other_tab {
             self.spell_slots.remove(tab, spell);
             if list(tab).contains(&spell) {
                 out.push(UiRequest::RemoveSpellFavorite {
@@ -1347,12 +1480,22 @@ impl Hud {
             }
         }
         if let Some((tab, slot)) = to {
-            self.spell_slots.place(tab, spell, slot);
+            let replaced = self.spell_slots.place(tab, spell, slot);
             out.extend(spell_slots::order_requests(
                 &list(tab),
                 &self.spell_slots.order(tab),
                 tab,
             ));
+            if let (Some(gone), Some((home, at))) = (replaced, other_tab) {
+                if self.spell_slots.put(home, gone, at) {
+                    let left: Vec<u32> = list(home).into_iter().filter(|s| *s != spell).collect();
+                    out.extend(spell_slots::order_requests(
+                        &left,
+                        &self.spell_slots.order(home),
+                        home,
+                    ));
+                }
+            }
             if tab == self.spell_tab {
                 self.spell_index = slot;
             }
@@ -1379,7 +1522,7 @@ impl Hud {
         }
         if self.spell_bar_up(state) {
             let tabs = if state.spell_tabs.len() > 1 {
-                TAB.1 + 2.0
+                TAB.0 + 2.0
             } else {
                 0.0
             };
@@ -1552,7 +1695,7 @@ impl Hud {
             if fighting { 86.0 } else { 52.0 } * k,
         );
         let y = r.y;
-        self.ammo_slot(p, ctx, state, windows, r);
+        self.ammo_slot(p, ctx, state, windows, ammo::over(r, k));
         // With the own art the stance is a plain button floating on its own, the power bar
         // under it when there is one; otherwise a small window headed STANCE.
         if !plain {
@@ -1600,45 +1743,8 @@ impl Hud {
             }
         }
         if fighting {
-            let desired = state.combat_bar.desired_power.clamp(0.0, 1.0);
-            let nx = bar.x + bar.w * desired;
-            // The aim: the slider's round knob on the bar, else a white notch.
-            if let Some(knob) = p.piece("control.knob") {
-                let d = 14.0 * k;
-                p.sprite(
-                    &knob,
-                    Rect::new(nx - d / 2.0, bar.y + bar.h / 2.0 - d / 2.0, d, d),
-                    WHITE,
-                );
-            } else {
-                p.fill(
-                    Rect::new(nx - 1.5 * k, bar.y - 4.0 * k, 3.0 * k, bar.h + 8.0 * k),
-                    0xFFFF_FFFF,
-                );
-            }
-            let hit = Rect::new(bar.x, bar.y - 6.0 * k, bar.w, bar.h + 12.0 * k);
-            if ctx.over(&hit) {
-                self.tip(
-                    "Attack power",
-                    vec![format!(
-                        "Aim at {}% power. Click or drag to set.",
-                        (desired * 100.0).round()
-                    )],
-                );
-                if ctx.input.down[0] && (ctx.input.pressed[0] || self.power_drag) {
-                    self.power_drag = true;
-                    ctx.input.pressed[0] = false;
-                    ctx.input.captured = true;
-                    let at = ((ctx.input.mouse.0 - bar.x) / bar.w).clamp(0.0, 1.0);
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let position = (at * 1000.0).round() as u32;
-                    out.requests
-                        .push(UiRequest::CombatSetDesiredPower { position });
-                }
-            }
-            if !ctx.input.down[0] {
-                self.power_drag = false;
-            }
+            let span = gauge_span(p, bar);
+            self.power_aim(p, ctx, state, bar, span, 14.0 * k, out);
             // The attack height: high, medium, low.
             let heights = [(3, "Low"), (2, "Medium"), (1, "High")];
             for (i, (h, name)) in heights.iter().enumerate() {
@@ -1655,6 +1761,16 @@ impl Hud {
                     out.requests
                         .push(UiRequest::CombatSetAttackHeight { height: *h });
                 }
+                self.dirty_strip(p, state, *h, b, ctx.time);
+                if ctx.over(&b) {
+                    let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+                    #[allow(clippy::cast_possible_truncation)] // LINT-OK: 1 to 3.
+                    let (title, lands) = height_tip(missile, *h as usize - 1);
+                    let mut lines = vec![lands.to_owned()];
+                    lines.extend(self.dirty_tip(state, *h, ctx.time));
+                    lines.push("Click to attack at this height.".into());
+                    self.tip(title, lines);
+                }
             }
             if dual_wield_melee(state) {
                 // Left of the window, level with the heights: two buttons 1.5 times as wide.
@@ -1667,8 +1783,9 @@ impl Hud {
 
     /// The stance with the own art, over the hotbars along the spell bar's width: the button that
     /// toggles peace and combat centred above where the spell bar stands; in a melee or missile
-    /// stance, the power bar along the whole width where the spell bar would be, the attack
-    /// heights (low, medium, high) under its right end.
+    /// stance, the power bar where the spell bar would be, its ends named under it, the ammunition
+    /// or the dual wield hands over its left end and the attack heights stacked high to low over
+    /// its right end, as retail stacked them.
     fn stance_bar(
         &mut self,
         p: &mut Painter<'_>,
@@ -1690,8 +1807,17 @@ impl Hud {
             8 => "Magic",
             _ => "Combat",
         };
-        // Just over what the stance puts over the shortcut bar, the jump bar over it.
-        let toggle = Rect::new(sw / 2.0 - 75.0 * k, top - 36.0 * k, 150.0 * k, 30.0 * k);
+        let pad = ctx.input.pad.mode.is_some();
+        // Just over what the stance puts over the shortcut bar, the jump bar over it; over the
+        // power bar as far clear of its marks as it stands over the spell bar's tabs.
+        let bar_up = fighting && !self.spell_drag && !pad;
+        let rise = if bar_up { OVER_BAR - 6.0 } else { 0.0 };
+        let toggle = Rect::new(
+            sw / 2.0 - 75.0 * k,
+            top - (36.0 + rise) * k,
+            150.0 * k,
+            30.0 * k,
+        );
         let label = if peace { "Peace" } else { combat };
         if stance_toggle(p, ctx, toggle, state.combat_mode, label) {
             out.actions.push(crate::ui::ACTION_TOGGLE_COMBAT);
@@ -1704,8 +1830,10 @@ impl Hud {
             };
             self.tip("Stance", vec![line.into()]);
         }
-        self.ammo_slot(p, ctx, state, windows, toggle);
         // A spell being dragged has the power bar's place.
+        if !bar_up {
+            self.ammo_slot(p, ctx, state, windows, ammo::over(toggle, k));
+        }
         if !fighting || self.spell_drag {
             return;
         }
@@ -1714,7 +1842,6 @@ impl Hud {
         // As thick as the jump bar.
         // With the pad, the cross hotbars hold the attack heights, and the power bar sits
         // narrower between their halves, level with the middle of their bottom slots.
-        let pad = ctx.input.pad.mode.is_some();
         let bar = if pad {
             Rect::new(sw / 2.0 - 90.0 * k, sh - 98.0 * k, 180.0 * k, 12.0 * k)
         } else {
@@ -1729,30 +1856,209 @@ impl Hud {
             p.fill(bar, 0x60FF_FFFF);
             p.fill(Rect::new(bar.x, bar.y, bar.w * charge, bar.h), 0xFFE0_4030);
         }
+        let span = gauge_span(p, bar);
+        self.power_aim(p, ctx, state, bar, span, 22.0 * k, out);
+        if pad {
+            return;
+        }
+        // Over the left end, clear of the marks: the ammunition, or the dual wield hands.
+        let over = bar.y - OVER_BAR * k;
+        let side = ammo::SIDE * k;
+        self.ammo_slot(
+            p,
+            ctx,
+            state,
+            windows,
+            Rect::new(bar.x, over - side, side, side),
+        );
+        if dual_wield_melee(state) {
+            let h = 26.0 * k;
+            self.hand_icons(p, ctx, (bar.x, over - h), h, out);
+        }
+        // The slider's ends named under the gauge, as retail named them.
+        let style = TextStyle::new(Family::Body, 12.0, p.art.palette().label).edge(0xFF00_0000);
+        let under = Rect::new(span.0, bar.bottom() + 2.0 * k, span.1 - span.0, 16.0 * k);
+        p.text_in(&style, under, Align::Left, "Speed");
+        let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+        let strong = if missile { "Accuracy" } else { "Power" };
+        p.text_in(&style, under, Align::Right, strong);
+        let column = (bar.right() - HEIGHT_COLUMN * k, HEIGHT_COLUMN * k);
+        self.attack_heights(p, ctx, state, column, over, out);
+    }
+
+    /// The attack heights stacked high to low in the column `(x, w)`, the bottom one ending at
+    /// `bottom`: each a button with the figure lit at its band, the chosen one lit and marked with an
+    /// arrow at each side, as retail marked it.
+    fn attack_heights(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        (x, w): (f32, f32),
+        bottom: f32,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let pal = *p.art.palette();
+        let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+        let (arrow, bh, gap) = (7.0 * k, HEIGHT_BUTTON * k, HEIGHT_GAP * k);
+        let mid = bottom - bh * 1.5 - gap;
+        for (band, (height, name)) in [(1, "High"), (2, "Medium"), (3, "Low")]
+            .into_iter()
+            .enumerate()
+        {
+            #[allow(clippy::cast_precision_loss)]
+            let row = band as f32 - 1.0;
+            let b = Rect::new(
+                x + arrow,
+                mid - bh / 2.0 + row * (bh + gap),
+                w - 2.0 * arrow,
+                bh,
+            );
+            let on = state.combat_bar.requested_attack_height == height;
+            if kit::button_lit(p, ctx, b, "", true, on) {
+                out.requests
+                    .push(UiRequest::CombatSetAttackHeight { height });
+            }
+            let figure = Rect::new(b.x + 8.0 * k, b.y + 2.0 * k, b.h - 4.0 * k, b.h - 4.0 * k);
+            glyphs::draw_figure(p, figure, Some(band), (FIGURE_DIM, LIT_GOLD, GLYPH_EDGE));
+            let colour = if on { pal.label_lit } else { pal.label };
+            let style = TextStyle::new(Family::Body, 13.0, colour).edge(0xFF00_0000);
+            let text = Rect::new(
+                figure.right(),
+                b.y,
+                b.right() - figure.right() - 8.0 * k,
+                b.h,
+            );
+            p.text_in(&style, text, Align::Centre, name);
+            if on {
+                let ay = b.y + (b.h - arrow) / 2.0;
+                let left = Rect::new(x, ay, arrow, arrow);
+                glyphs::draw(p, glyphs::RIGHT_ARROW, left, LIT_GOLD, GLYPH_EDGE);
+                let right = Rect::new(b.right(), ay, arrow, arrow);
+                glyphs::draw(p, glyphs::LEFT_ARROW, right, LIT_GOLD, GLYPH_EDGE);
+            }
+            self.dirty_strip(p, state, height, b, ctx.time);
+            if ctx.over(&b) {
+                let (title, lands) = height_tip(missile, band);
+                let mut lines = vec![lands.to_owned()];
+                lines.extend(self.dirty_tip(state, height, ctx.time));
+                lines.push("Click to attack at this height.".into());
+                self.tip(title, lines);
+            }
+        }
+    }
+
+    /// The time the player's Dirty Fighting effects of attack `height` have left on the
+    /// selection, as a strip along the bottom of the height's button `b` that shortens as it runs
+    /// out.
+    fn dirty_strip(&self, p: &mut Painter<'_>, state: &GameState, height: u32, b: Rect, now: f64) {
+        use crate::ui::procs::{DIRTY_COLOUR, DIRTY_SECONDS};
+        if !self.combat_numbers.switches.shows_procs() {
+            return;
+        }
+        let Some(t) = &state.target else {
+            return;
+        };
+        let Some((_, left)) = self.procs.up(t.id, height, now) else {
+            return;
+        };
+        let k = p.scale;
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: a share.
+        let share = (left / DIRTY_SECONDS).clamp(0.0, 1.0) as f32;
+        let h = 3.0 * k;
+        let strip = Rect::new(b.x + 4.0 * k, b.bottom() - h - 2.0 * k, b.w - 8.0 * k, h);
+        p.fill(strip, 0xA000_0000);
+        p.fill(
+            Rect::new(strip.x, strip.y, strip.w * share, h),
+            DIRTY_COLOUR,
+        );
+    }
+
+    /// The attack heights' tip lines for Dirty Fighting: what it does at `height` when the player
+    /// has trained it, and how long the player's effects of that height have left on the
+    /// selection.
+    fn dirty_tip(&self, state: &GameState, height: u32, now: f64) -> Vec<String> {
+        use crate::ui::procs::{at_height, trained, Dirty};
+        if !trained(state) {
+            return Vec::new();
+        }
+        let does: Vec<&str> = at_height(height).into_iter().map(Dirty::does).collect();
+        let mut lines = vec![format!(
+            "Dirty Fighting at this height {}.",
+            does.join(" and ")
+        )];
+        let up = state
+            .target
+            .as_ref()
+            .and_then(|t| self.procs.up(t.id, height, now));
+        if let Some((spells, left)) = up {
+            let verb = if spells.len() == 1 { "is" } else { "are" };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: seconds.
+            let secs = left.ceil().max(1.0) as u32;
+            let unit = if secs == 1 { "second" } else { "seconds" };
+            lines.push(format!(
+                "{} {verb} on your target for {secs} more {unit}.",
+                spells.join(" and ")
+            ));
+        }
+        lines
+    }
+
+    /// The aimed power on the gauge `bar` whose fill runs over `span`: the marks it settles on,
+    /// the knob `d` across at the aim (a white notch without the art), its tooltip, and a click or
+    /// drag setting it, settling on a mark it comes near unless Shift is held.
+    #[allow(clippy::too_many_arguments)]
+    fn power_aim(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        bar: Rect,
+        span: (f32, f32),
+        d: f32,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
         let desired = state.combat_bar.desired_power.clamp(0.0, 1.0);
-        let nx = bar.x + bar.w * desired;
+        power_marks(p, bar, span, desired);
+        let nx = span.0 + (span.1 - span.0) * desired;
         if let Some(knob) = p.piece("control.knob") {
-            let d = 22.0 * k;
             p.sprite(
                 &knob,
                 Rect::new(nx - d / 2.0, bar.y + bar.h / 2.0 - d / 2.0, d, d),
                 WHITE,
             );
+        } else {
+            p.fill(
+                Rect::new(nx - 1.5 * k, bar.y - 4.0 * k, 3.0 * k, bar.h + 8.0 * k),
+                0xFFFF_FFFF,
+            );
         }
         let hit = Rect::new(bar.x, bar.y - 6.0 * k, bar.w, bar.h + 12.0 * k);
         if ctx.over(&hit) {
+            let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+            let (title, what) = if missile {
+                ("Accuracy", "accuracy")
+            } else {
+                ("Attack power", "power")
+            };
             self.tip(
-                "Attack power",
-                vec![format!(
-                    "Aim at {}% power. Click or drag to set.",
-                    (desired * 100.0).round()
-                )],
+                title,
+                vec![
+                    format!(
+                        "Aim at {}% {what}. Click or drag to set.",
+                        (desired * 100.0).round()
+                    ),
+                    "It settles on the marks. Hold Shift to set it between them.".into(),
+                ],
             );
             if ctx.input.down[0] && (ctx.input.pressed[0] || self.power_drag) {
                 self.power_drag = true;
                 ctx.input.pressed[0] = false;
                 ctx.input.captured = true;
-                let at = ((ctx.input.mouse.0 - bar.x) / bar.w).clamp(0.0, 1.0);
+                let along = (ctx.input.mouse.0 - span.0) / (span.1 - span.0).max(1.0);
+                let at = snap_power(along, ctx.input.shift);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let position = (at * 1000.0).round() as u32;
                 out.requests
@@ -1761,29 +2067,6 @@ impl Hud {
         }
         if !ctx.input.down[0] {
             self.power_drag = false;
-        }
-        if pad {
-            return;
-        }
-        // The attack heights, low to high, under the bar's right end.
-        let (bw, bh, gap) = (78.0 * k, 26.0 * k, 6.0 * k);
-        let heights = [(3, "Low"), (2, "Medium"), (1, "High")];
-        for (i, (h, name)) in heights.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let b = Rect::new(
-                bar.right() - (3.0 - i as f32) * (bw + gap) + gap,
-                bar.bottom() + 6.0 * k,
-                bw,
-                bh,
-            );
-            let on = state.combat_bar.requested_attack_height == *h;
-            if kit::button_lit(p, ctx, b, name, true, on) {
-                out.requests
-                    .push(UiRequest::CombatSetAttackHeight { height: *h });
-            }
-        }
-        if dual_wield_melee(state) {
-            self.hand_icons(p, ctx, (bar.x, bar.bottom() + 6.0 * k), bh, out);
         }
     }
 
@@ -1841,7 +2124,7 @@ impl Hud {
     /// fill, to drop a new spell onto. Each arrow moves every row one row along the tab.
     /// The spell bar's plate round its `rows` rows, the top one's slots starting at `(x0, top)`:
     /// a wand at its left, centred on the rows, and over its top edge a tab for each bar of
-    /// favorites, the one shown lit, which a click turns to.
+    /// favorites, sharing its width, the one shown lit, which a click turns to.
     fn spell_plate(
         &mut self,
         p: &mut Painter<'_>,
@@ -1873,7 +2156,8 @@ impl Hud {
         );
         let (ground, edge, inner) = PLATE;
         p.fill(plate, ground);
-        // The whole edge dims at once and comes back, about every four seconds.
+        // The whole edge, the unshown tabs' too, dims at once and comes back every four seconds
+        // or so.
         let (depth, pace) = PULSE;
         let lit = 1.0 - depth * crate::ui::wave(ctx.time, pace);
         p.outline(plate, 1.5 * k, with_alpha(edge, lit));
@@ -1892,14 +2176,41 @@ impl Hud {
             return;
         }
         let style = TextStyle::new(Family::Numerals, 11.0, 0xFFEE_E1C5).edge(0xFF00_0000);
-        let (w, h, pitch) = (TAB.0 * k, TAB.1 * k, TAB.2 * k);
+        let (h, between, round) = (TAB.0 * k, TAB.1 * k, TAB.2 * k);
+        // The first tab starts at the plate's left edge and the last ends at its right.
+        #[allow(clippy::cast_precision_loss)]
+        let pitch = (plate.w + between) / tabs as f32;
+        // A drag held over a tab turns the bar to it, and a spell dropped on a tab takes its slot
+        // there or the tab's first empty one.
+        let dragging = ctx.drag.as_ref().is_some_and(|d| d.active);
+        let carried = ctx.drag.as_ref().filter(|d| d.active).and_then(|d| d.spell);
+        let mut held = None;
         for t in 0..tabs {
             #[allow(clippy::cast_precision_loss)]
-            let tab = Rect::new(plate.x + pad + t as f32 * pitch, plate.y - h, w, h);
+            let from = t as f32 * pitch;
+            // Whole pixels from the plate's corner, so the round corners meet the sides cleanly
+            // and the end tabs stand flush with the plate's.
+            let (left, right) = (from.round(), (from + pitch - between).round());
+            let tab = Rect::new(plate.x + left, plate.y - h.round(), right - left, h.round());
             let on = t == self.spell_tab;
-            p.fill(tab, if on { 0xF0C8_9A3C } else { ground });
-            p.outline(tab, k, if on { 0xFFF8_E0A0 } else { edge });
+            let colours = if on {
+                (0xF0C8_9A3C, 0xFFF8_E0A0)
+            } else {
+                (ground, with_alpha(edge, lit))
+            };
+            self.tab_shape.draw(p, tab, (round, k), colours);
             p.text_in(&style, tab, Align::Centre, &(t + 1).to_string());
+            if let Some(spell) = carried {
+                let index = self
+                    .spell_slots
+                    .slot_of(t, spell)
+                    .unwrap_or_else(|| self.spell_slots.first_free(t));
+                ctx.drops
+                    .push((tab, Some(crate::ui::kit::Drop::SpellSlot { tab: t, index })));
+            }
+            if dragging && ctx.input.hover(&tab) {
+                held = Some(t);
+            }
             if ctx.over(&tab) {
                 let (prev, next) = &state.spell_tab_keys;
                 let mut lines = vec![format!("Click to show spell bar {}.", t + 1)];
@@ -1908,11 +2219,20 @@ impl Hud {
                         "{prev} and {next} turn to the bar before and after."
                     ));
                 }
+                if self.bars_locked {
+                    lines.push(LOCKED_LINE.into());
+                }
                 self.tip(format!("Spell Bar {}", t + 1), lines);
                 if ctx.input.clicked(&tab) && !on {
                     self.spell_tab = t;
                     self.spell_index = 0;
                 }
+            }
+        }
+        if let Some(t) = tab_hover_turn(&mut self.tab_held, held, ctx.time) {
+            if t != self.spell_tab {
+                self.spell_tab = t;
+                self.spell_index = 0;
             }
         }
     }
@@ -1981,10 +2301,14 @@ impl Hud {
         let (sw, sh) = p.screen;
         let top = self.stack_top(state, pad, k, sh);
         // Above the stance button, in every stance and with the keyboard or the pad alike, and
-        // above the ammunition slot while it shows.
+        // above the attack heights or the ammunition slot while they show.
         // A fifth wider than the hotbars' slots, centred on the middle as they are.
         let w = 12.0 * 46.0 * k * 1.2;
-        let lift = if self.ammo_up(state) {
+        let fighting = state.combat_mode == 2 || state.combat_mode == 4;
+        let heights = fighting && !pad && !self.spell_drag && p.art.has_piece("window.tl");
+        let lift = if heights {
+            (OVER_BAR + 3.0 * HEIGHT_BUTTON + 2.0 * HEIGHT_GAP - 36.0) * k
+        } else if self.ammo_up(state) {
             (ammo::SIDE + ammo::GAP) * k
         } else {
             0.0
@@ -2076,7 +2400,7 @@ impl Hud {
                 // being dragged off it has left it.
                 let slot_no = u32::try_from(i).unwrap_or(0);
                 let button = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == i))
-                    .then(|| windows.command_buttons.on_bar(slot_no))
+                    .then(|| windows.bar_button(slot_no))
                     .flatten()
                     .filter(|_| {
                         !ctx.drag.as_ref().is_some_and(|d| {
@@ -2235,25 +2559,45 @@ impl Hud {
                                 format!("Sends {line}")
                             });
                         }
-                        lines.extend(
-                            unready.map(pyreal_client_contract::spellbook::SpellUnready::sentence),
-                        );
+                        let mut colours = vec![0; lines.len()];
+                        if let Some(why) = unready {
+                            lines.push(why.sentence());
+                            colours.push(unready_text(why));
+                        }
+                        // A spell of a school the character has not trained says so in red.
+                        let untrained = (bar == 2)
+                            .then(|| self.spell_at(j))
+                            .flatten()
+                            .and_then(|id| state.spells.iter().find(|s| s.id == id))
+                            .and_then(|s| state.untrained_school_line(s.school));
+                        if let Some(l) = untrained {
+                            lines.push(l);
+                            colours.push(UNTRAINED_TEXT);
+                        }
                         self.tip(n.clone(), lines);
-                        if let (Some(why), Some(tip)) = (unready, self.tip.as_mut()) {
-                            tip.colours = vec![0, unready_text(why)];
+                        if colours.iter().any(|c| *c != 0) {
+                            if let Some(tip) = self.tip.as_mut() {
+                                tip.colours = colours;
+                            }
                         }
                     }
                 }
+                // On locked bars a press without Shift uses what it lands on and picks nothing up.
+                let held_fast = self.bars_locked && !ctx.input.shift;
                 // A command button is picked up by the press, and sends its line on a release
-                // that did not drag it.
+                // that did not drag it; held fast, the press sends it.
                 if let Some(b) = button.as_ref().filter(|_| pressed) {
                     let send = state.in_world && state.connected && !b.line.trim().is_empty();
-                    *ctx.drag = Some(crate::ui::panels::command_buttons::button_in_hand(
-                        b,
-                        Some(slot_no),
-                        send,
-                        ctx.input.mouse,
-                    ));
+                    if !held_fast {
+                        *ctx.drag = Some(crate::ui::panels::command_buttons::button_in_hand(
+                            b,
+                            Some(slot_no),
+                            send,
+                            ctx.input.mouse,
+                        ));
+                    } else if send {
+                        out.chat.push(b.line.clone());
+                    }
                 } else if pressed {
                     // A shortcut is picked up by the press, and selected by a release that did
                     // not drag it; a double-click uses it. A spell is cast at once.
@@ -2273,6 +2617,10 @@ impl Hud {
                                 out.requests.push(use_it);
                             }
                         }
+                        // A shortcut held fast is selected by the press.
+                        (Some((item, _)), _) if held_fast => {
+                            out.requests.push(UiRequest::Select(item));
+                        }
                         (Some((item, icon)), _) => {
                             *ctx.drag = Some(crate::ui::Drag {
                                 item,
@@ -2290,6 +2638,11 @@ impl Hud {
                                 command: None,
                                 button: None,
                             });
+                        }
+                        // A spell held fast is cast by the press.
+                        (None, Some(_)) if held_fast => {
+                            self.spell_index = j;
+                            out.requests.extend(action);
                         }
                         // A spell is picked up by the press, and cast by a release that did not
                         // drag it; dragged, it moves to the slot it is dropped on, or leaves the
@@ -2566,11 +2919,15 @@ impl Hud {
                 }
             }
             if self.effects_open == Some(harmful) {
+                // Under its icon, ending clear of the Quest Tracker's place.
+                let end = r
+                    .right()
+                    .min(crate::ui::panels::tracker::panel_origin(k, p.screen).0 - 8.0 * k);
                 self.effects_list(
                     p,
                     ctx,
                     &effects,
-                    Rect::new(r.right() - 300.0 * k, r.bottom() + 20.0 * k, 300.0 * k, 0.0),
+                    Rect::new(end - 300.0 * k, r.bottom() + 20.0 * k, 300.0 * k, 0.0),
                 );
             }
         }
@@ -2601,11 +2958,11 @@ impl Hud {
         let content = row_h * effects.len() as f32;
         // Inside the frame, clear of its corners; the window exactly as tall as the rows it
         // shows and its insets.
-        let (il, it, ir, ib) = kit::panel_inset(p);
-        let (top, bottom) = ((it * 0.6).max(8.0 * k), (ib * 0.6).max(8.0 * k));
+        let (il, it, ir, ib) = kit::card_rim(p);
+        let (top, bottom) = ((it + 4.0 * k).max(8.0 * k), (ib + 4.0 * k).max(8.0 * k));
         let r = Rect::new(at.x, at.y, at.w, content.min(row_h * 12.0) + top + bottom);
         ctx.input.popup(r);
-        kit::panel(p, r, 0.95);
+        kit::card(p, r);
         if ctx.over(&r) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
         }
@@ -2708,11 +3065,11 @@ impl Hud {
         // The land under the markers, where the player chose it and the world allows it; the
         // radar zooms out further over it.
         let land = self.awareness.land(state);
-        self.radar_most = if land { 4.0 } else { 1.0 };
+        self.radar_most = if land { RADAR_LAND_MOST } else { 1.0 };
         let range = if state.radar_range > 0.0 {
             state.radar_range
         } else {
-            75.0
+            RADAR_REACH
         } * self.zoom();
         let radius = d / 2.0 - 16.0 * k;
         let at = state
@@ -2998,7 +3355,6 @@ impl Hud {
         }
         self.minimap_corpse(p, ctx, state, waypoints, (r, heading, range));
         self.minimap_waypoint(p, ctx, state, waypoints, (r, heading, range));
-        self.minimap_trip(p, state, (r, heading, range));
         // Zoom in (+) and back out (-), from the radar's full reach to a quarter of it.
         let mut zoom_button = None;
         for i in [0, 1] {
@@ -3057,9 +3413,9 @@ impl Hud {
         }
     }
 
-    /// The waypoint on the minimap `r` turned to `heading` with `range` metres to its rim: an
-    /// arrow on the rim the way to it with how far it is inside, and a mark where it stands while
-    /// it is in reach. Its buttons are the waypoint card's.
+    /// Where navigation points ([`crate::ui::waypoint::target`]) on the minimap `r` turned to
+    /// `heading` with `range` metres to its rim: an arrow on the rim the way to it with how far it
+    /// is inside, and a mark where it stands while it is in reach.
     fn minimap_waypoint(
         &mut self,
         p: &mut Painter<'_>,
@@ -3069,11 +3425,8 @@ impl Hud {
         (r, heading, range): (Rect, f32, f32),
     ) {
         use crate::ui::waypoint as wp;
-        let Some(w) = waypoints.active.clone() else {
-            return;
-        };
         let k = p.scale;
-        let way = state.here.map(|here| w.way_from(here));
+        let way = wp::target(self.nav_card.as_ref(), state, waypoints.active.as_ref());
         if let (Some((bearing, metres)), true) =
             (way, self.waypoint_style.on_radar() && !state.in_dungeon)
         {
@@ -3192,6 +3545,7 @@ impl Hud {
         }
         let text = parts.join("  |  ");
         let w = p.measure(&style, &text);
+        self.server_left = sw - w - 30.0 * k;
         let ty = 5.0 * k;
         p.text(&style, sw - w - 30.0 * k, ty, &text);
         if state.in_world {
@@ -3431,8 +3785,8 @@ impl Hud {
                 &[
                     ("Character", MenuAction::Open(WindowId::Character)),
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
-                    ("Automation", MenuAction::Open(WindowId::Automation)),
-                    ("RynthAi", MenuAction::Open(WindowId::RynthAi)),
+                    ("RynthSuite", MenuAction::Open(WindowId::RynthAi)),
+                    ("DreamWeave", MenuAction::Open(WindowId::DreamWeave)),
                 ],
             ),
             (
@@ -3471,8 +3825,7 @@ impl Hud {
         let main = [0, 0, 0, 0, 0, 0, 1];
         let size = (MENU_BUTTON * k).round();
         let margin = (MENU_MARGIN * k).round();
-        let hide = self.hide_automation_menu;
-        let listed = |a: MenuAction, w: &Windows| a.offered(w) && !(hide && a.is_automation());
+        let listed = |a: MenuAction, w: &Windows| a.offered(w);
         // A button with nothing the world's era offers is left off the bar.
         let shown: Vec<usize> = menus
             .iter()
@@ -3495,7 +3848,7 @@ impl Hud {
                 "menu.settings",
             ][i];
             menu_icon(p, r, icon, over || self.menu_open == Some(i));
-            // What the world's era does not have is not on the menu, nor Automation when hidden.
+            // What the world's era does not have is not on the menu, nor RynthSuite while it is off.
             let items: Vec<_> = items.iter().filter(|(_, a)| listed(*a, windows)).collect();
             if over {
                 if self.menu_open.is_none() {
@@ -3604,11 +3957,182 @@ impl Hud {
         }
     }
 
+    /// While panels are out in windows of their own, an icon left of the server's line; a click
+    /// lists them ([`Self::popped_out_list`]).
+    fn popped_out(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        windows: &Windows,
+        editing: bool,
+    ) {
+        let k = p.scale;
+        let out = windows.popped_list();
+        let size = (26.0 * k).round();
+        // With no server line drawn, by the screen's corner.
+        let right = if self.server_left > 0.0 {
+            self.server_left
+        } else {
+            p.screen.0 - 18.0 * k
+        };
+        let icon = Rect::new(
+            (right - 12.0 * k - size).round(),
+            (3.0 * k).round(),
+            size,
+            size,
+        );
+        self.popped.icon = None;
+        if out.is_empty() {
+            self.popped.open = false;
+            if editing {
+                layout::stand_in(p, icon);
+            }
+            return;
+        }
+        self.popped.icon = Some(icon);
+        let over = ctx.over(&icon);
+        kit::plain_ground(p, icon);
+        let lit = over || self.popped.open;
+        if lit {
+            p.fill(icon, 0x30C8_9646);
+        }
+        let colour = if lit { WHITE } else { 0xFFD0_D0D0 };
+        kit::pop_out_pip(p, icon, 16.0 * k, colour);
+        if out.len() > 1 {
+            let count = TextStyle::new(Family::Body, 10.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+            let at = Rect::new(
+                icon.x,
+                icon.y + icon.h - 12.0 * k,
+                icon.w - 2.0 * k,
+                12.0 * k,
+            );
+            p.text_in(&count, at, Align::Right, &out.len().to_string());
+        }
+        if over && !self.popped.open {
+            let names: Vec<&str> = out.iter().map(|(id, _)| id.title()).collect();
+            self.tip(
+                "Popped-Out Windows",
+                vec![
+                    names.join(", "),
+                    "Click to list them and bring them back.".to_owned(),
+                ],
+            );
+        }
+        if ctx.input.clicked(&icon) {
+            self.popped.open = !self.popped.open;
+            self.popped.opened_at = ctx.time;
+        }
+    }
+
+    /// The list of the panels out in windows of their own, under their icon wherever the layout
+    /// put it and drawn over the rest of the HUD: each with Bring Back, and Bring All Back under
+    /// them. A click elsewhere or Escape closes it.
+    fn popped_out_list(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, windows: &mut Windows) {
+        self.popped.rows.clear();
+        self.popped.all = None;
+        let (Some(icon), true) = (self.popped.icon, self.popped.open) else {
+            self.popped.open = false;
+            return;
+        };
+        let k = p.scale;
+        let icon = self.layout.map_rect("popouts", icon, k);
+        let out = windows.popped_list();
+        let style = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let dim = style.colour(ctx.colours.dim());
+        let (row_h, pad, button_w) = (32.0 * k, 12.0 * k, 110.0 * k);
+        let label = |id: WindowId, open: bool| {
+            if open {
+                id.title().to_owned()
+            } else {
+                format!("{} (closed)", id.title())
+            }
+        };
+        let names_w = out
+            .iter()
+            .map(|(id, open)| p.measure(&style, &label(*id, *open)))
+            .fold(p.measure(&style, "Popped-Out Windows"), f32::max);
+        let w = (names_w + button_w + 3.0 * pad).max(button_w + 2.0 * pad);
+        #[allow(clippy::cast_precision_loss)]
+        let h = row_h * (out.len() as f32 + 2.0) + 2.0 * pad;
+        let (sw, _) = p.screen;
+        let menu = Rect::new(
+            (icon.right() - w).clamp(0.0, (sw - w).max(0.0)).round(),
+            icon.bottom() + 6.0 * k,
+            w,
+            h,
+        );
+        ctx.input.popup(menu);
+        kit::plain_ground(p, menu);
+        let over_icon = ctx.over(&icon);
+        if ctx.over(&menu) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
+            ctx.input.captured = true;
+        } else if ctx.input.pressed[0] && !over_icon {
+            self.popped.open = false;
+        }
+        // Escape closes the list, but a window opened since takes it first.
+        let window_since = windows
+            .latest_opened_at()
+            .is_some_and(|t| t > self.popped.opened_at);
+        if !window_since && ctx.input.take_key(crate::ui::input::vk::ESCAPE) {
+            self.popped.open = false;
+        }
+        let inner = Rect::new(menu.x + pad, menu.y + pad, menu.w - 2.0 * pad, row_h);
+        p.text_in(&dim, inner, Align::Left, "Popped-Out Windows");
+        let mut dock = None;
+        for (j, (id, open)) in out.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let row = inner.offset(0.0, (j as f32 + 1.0) * row_h);
+            let s = if *open { style } else { dim };
+            p.text_in(&s, row, Align::Left, &label(*id, *open));
+            let button = Rect::new(
+                row.right() - button_w,
+                row.y + 2.0 * k,
+                button_w,
+                row_h - 4.0 * k,
+            );
+            self.popped.rows.push((*id, button));
+            if kit::button(p, ctx, button, "Bring Back", true) {
+                dock = Some(*id);
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let foot = inner.offset(0.0, (out.len() as f32 + 1.0) * row_h);
+        let all = Rect::new(
+            foot.x + (foot.w - button_w * 1.3) / 2.0,
+            foot.y + 2.0 * k,
+            button_w * 1.3,
+            row_h - 4.0 * k,
+        );
+        self.popped.all = Some(all);
+        if kit::button(p, ctx, all, "Bring All Back", true) {
+            windows.dock_all();
+            self.popped.open = false;
+        } else if let Some(id) = dock {
+            windows.dock(id);
+        }
+    }
+
+    /// The popped-out windows' icon and list as last drawn.
+    #[must_use]
+    pub fn popped_out_shown(&self) -> &PoppedOut {
+        &self.popped
+    }
+
     /// The open sub-menu's rows as last drawn, top to bottom: each entry's name and the player's
     /// key for it.
     #[must_use]
     pub fn shown_menu(&self) -> &[(String, Option<String>)] {
         &self.menu_rows
+    }
+
+    /// The text over a route's points, centred on each.
+    fn nav_labels(&mut self, p: &mut Painter<'_>) {
+        let style = TextStyle::new(Family::Body, 13.0, 0xFFE8_F8F8).edge(0xFF00_0000);
+        for (x, y, text) in &self.nav_labels {
+            let w = p.measure(&style, text);
+            let top = y - p.line_height(&style);
+            p.text(&style, (x - w / 2.0).round(), top.round(), text);
+        }
     }
 
     /// The names over the people and creatures near the player, coloured by what they are, and
@@ -3897,6 +4421,137 @@ fn dual_wield_melee(state: &GameState) -> bool {
     state.combat_mode == pyreal_client_contract::combat_mode::MELEE && state.dual_wielding
 }
 
+/// The attack heights' column over the power gauge's right end, the chosen one's arrows inside
+/// it, and each height's button and the gap between them, in layout units.
+const HEIGHT_COLUMN: f32 = 104.0;
+const HEIGHT_BUTTON: f32 = 24.0;
+const HEIGHT_GAP: f32 = 2.0;
+/// How far over the power gauge what stands over it sits, in layout units: its marks' reach and
+/// the stance button's gap over the spell bar's tabs.
+const OVER_BAR: f32 = 6.5 + 8.0;
+
+/// The power gauge's steps: a press of the power keys moves the aim a sixth, and a drag settles
+/// on a step it comes within [`POWER_SNAP`] of.
+const POWER_MARKS: u8 = 6;
+const POWER_SNAP: f32 = 0.03;
+
+/// The gauge's marks in brass, the faint line each draws across the fill, the gold of the mark
+/// the aim is on and of the chosen height, the figure's other bands, and the glyphs' dark edge.
+const MARK: Argb = 0xFFB4_8A50;
+const MARK_LINE: Argb = 0x48FF_ECC8;
+const LIT_GOLD: Argb = 0xFFF8_D060;
+const FIGURE_DIM: Argb = 0xFF5C_6266;
+const GLYPH_EDGE: Argb = 0xE020_1810;
+
+/// Where a drag to `along` the power gauge sets the aim: on the nearest step when it is within
+/// [`POWER_SNAP`] of one, unless `free`.
+fn snap_power(along: f32, free: bool) -> f32 {
+    let at = along.clamp(0.0, 1.0);
+    let n = f32::from(POWER_MARKS);
+    let step = (at * n).round() / n;
+    if free || (at - step).abs() > POWER_SNAP {
+        at
+    } else {
+        step
+    }
+}
+
+/// The span of `bar` its fill runs over: inside the own gauge's frame ends, else the whole bar.
+fn gauge_span(p: &Painter<'_>, bar: Rect) -> (f32, f32) {
+    let own = p.art.has_piece("gauge.fill");
+    let Some(left) = p.art.piece("gauge.frame.left", 1.0).filter(|_| own) else {
+        return (bar.x, bar.right());
+    };
+    let channel = p
+        .art
+        .piece_value("gauge.channel")
+        .filter(|v| v.len() == 4)
+        .unwrap_or_else(|| vec![14.0, 5.0, 14.0, 5.0]);
+    let kk = bar.h / left.h.max(1.0);
+    (bar.x + channel[0] * kk, bar.right() - channel[2] * kk)
+}
+
+/// The power gauge's marks over `bar` along `span`: a pip over its top edge at each step, the
+/// middle one (where the aim starts) larger and the one the aim is on lit, and a faint line across
+/// the fill at each step between the ends.
+fn power_marks(p: &mut Painter<'_>, bar: Rect, span: (f32, f32), desired: f32) {
+    let k = p.scale;
+    let n = f32::from(POWER_MARKS);
+    for i in 0..=POWER_MARKS {
+        let t = f32::from(i) / n;
+        let x = span.0 + (span.1 - span.0) * t;
+        if i > 0 && i < POWER_MARKS {
+            let line = Rect::new(x.round(), bar.y + bar.h * 0.3, 1.0, bar.h * 0.4);
+            p.fill(line, MARK_LINE);
+        }
+        let s = if i == POWER_MARKS / 2 { 6.0 } else { 5.0 } * k;
+        let colour = if (desired - t).abs() < 0.001 {
+            LIT_GOLD
+        } else {
+            MARK
+        };
+        let pip = Rect::new(x - s / 2.0, bar.y - s - 0.5 * k, s, s);
+        glyphs::draw(p, glyphs::DOWN_ARROW, pip, colour, GLYPH_EDGE);
+    }
+}
+
+/// The tooltip of the attack height in `band` (0 high, 1 medium, 2 low): its key's name and
+/// where the blow or the shot lands.
+fn height_tip(missile: bool, band: usize) -> (&'static str, &'static str) {
+    match (missile, band) {
+        (false, 0) => (
+            "Attack High",
+            "Your blows land on the head, chest or upper arms.",
+        ),
+        (false, 1) => (
+            "Attack Medium",
+            "Your blows land on the chest, belly, arms, hands or upper legs.",
+        ),
+        (false, _) => ("Attack Low", "Your blows land on the lower legs or feet."),
+        (true, 0) => (
+            "Aim High",
+            "Your shot aims at the top of the target and lands on the head, chest or upper arms.",
+        ),
+        (true, 1) => (
+            "Aim Medium",
+            "Your shot aims at the middle of the target and lands on the chest, belly, arms, \
+             hands or upper legs.",
+        ),
+        (true, _) => (
+            "Aim Low",
+            "Your shot aims a third of the way up the target and lands on the lower legs or feet.",
+        ),
+    }
+}
+
+/// How long, in seconds, a drag rests on a spell bar's tab before the bar turns to it.
+pub const TAB_HOVER: f64 = 0.5;
+
+/// The tab tooltip's line while the bars are locked.
+const LOCKED_LINE: &str = "Lock Bars is on. Hold Shift and drag a spell to move it.";
+
+/// The tab a drag over tab `over` (none when it is over no tab) turns the spell bar to at time
+/// `now`: the tab it has rested on for [`TAB_HOVER`]. `held` keeps the tab and when the drag came
+/// onto it.
+#[must_use]
+pub fn tab_hover_turn(
+    held: &mut Option<(usize, f64)>,
+    over: Option<usize>,
+    now: f64,
+) -> Option<usize> {
+    match (over, *held) {
+        (None, _) => {
+            *held = None;
+            None
+        }
+        (Some(t), Some((h, since))) if h == t => (now - since >= TAB_HOVER).then_some(t),
+        (Some(t), _) => {
+            *held = Some((t, now));
+            None
+        }
+    }
+}
+
 /// The row the spell bar's first row may be scrolled to at most, for a tab of `len` spells shown
 /// `rows` at a time: the spells fill rows, and one row more stands empty to drop onto.
 fn spell_last_top(len: usize, rows: usize) -> usize {
@@ -4100,11 +4755,6 @@ impl MenuAction {
         }
     }
 
-    /// Whether this is the Automation entry or RynthAi's, which a setting leaves off the menu.
-    const fn is_automation(self) -> bool {
-        matches!(self, Self::Open(WindowId::Automation | WindowId::RynthAi))
-    }
-
     /// Whether the world's era has what this opens.
     fn offered(self, windows: &Windows) -> bool {
         match self {
@@ -4129,8 +4779,7 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::House => 0x1000_0018,
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
         WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
-        WindowId::Automation => pyreal_client_contract::actions::pyreal::TOGGLE_AUTOMATION.0,
-        WindowId::Travel => pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0,
+        WindowId::RynthAi => pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0,
         _ => return None,
     })
 }
@@ -4431,6 +5080,50 @@ fn exp_line(state: &GameState) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A drag turns the spell bar to a tab only once it has rested there, and leaving starts over.
+    #[test]
+    fn a_drag_turns_the_spell_bar_to_a_tab_it_rests_on() {
+        use super::{tab_hover_turn, TAB_HOVER};
+        let mut held = None;
+        assert_eq!(tab_hover_turn(&mut held, Some(2), 10.0), None);
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(2), 10.0 + TAB_HOVER / 2.0),
+            None
+        );
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(2), 10.0 + TAB_HOVER),
+            Some(2)
+        );
+        // Another tab starts its own wait.
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(3), 10.0 + TAB_HOVER * 1.5),
+            None
+        );
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(3), 10.0 + TAB_HOVER * 2.0),
+            None
+        );
+        // Off every tab, the wait starts over.
+        assert_eq!(tab_hover_turn(&mut held, None, 20.0), None);
+        assert_eq!(tab_hover_turn(&mut held, Some(3), 20.1), None);
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(3), 20.1 + TAB_HOVER),
+            Some(3)
+        );
+    }
+
+    /// A drag settles on the power gauge's sixths within 3 percent of one, and nowhere with Shift.
+    #[test]
+    fn the_power_aim_settles_on_a_sixth_it_comes_near() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(close(super::snap_power(0.52, false), 0.5));
+        assert!(close(super::snap_power(0.69, false), 4.0 / 6.0));
+        assert!(close(super::snap_power(0.60, false), 0.60));
+        assert!(close(super::snap_power(0.52, true), 0.52));
+        assert!(close(super::snap_power(-0.2, false), 0.0));
+        assert!(close(super::snap_power(0.985, false), 1.0));
+    }
+
     /// The next character in after character select is not a level gained: no LEVEL UP.
     #[test]
     fn the_next_character_s_level_is_no_level_up() {

@@ -7,8 +7,9 @@
 //! and clear of the spots that hurt it. Hurt again there, it goes further back. It ends once it
 //! has got there and nothing has hurt it for 4 s, after 20 s with nothing hurting it, after 40 s
 //! whatever happens, or when the character is somewhere else (dead, or through a portal). The
-//! spots that hurt are kept for the session ([`HazardHandle::hurt`]), and the hunts' walks go
-//! round them.
+//! spots that hurt are kept for the session for choosing where to walk
+//! back to. As in RynthAi, the route and the hunts' walks do not go round them: on 2026-12-09
+//! walking round a spot pressed Drakkon into a dungeon wall for 12 minutes at a time.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -87,6 +88,8 @@ struct Escape {
 
 #[derive(Debug, Default)]
 struct State {
+    /// The player turned escaping off: the spots that hurt are still kept.
+    off: bool,
     steps: VecDeque<(Duration, Place)>,
     escape: Option<Escape>,
     hurt: Vec<Place>,
@@ -102,16 +105,20 @@ pub struct HazardHandle {
 }
 
 impl HazardHandle {
-    /// The spots a hazard hurt the character at this session.
-    #[must_use]
-    pub fn hurt(&self) -> Vec<Place> {
-        self.s.borrow().hurt.clone()
-    }
-
     /// Whether an escape is under way.
     #[must_use]
     pub fn escaping(&self) -> bool {
         self.s.borrow().escape.is_some()
+    }
+
+    /// Walk out of lava and acid, or not; the spots that hurt are kept either way.
+    pub fn set_on(&self, on: bool) {
+        let mut s = self.s.borrow_mut();
+        s.off = !on;
+        if s.off {
+            s.escape = None;
+            s.doing = None;
+        }
     }
 }
 
@@ -119,13 +126,19 @@ impl HazardHandle {
 #[must_use]
 pub fn escape_hazards() -> (HazardEscape, HazardHandle) {
     let s = Rc::new(RefCell::new(State::default()));
-    (HazardEscape { s: Rc::clone(&s) }, HazardHandle { s })
+    let escape = HazardEscape {
+        s: Rc::clone(&s),
+        with: BotFeature::Combat,
+    };
+    (escape, HazardHandle { s })
 }
 
 /// The activity.
 #[derive(Debug)]
 pub struct HazardEscape {
     s: Rc<RefCell<State>>,
+    /// The switch it is going with.
+    with: BotFeature,
 }
 
 impl State {
@@ -192,7 +205,19 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
     }
 
     fn feature(&self) -> Option<BotFeature> {
-        Some(BotFeature::Combat)
+        Some(self.with)
+    }
+
+    // It goes with whatever walks the character: fighting, a route or an area.
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        self.with = [
+            BotFeature::Combat,
+            BotFeature::CombatRoute,
+            BotFeature::CombatRoam,
+        ]
+        .into_iter()
+        .find(|f| running(*f))
+        .unwrap_or(BotFeature::Combat);
     }
 
     fn observe(&mut self, view: &View<'_>) {
@@ -205,6 +230,9 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
             s.hurt.push(here);
             if s.hurt.len() > 200 {
                 s.hurt.remove(0);
+            }
+            if s.off {
+                continue;
             }
             match s.escape.as_mut() {
                 Some(e) => {
@@ -268,7 +296,8 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
             s.notes.push(format!("Out of the {what}."));
             return None;
         }
-        Some(Want::because(format!("Getting out of the {}.", e.what)))
+        // Urgent, as a heal under its line: an attack or walk under way stops for it at once.
+        Some(Want::urgent(format!("Getting out of the {}.", e.what)))
     }
 
     fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {

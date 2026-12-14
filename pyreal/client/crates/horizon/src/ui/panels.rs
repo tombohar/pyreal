@@ -26,18 +26,17 @@ pub mod admin;
 mod art_packs;
 pub mod automation;
 pub mod away_report;
-pub mod buff_others;
 pub mod bug_report;
-pub mod client_monitor;
-pub mod clients_window;
 pub mod command_buttons;
 mod commerce;
 pub mod component_watch;
-pub mod connect_claude;
+pub mod dreamweave;
+pub mod dungeon_window;
 mod enlighten;
 mod examine;
 pub mod file_exchange;
 pub mod group;
+pub(crate) mod hotkey_actions;
 pub mod info;
 pub mod item_counts;
 pub mod item_rules;
@@ -55,6 +54,7 @@ mod map_spawns;
 pub mod marks;
 pub mod monster_rules;
 pub mod monsters_tab;
+mod navigate;
 pub mod navigation;
 mod notebook;
 pub mod options;
@@ -62,13 +62,16 @@ pub mod pack_filter;
 pub mod pack_names;
 pub mod pack_search;
 pub mod pad_items;
+pub mod places;
 pub mod popout;
 mod reading;
 pub mod recap;
-pub mod rynthai;
 pub mod rynth_settings;
+pub mod rynthai;
+pub mod scribe;
 mod sense;
 mod social;
+pub use social::ALLEGIANCE_REFRESH_SECONDS;
 pub mod sort;
 mod spells;
 mod split;
@@ -76,7 +79,6 @@ mod stats;
 pub mod tidy;
 pub mod titles;
 pub mod tracker;
-mod travel;
 pub mod world;
 pub mod xp_tracker;
 
@@ -114,8 +116,6 @@ pub enum WindowId {
     Burden,
     /// An administrator's commands.
     Admin,
-    /// A trip to a place by walking, portals and recalls, beside the map.
-    Travel,
     /// Report a Bug.
     BugReport,
     /// Loot sorting's rules.
@@ -124,23 +124,11 @@ pub enum WindowId {
     FilterItems,
     /// The enlightenment planner.
     Enlightenment,
-    /// Automation: its features, the world's rules for them and the log.
-    Automation,
-    /// The client's own CPU, memory, frames and power.
-    ClientMonitor,
     /// What a run of Keep Hunting While I Am Away did.
     AwayReport,
-    /// Every Pyreal running on this machine.
-    Clients,
-    /// The owner's Claude key and limits for Buff Others' AI answers.
-    ConnectClaude,
-    /// Settings brought in from other tools' files, with a report first.
-    ImportSettings,
-    /// Settings written out for another tool or another Pyreal player.
-    ExportSettings,
     /// Another player's Shop, as their Pyreal lists it.
     PlayerShop,
-    /// RynthAi's dashboard, over the same run controller as Automation.
+    /// RynthAi's dashboard, over the run controller.
     RynthAi,
     /// RynthAi's Monsters panel, over Auto-Combat's monster rules.
     Monsters,
@@ -153,13 +141,21 @@ pub enum WindowId {
     /// RynthAi's Settings, with a row for everything it has: ported rows work, the rest say they
     /// are not ported yet.
     RynthSettings,
+    /// Level VIII scroll crafting.
+    Scribe,
+    /// RynthAi's dungeon map and its route editor.
+    DungeonMap,
+    /// Buttons that each send a chat line, in RynthSuite's look.
+    CommandButtons,
+    /// The DreamWeave window, only on DreamWeave, whether RynthSuite is on or not.
+    DreamWeave,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 39] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -183,18 +179,11 @@ impl WindowId {
         Self::Vitae,
         Self::Burden,
         Self::Admin,
-        Self::Travel,
         Self::BugReport,
         Self::Enlightenment,
-        Self::Automation,
         Self::LootSorting,
         Self::FilterItems,
-        Self::ClientMonitor,
         Self::AwayReport,
-        Self::Clients,
-        Self::ConnectClaude,
-        Self::ImportSettings,
-        Self::ExportSettings,
         Self::PlayerShop,
         Self::RynthAi,
         Self::Monsters,
@@ -202,7 +191,27 @@ impl WindowId {
         Self::Items,
         Self::LootEditor,
         Self::RynthSettings,
+        Self::Scribe,
+        Self::DungeonMap,
+        Self::CommandButtons,
+        Self::DreamWeave,
     ];
+
+    /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
+    #[must_use]
+    pub const fn is_rynthsuite(self) -> bool {
+        matches!(
+            self,
+            Self::RynthAi
+                | Self::Monsters
+                | Self::Navigation
+                | Self::Items
+                | Self::LootEditor
+                | Self::RynthSettings
+                | Self::DungeonMap
+                | Self::CommandButtons
+        )
+    }
 
     /// The name `--horizon-open` uses.
     #[must_use]
@@ -221,25 +230,22 @@ impl WindowId {
             "house" => Self::House,
             "chess" | "game-center" => Self::GameCenter,
             "admin" => Self::Admin,
-            "travel" => Self::Travel,
             "bug-report" | "report-a-bug" => Self::BugReport,
             "enlightenment" => Self::Enlightenment,
-            "automation" => Self::Automation,
             "rynthai" | "rynth" => Self::RynthAi,
             "monsters" | "monster-rules" => Self::Monsters,
             "navigation" | "nav" | "routes" => Self::Navigation,
+            "dungeon-map" | "dungeonmap" => Self::DungeonMap,
             "items" | "item-rules" => Self::Items,
             "loot-editor" | "loot-rules" => Self::LootEditor,
             "rynth-settings" | "rynthai-settings" | "advanced-settings" => Self::RynthSettings,
-            "client-monitor" | "monitor" => Self::ClientMonitor,
             "away-report" | "while-you-were-away" => Self::AwayReport,
-            "clients" => Self::Clients,
-            "connect-claude" | "claude" => Self::ConnectClaude,
-            "import-settings" => Self::ImportSettings,
-            "export-settings" => Self::ExportSettings,
             "player-shop" => Self::PlayerShop,
             "loot-sorting" => Self::LootSorting,
+            "scribe" | "scrolls" => Self::Scribe,
             "filter-items" | "filter" => Self::FilterItems,
+            "command-buttons" | "buttons" => Self::CommandButtons,
+            "dreamweave" => Self::DreamWeave,
             _ => return None,
         })
     }
@@ -269,25 +275,22 @@ impl WindowId {
             Self::Vitae => "Vitae",
             Self::Burden => "Burden",
             Self::Admin => "Admin",
-            Self::Travel => "Travel",
             Self::BugReport => "Report a Bug",
             Self::Enlightenment => "Enlightenment",
-            Self::Automation => "Automation",
-            Self::ClientMonitor => "Client Monitor",
             Self::AwayReport => "While You Were Away",
-            Self::Clients => "Clients",
-            Self::ConnectClaude => "Connect Claude",
-            Self::ImportSettings => "Import Settings",
-            Self::ExportSettings => "Export Settings",
             Self::PlayerShop => "Player Shop",
             Self::RynthAi => "RynthAi",
             Self::LootSorting => "Loot Sorting",
             Self::FilterItems => "Filter Items",
             Self::Monsters => "Monsters",
             Self::Navigation => "Navigation",
+            Self::DungeonMap => "Dungeon Map",
             Self::Items => "Items",
             Self::LootEditor => "Loot Editor",
-            Self::RynthSettings => "RynthAi Settings",
+            Self::RynthSettings => "RynthSuite Settings",
+            Self::Scribe => "Level VIII Scrolls",
+            Self::CommandButtons => "Command Buttons",
+            Self::DreamWeave => "DreamWeave",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -304,7 +307,9 @@ impl WindowId {
             Self::Social => ((600.0, 454.0), (560.0, 200.0)),
             Self::Allegiance => ((520.0, 474.0), (640.0, 160.0)),
             Self::Map => ((562.0, 594.0), (680.0, 120.0)),
-            Self::Options => ((760.0, 554.0), (580.0, 180.0)),
+            // Wide enough for its seven tabs' names.
+            // Tall enough to show the Markers row and every Marker Visibility box together.
+            Self::Options => ((840.0, 566.0), (560.0, 180.0)),
             Self::Layout => ((420.0, 254.0), (760.0, 300.0)),
             Self::Examine => ((440.0, 514.0), (1180.0, 160.0)),
             Self::Loot => ((440.0, 374.0), (560.0, 260.0)),
@@ -321,39 +326,33 @@ impl WindowId {
             Self::Vitae => ((420.0, 434.0), (1240.0, 120.0)),
             Self::Burden => ((420.0, 334.0), (1240.0, 120.0)),
             Self::Admin => ((880.0, 654.0), (300.0, 100.0)),
-            Self::Travel => ((440.0, 534.0), (1160.0, 210.0)),
             Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
             Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
-            // Tall enough for the Auto-Combat tab's sections over its four rows, and wide enough
-            // for its eight tabs' names.
-            Self::Automation => ((920.0, 820.0), (620.0, 80.0)),
-            // Beside the Automation window, which opens it.
-            Self::ClientMonitor => ((520.0, 164.0), (1400.0, 330.0)),
-            // Beside the Automation window, whose Log it opens.
             Self::AwayReport => ((600.0, 580.0), (20.0, 150.0)),
-            Self::Clients => ((940.0, 330.0), (490.0, 160.0)),
-            // Over the Automation window, which opens it.
-            Self::ConnectClaude => ((600.0, 520.0), (660.0, 140.0)),
-            // Beside the Automation window, which opens them.
-            Self::ImportSettings => ((560.0, 520.0), (1360.0, 110.0)),
-            Self::ExportSettings => ((560.0, 500.0), (1360.0, 130.0)),
             Self::PlayerShop => ((520.0, 420.0), (300.0, 160.0)),
             // Sized by its panel and drawers: [`Windows::geometry_of`].
             // Room on its left for the widest drawer to slide out.
             Self::RynthAi => ((340.0, 230.0), (340.0, 120.0)),
             // Wide enough for the table's thirteen columns, as RynthAi's Damage panel.
-            Self::Monsters => ((1220.0, 640.0), (350.0, 150.0)),
+            Self::Monsters => ((1100.0, 540.0), (350.0, 150.0)),
             // Wide enough for the add bar's tiles in a row, tall enough for a dozen steps.
-            Self::Navigation => ((980.0, 780.0), (380.0, 90.0)),
-            // A row's name, its arrows, its element and its switches, as RynthAi's Items panel.
-            Self::Items => ((660.0, 880.0), (700.0, 60.0)),
+            Self::Navigation => ((700.0, 520.0), (380.0, 90.0)),
+            Self::DungeonMap => ((620.0, 640.0), (40.0, 120.0)),
+            // A row's name, its arrows, its element and its switches at the RynthAi panel's size.
+            Self::Items => ((600.0, 740.0), (700.0, 60.0)),
             // Wide enough for a rule's requirements in words beside its name and action.
             Self::LootEditor => ((1000.0, 640.0), (300.0, 120.0)),
             // RynthAi's sidebar of fourteen tabs and, beside it, rows with room for a badge.
             Self::RynthSettings => ((900.0, 700.0), (330.0, 70.0)),
             Self::LootSorting => ((520.0, 360.0), (550.0, 220.0)),
+            // Room for its four pages' buttons and a dozen scrolls.
+            Self::Scribe => ((560.0, 620.0), (420.0, 90.0)),
             // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
+            // A few rows of buttons, or their edit rows; at the RynthAi panel's size.
+            Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
+            // The card's commands with their words beside them, at the RynthAi panel's size.
+            Self::DreamWeave => ((740.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -542,11 +541,14 @@ pub struct Windows {
     pub asked_note: Option<String>,
     /// Whether the player can pop panels out into windows of their own here ([`popout`]), the
     /// panels they have, where their windows last stood and what is kept of both for the
-    /// character; and where each panel's Pop Out pip or Dock button was last drawn, for tests.
+    /// character; and where each panel's Pop Out or Dock pip was last drawn, for tests.
     pub popouts_offered: bool,
     pub popped: std::collections::BTreeSet<WindowId>,
     pub popout_places: std::collections::BTreeMap<WindowId, (i32, i32)>,
     popout_saved: popout::saved::Saved,
+    /// Where each window in the game's window was left and whether it was open, kept for the
+    /// character ([`places`]).
+    places: places::Places,
     pub popout_buttons: std::collections::BTreeMap<WindowId, Rect>,
     /// The windows a plugin hides ([`crate::retail_ui`]): open still, but neither drawn nor
     /// taking the pointer while it does.
@@ -556,6 +558,10 @@ pub struct Windows {
     pub retail_at: std::collections::BTreeMap<WindowId, (f32, f32)>,
     /// The pad's item menu, open on an item.
     pub item_menu: Option<pad_items::ItemMenu>,
+    /// The game actions bound to the open item menu's rows that can be chosen, as last drawn.
+    pub menu_keys: Vec<u32>,
+    /// One of those pressed, to choose its row on the menu's own item.
+    pub menu_key_pressed: Option<u32>,
     /// The window being drawn, while one is.
     drawing: Option<WindowId>,
     /// Where a mouse button went down this frame, seen before any window took the press: a press
@@ -600,7 +606,7 @@ pub struct Windows {
     pub automation_marks: (u64, std::collections::BTreeMap<u32, marks::Mark>),
     /// Auto-Loot asked for the main pack to be tidied.
     pub auto_tidy: bool,
-    keep_released: Vec<pyreal_client_contract::UiRequest>,
+    keep_released: Vec<(pyreal_client_contract::UiRequest, (f32, f32))>,
     /// When Add Junk last asked for a Junk item's appraisal.
     junk_asked_at: f64,
     /// Each cooling item's countdown, run down every frame between the game's reports.
@@ -644,12 +650,13 @@ pub struct Windows {
     shown_order: Vec<pyreal_primitives::ObjectId>,
     group_menu: bool,
     pub group_asked: Option<group::GroupAsked>,
-    /// The vendor window: whether it is up for the game's shop, its tab and type filter, the
-    /// stock row chosen and how many of it, the basket row chosen, the lists' scrolls, and the
+    /// The vendor window: whether it is up for the game's shop, its tab, type filter and search,
+    /// the stock row chosen and how many of it, the basket row chosen, the lists' scrolls, and the
     /// stock rows' stack sizes as last sent.
     vendor_shown: bool,
     vendor_tab: usize,
     vendor_filter: usize,
+    vendor_search: String,
     /// The vendor's category list while it is open: the box it hangs from and its first row shown.
     vendor_filter_menu: Option<(Rect, usize)>,
     vendor_selected: Option<pyreal_primitives::ObjectId>,
@@ -678,12 +685,16 @@ pub struct Windows {
     /// Whether the HUD shows its party bars, which need the fellowship's updates.
     pub party_bars: bool,
     allegiance_updates: bool,
+    /// When the allegiance was last asked for, on the game's clock.
+    allegiance_asked: f64,
     fellowship_name: String,
     friend_name: String,
     typing_field: u32,
     fellow_selected: Option<pyreal_primitives::ObjectId>,
     friend_selected: Option<pyreal_primitives::ObjectId>,
     allegiance_selected: Option<pyreal_primitives::ObjectId>,
+    /// The vassals whose branch the Allegiance window shows opened.
+    allegiance_open: std::collections::BTreeSet<pyreal_primitives::ObjectId>,
     /// How far the fellowship's members, the friends, the squelches and the vassals are scrolled.
     fellows_scroll: f32,
     friends_scroll: f32,
@@ -758,10 +769,21 @@ pub struct Windows {
     inscription_scroll: f32,
     inscription_for: Option<pyreal_primitives::ObjectId>,
     inscription_was_focused: bool,
+    /// The examine window's command that cannot be undone, waiting for the administrator to
+    /// confirm it: the command, and the object it is for and its name.
+    examine_confirm: Option<(
+        pyreal_client_model::cmd::admin::Offer,
+        pyreal_primitives::ObjectId,
+        String,
+    )>,
+    /// The examine window's command buttons this frame: each one's line, and where it is.
+    examine_commands: Vec<(String, Rect)>,
     /// The inscription last committed: its object, its words and its scribe, shown without
     /// waiting for the server.
     inscribed: Option<examine::Inscribed>,
     tip: Option<(String, Vec<String>)>,
+    /// A last line for the tip, drawn in red: what the row's effect needs and lacks.
+    tip_alert: Option<String>,
     /// The appraisals asked for as the pointer rests on items, for item details on hover.
     pub appraisals: crate::ui::appraisals::Appraisals,
     /// The item the pointer rests on, and the details drawn for it this frame.
@@ -776,6 +798,8 @@ pub struct Windows {
     pub auto_assess: crate::ui::auto_assess::AutoAssess,
     /// Item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// A skill's tooltip shows how attributes make its base.
+    pub skill_formulas: bool,
     /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
@@ -786,31 +810,34 @@ pub struct Windows {
     /// Sort Into list open on an item, how far the Loot Sorting window's rules are scrolled, its
     /// open list and where that list is scrolled, and the rule the pointer rested on.
     pub sort_rules: sort::SortRules,
-    /// The Automation window and the status strip: what the run controller says, the player's
-    /// requests, the tab and the window's place.
+    /// What the run controller says, the player's requests and the Low-Power switch.
     pub automation: automation::Automation,
+    /// The Enable RynthSuite switch: off, RynthSuite's windows stay shut and leave the menu.
+    pub rynthsuite: bool,
+    /// A number box of the RynthAi dashboard had the keyboard when it was last drawn.
+    dash_typing: bool,
+    /// What the While You Were Away window drew this frame, for tests.
+    pub away_drawn: away_report::AwayDrawn,
     /// The RynthAi window: its panel's state and size.
     pub rynthai: rynthai::RynthAiWindow,
     /// The Monsters window: RynthAi's panel over the monster rules.
     pub monster_rules: monster_rules::MonsterRulesPanel,
     /// The Navigation window: RynthAi's Navigation tab over the route open in it.
     pub navigation: navigation::NavigationPanel,
+    /// The Dungeon Map window: the route open in the Navigation window on the dungeon's floors.
+    pub dungeon_window: dungeon_window::DungeonWindow,
     /// The Items window: RynthAi's panel over the weapons and consumables automation uses.
     pub item_rules: item_rules::ItemRulesPanel,
     /// The Loot Editor window: RynthAi's editor over the loot profiles.
     pub loot_editor: loot_editor::LootEditorPanel,
-    /// The RynthAi Settings window: RynthAi's Settings with a row for each of its settings.
+    /// The RynthSuite Settings window: RynthAi's Settings with a row for each of its settings.
     pub rynth_settings: rynth_settings::RynthSettingsPanel,
-    /// The Clients window's list as the host last handed it over, what the player asked of it
-    /// for the host, and how far it is scrolled.
-    pub clients: Option<crate::clients::ClientsView>,
-    pub clients_requests: Vec<crate::clients::ClientsRequest>,
-    clients_scroll: f32,
-    /// What the Clients window drew last frame, for tests.
-    pub clients_drawn: crate::ui::clients::Drawn,
-    /// The Shop tab's chosen item and whether its Add Item list is open.
-    shop_chosen: Option<u32>,
-    shop_adding: bool,
+    /// Whether the RynthSuite windows show what isn't ported yet: the build's `rynth-unported`.
+    pub rynth_unported: pyreal_rynthai_panel::Unported,
+    /// The player's hotkeys, which the Settings window's Hotkeys tab edits.
+    pub hotkeys: crate::ui::hotkeys::Hotkeys,
+    /// The Level VIII Scrolls window.
+    pub scribe: scribe::ScribePanel,
     /// The buyer's Player Shop window: what the host handed over, what the player asked of it,
     /// how far it is scrolled, the item chosen and how many, and what it drew, for tests.
     pub player_shop: Option<shop::PlayerShopView>,
@@ -819,16 +846,20 @@ pub struct Windows {
     pub player_shop_chosen: Option<u32>,
     pub player_shop_count: u32,
     pub player_shop_drawn: shop::PlayerShopDrawn,
-    /// The Command Buttons tab's lists, whether it is editing, how far it is scrolled, and its
-    /// open list.
+    /// The Command Buttons window's lists, whether it is editing, how far it is scrolled, and its
+    /// open list and where that list was last drawn.
     pub command_buttons: command_buttons::CommandButtons,
+    /// The DreamWeave window and what DreamWeave has said this login.
+    pub dreamweave: dreamweave::DreamWeave,
+    /// The session is on DreamWeave, in the world: its window is offered.
+    pub on_dreamweave: bool,
     pub buttons_editing: bool,
     buttons_scroll: f32,
     buttons_list: Option<command_buttons::ScopeList>,
-    buttons_list_top: usize,
+    buttons_list_at: Option<Rect>,
     /// The button whose colour is being picked.
     pub buttons_picking: Option<(command_buttons::Scope, usize)>,
-    /// The Command Buttons tab's controls this frame by name, for tests.
+    /// The Command Buttons window's controls this frame by name, for tests.
     pub buttons_controls: Vec<(String, Rect)>,
     pub sorter: sort::Sorter,
     pub sort_loot: bool,
@@ -872,16 +903,14 @@ pub struct Windows {
     my_quests_asked: Option<f64>,
     /// Where the Timers tab drew its views, Refresh, its status and its setting this frame.
     pub timers_parts: Vec<(String, Rect)>,
-    /// Whether the map leaves the journal's pages off.
-    pub map_journal_hidden: bool,
     /// The places written on the open page this frame, each a link to the map: where, and which.
     pub notebook_links: Vec<(Rect, (f64, f64))>,
+    /// The chosen contract's places this frame, each a link that sets the waypoint: where, and which.
+    pub contract_places: Vec<(Rect, (f64, f64))>,
     /// The Admin window's own state.
     pub admin: admin::AdminWindow,
     /// The Report a Bug window's own state, and its ways to the client.
     pub bug_report: bug_report::BugReportWindow,
-    /// The Connect Claude window's own state, and its way to the client.
-    pub connect_claude: connect_claude::ConnectWindow,
     /// The world's services' windows.
     pub world: world::WorldWindows,
     /// The plugins' windows, HUDs, bar and marks.
@@ -896,8 +925,8 @@ pub struct Windows {
     pub map_picture: Option<Rect>,
     /// Which part of the picture the map window shows.
     pub map_view: map::MapView,
-    /// The Travel window's destination and choices.
-    pub travel: crate::ui::travel::Travel,
+    /// Navigate's plan waited for.
+    pub navigate: crate::ui::travel::Navigate,
     /// Sense's names and what it has told.
     pub sense: crate::ui::sense::Sense,
     /// The dungeon map: the floors of the dungeon the player is in, and its view.
@@ -921,8 +950,7 @@ pub struct Windows {
 
 impl Windows {
     /// Open the window named `name` (as `--horizon-open` spells it) once the world is up. The
-    /// Journal's Deaths tab is `deaths`, its Sense tab `sense`, and the Automation window's
-    /// Command Buttons tab `command-buttons`.
+    /// Journal's Deaths tab is `deaths` and its Sense tab `sense`.
     pub fn open_by_name(&mut self, name: &str) {
         if matches!(name, "deaths" | "death-recap") {
             self.pending.push(WindowId::Journal);
@@ -930,9 +958,6 @@ impl Windows {
         } else if name == "sense" {
             self.pending.push(WindowId::Journal);
             self.show_journal_tab(JournalTab::Sense);
-        } else if matches!(name, "command-buttons" | "buttons") {
-            self.pending.push(WindowId::Automation);
-            self.automation.show_tab(automation::Tab::CommandButtons);
         } else if let Some(id) = WindowId::from_name(name) {
             if id == WindowId::FilterItems {
                 self.pending.push(WindowId::Inventory);
@@ -954,6 +979,20 @@ impl Windows {
         }
         self.order.retain(|w| *w != id);
         self.order.push(id);
+    }
+
+    /// Opens window `id` behind every other window, out of the way of the one in use: the loot
+    /// window for a corpse Auto-Loot opens, every few seconds. A click raises it as any other.
+    /// One already open keeps its place.
+    pub fn open_behind(&mut self, id: WindowId, now: f64) {
+        if !self.offers(id) || self.is_open(id) {
+            return;
+        }
+        let s = self.states.entry(id).or_default();
+        s.open = true;
+        s.opened_at = now;
+        self.order.retain(|w| *w != id);
+        self.order.insert(0, id);
     }
 
     /// Where each open window is on screen, bottom first, as last placed.
@@ -988,6 +1027,12 @@ impl Windows {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
             WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
+            // Its body draws at the dashboard's size, so it grows and shrinks with it.
+            id if rynthai::follows_size(id) => {
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
+                let k = self.rynthai.state.prefs.size.clamp(50, 200) as f32 / 100.0;
+                ((size.0 * k, size.1 * k), pos)
+            }
             _ => (size, pos),
         }
     }
@@ -1132,6 +1177,13 @@ impl Windows {
         self.states.insert(id, state);
     }
 
+    /// The administrator's command buttons the examine window drew this frame: each one's line,
+    /// and where it is.
+    #[must_use]
+    pub fn examine_commands(&self) -> &[(String, Rect)] {
+        &self.examine_commands
+    }
+
     /// The tooltip the windows showed this frame: its title and lines.
     #[must_use]
     pub fn tip(&self) -> Option<&(String, Vec<String>)> {
@@ -1171,8 +1223,75 @@ impl Windows {
             || (self.is_open(WindowId::Items) && self.item_rules.typing())
             || (self.is_open(WindowId::LootEditor) && self.loot_editor.typing())
             || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.typing())
+            || (self.is_open(WindowId::RynthAi) && self.dash_typing)
     }
 
+    /// Escape taken by what stands over every window: a key the key bindings page is waiting
+    /// for, a dropdown list open in the settings, Filter Items' list or Command Buttons' list.
+    fn escape_held(&self, state: &GameState) -> bool {
+        state
+            .key_bindings
+            .as_ref()
+            .is_some_and(|k| k.capture.is_some())
+            || self.options_page.menu.is_some()
+            || self.filter_list.is_some()
+            || self.buttons_list_open()
+    }
+
+    /// Whether window `id` takes Escape itself, for a list, menu, question or box open in it,
+    /// docked or popped out.
+    #[must_use]
+    pub fn keeps_escape(&self, id: WindowId) -> bool {
+        match id {
+            WindowId::RynthAi => self.rynthai.state.popup.is_some() || self.dash_typing,
+            WindowId::Monsters => self.monster_rules.takes_escape(),
+            WindowId::Navigation => self.navigation.takes_escape(),
+            WindowId::DungeonMap => self.dungeon_window.takes_escape(),
+            WindowId::Items => self.item_rules.takes_escape(),
+            WindowId::LootEditor => self.loot_editor.takes_escape(),
+            WindowId::RynthSettings => self.rynth_settings.takes_escape(),
+            WindowId::Map => self.map_view.menu.is_some() || self.map_view.route_ask.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Escape for window `id`, on top or popped out, leaves the page or selection it rests on.
+    /// Whether it did.
+    fn leave_page(&mut self, id: WindowId) -> bool {
+        match id {
+            WindowId::Monsters => self.monster_rules.leave_page(),
+            WindowId::LootEditor => self.loot_editor.leave_page(),
+            WindowId::DungeonMap => self.dungeon_window.leave_page(),
+            _ => false,
+        }
+    }
+
+    /// Whether `key` going down, with Ctrl held or not, is the windows' own and not the game's:
+    /// every key while a text box has the keyboard, and the step list's own keys while it does.
+    #[must_use]
+    pub fn keeps_key(&self, key: usize, ctrl: bool) -> bool {
+        self.has_text_focus()
+            || (self.is_open(WindowId::Navigation)
+                && !self.is_popped(WindowId::Navigation)
+                && self.navigation.takes_key(key, ctrl))
+    }
+
+    /// Which of the windows' text boxes has the keyboard, taken before the windows are drawn.
+    #[must_use]
+    pub const fn text_focus_mark(&self) -> (u32, Option<i32>) {
+        (self.typing_field, self.book_writing)
+    }
+
+    /// The text box that had the keyboard at `mark` lets it go when no focused box was `drawn`:
+    /// its window closed or no longer shows it.
+    pub fn let_go_undrawn_text(&mut self, mark: (u32, Option<i32>), drawn: bool) {
+        if !drawn && self.text_focus_mark() == mark {
+            self.typing_field = 0;
+            self.book_writing = None;
+        }
+    }
+
+    /// Whether any window is open.
     /// Where a stack no open window shows is split, unless the HUD layout moves it: a box over
     /// the main menu, clear of the hotbars.
     #[must_use]
@@ -1314,7 +1433,6 @@ impl Windows {
         self.follow_learned_spells(ctx, state);
         self.follow_admin(ctx, state);
         self.follow_bug_report(state);
-        self.follow_connect_claude();
         for id in std::mem::take(&mut self.pending) {
             // Kept for when the flag comes: it reaches the client after the world does.
             if id == WindowId::Admin && !state.is_admin {
@@ -1325,6 +1443,7 @@ impl Windows {
             self.open(id, ctx.time - 1.0);
         }
         self.tip = None;
+        self.tip_alert = None;
         self.world_teleport(ctx, state, out);
         self.begin_item_hover();
         if !self.is_open(WindowId::LootSorting) {
@@ -1341,23 +1460,15 @@ impl Windows {
             self.item_menu = None;
             self.sort_menu = None;
         }
-        // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings, Filter Items, Command Buttons or the RynthAi panel,
-        // and a text box with the keyboard, which take it themselves.
-        let capturing = state
-            .key_bindings
-            .as_ref()
-            .is_some_and(|k| k.capture.is_some())
-            || self.options_page.menu.is_some()
-            || self.filter_list.is_some()
-            || self.buttons_list.is_some()
-            || (self.is_open(WindowId::RynthAi) && self.rynthai.state.popup.is_some())
-            || (self.is_open(WindowId::Monsters) && self.monster_rules.takes_escape())
-            || (self.is_open(WindowId::Navigation) && self.navigation.takes_escape())
-            || (self.is_open(WindowId::Items) && self.item_rules.takes_escape())
-            || (self.is_open(WindowId::LootEditor) && self.loot_editor.takes_escape())
-            || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.takes_escape())
-            || self.has_text_focus();
+        // Escape closes the window on top, or leaves the page it rests on, but for what takes it
+        // itself: a list, menu, question or text box open in a window here, or what
+        // `escape_held` names.
+        let capturing = self.escape_held(state)
+            || self.has_text_focus()
+            || self
+                .order
+                .iter()
+                .any(|w| self.is_open(*w) && !self.is_popped(*w) && self.keeps_escape(*w));
         if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
             // An item menu, its Sort Into list and the split box close before any window.
             self.close_menus();
@@ -1368,7 +1479,7 @@ impl Windows {
                 .rev()
                 .find(|w| self.is_open(**w) && !self.is_popped(**w))
                 .copied();
-            if let Some(top) = top {
+            if let Some(top) = top.filter(|w| !self.leave_page(*w)) {
                 match top {
                     // A plugin's window is closed by its plugin, which hears the player's close.
                     WindowId::Plugin(n) => {
@@ -1409,6 +1520,9 @@ impl Windows {
         if !self.is_open(WindowId::Navigation) {
             self.navigation.closed();
         }
+        if !self.is_open(WindowId::DungeonMap) {
+            self.dungeon_window.closed();
+        }
         if !self.is_open(WindowId::Items) {
             self.item_rules.closed();
         }
@@ -1417,6 +1531,9 @@ impl Windows {
         }
         if !self.is_open(WindowId::RynthSettings) {
             self.rynth_settings.closed();
+        }
+        if !self.is_open(WindowId::RynthAi) {
+            self.dash_typing = false;
         }
         self.map_picture = None;
         if !self.is_open(WindowId::Map) {
@@ -1485,6 +1602,30 @@ impl Windows {
                 let saved = self.rynthai.state.prefs.at;
                 let keep = rynthai::keep(&self.rynthai.state);
                 rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved, keep)
+            } else if let Some(glyph) = rynthai::flat_glyph(id) {
+                let frame = pyreal_rynthai_panel::flat::Frame {
+                    title: &title,
+                    glyph,
+                    opacity: self.rynthai.state.prefs.opacity,
+                    size: if rynthai::follows_size(id) {
+                        self.rynthai.state.prefs.size
+                    } else {
+                        100
+                    },
+                };
+                let theme = pyreal_rynthai_panel::theme::Theme::of(
+                    ctx,
+                    self.options_page.rynth_colours.custom(),
+                );
+                pyreal_rynthai_panel::flat::window(
+                    p,
+                    ctx,
+                    &mut s,
+                    theme,
+                    frame,
+                    size,
+                    (pos.0 * k, pos.1 * k),
+                )
             } else {
                 kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k))
             };
@@ -1576,25 +1717,26 @@ impl Windows {
             WindowId::Vitae => self.vitae(p, ctx, state, body),
             WindowId::Burden => self.burden(p, ctx, state, body),
             WindowId::Admin => self.admin_window(p, ctx, state, body, out),
-            WindowId::Travel => self.travel_window(p, ctx, state, body, out),
             WindowId::BugReport => self.bug_report_window(p, ctx, body),
             WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
             WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
             WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
-            WindowId::Automation => self.automation_window(p, ctx, state, body, out),
-            WindowId::ImportSettings => self.import_window(p, ctx, body),
-            WindowId::ExportSettings => self.export_window(p, ctx, body),
-            WindowId::ClientMonitor => self.client_monitor_window(p, ctx, state, body),
             WindowId::AwayReport => self.away_report_window(p, ctx, body),
-            WindowId::Clients => self.clients_window(p, ctx, body),
-            WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
             WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
-            WindowId::RynthAi => self.rynthai_window(p, ctx, state, body, out),
+            WindowId::RynthAi => {
+                self.rynthai_window(p, ctx, state, body, out);
+                self.dash_typing = pyreal_rynthai_panel::drawers::typing(ctx.time)
+                    || pyreal_rynthai_panel::hunt::typing(ctx.time);
+            }
             WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
             WindowId::Navigation => self.navigation_window(p, ctx, state, body),
-            WindowId::Items => self.item_rules_window(p, ctx, state, body),
+            WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body),
+            WindowId::Items => self.item_rules_window(p, ctx, state, body, out),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
-            WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body),
+            WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
+            WindowId::Scribe => self.scribe_window(p, ctx, body),
+            WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
+            WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
     }
@@ -1618,7 +1760,16 @@ impl Windows {
         }
         if !self.draw_item_details(p, ctx, state, out) {
             if let Some((title, lines)) = &self.tip {
-                kit::tooltip(p, ctx, title, lines);
+                match &self.tip_alert {
+                    Some(alert) => {
+                        let mut all = lines.clone();
+                        all.push(alert.clone());
+                        let mut colours = vec![0; lines.len()];
+                        colours.push(crate::ui::colours::ALERT);
+                        kit::tooltip_coloured(p, ctx, title, &all, &colours);
+                    }
+                    None => kit::tooltip(p, ctx, title, lines),
+                }
             }
         }
     }
@@ -2100,20 +2251,18 @@ impl Windows {
         } else {
             keep.x
         };
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.pack_search,
             &mut self.typing_field,
             PACK_SEARCH_FIELD,
+            "Search",
         );
-        if self.pack_search.is_empty() && self.typing_field != PACK_SEARCH_FIELD {
-            let hint =
-                TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-            p.text_in(&hint, search.offset(6.0 * k, 0.0), Align::Left, "Search");
-        }
-        if ctx.input.hover(&search) {
+        // The Clear button's own tooltip shows over it.
+        let on_clear = !self.pack_search.is_empty() && ctx.input.hover(&kit::clear_rect(search));
+        if ctx.input.hover(&search) && !on_clear {
             self.tip = Some((
                 "Search".into(),
                 vec![

@@ -284,7 +284,6 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
             extras.entry(what).or_insert((0, why)).0 += 1;
         };
     let mut nameless = 0;
-    let mut shapeless = 0;
     let mut default_off = None;
     for r in list.iter().take(MAX_ENTRIES).filter_map(Json::as_object) {
         let name = field(r, "Name")
@@ -318,7 +317,7 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
         let mut row = table([
             ("name", name.clone().into()),
             ("priority", priority.into()),
-            ("attack", shapes.is_some().into()),
+            ("attack", true.into()),
         ]);
         if !default {
             row.insert("match".into(), "part".into());
@@ -327,11 +326,15 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
                 row.insert("expression".into(), expression.into());
             }
         }
+        // With no shape box on RynthAi casts nothing at it, and a melee or missile weapon
+        // still swings.
         match shapes {
             Some(s) => {
                 row.insert("shapes".into(), s.into());
             }
-            None => shapeless += 1,
+            None => {
+                row.insert("spells".into(), false.into());
+            }
         }
         let on = |k: &str| field(r, k).and_then(boolean) == Some(true);
         if on("UseRing") && !around.reach.rings() {
@@ -478,13 +481,6 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
     for (f, (n, why)) in extras {
         b.leave_out(format!("{f} on {n} monster {}", rules(n)), why);
     }
-    if shapeless > 0 {
-        b.leave_out(
-            format!("No spell shape on {shapeless} monster {}", rules(shapeless)),
-            "It isn't attacked with any weapon here; RynthAi cast nothing at it but still swung a \
-             melee or missile weapon",
-        );
-    }
     if nameless > 0 {
         b.leave_out(
             format!("{nameless} monster {} with no name", rules(nameless)),
@@ -501,11 +497,15 @@ enum Conv {
     Percent,
     /// RynthAi's combat and navigation "yards", which are the game's metres.
     Metres,
-    /// Real yards, as RynthAi's corpse ranges are; a value up to 1 is in map units of 240 yards,
-    /// and 0 or less is RynthAi's 10.
-    Yards,
+    /// Real yards, as RynthAi's corpse ranges are, kept as yards for the looter's own range; a
+    /// value up to 1 is in map units of 240 yards, and 0 or less is RynthAi's 10.
+    LootYards,
     /// RynthAi's nav point reach, in metres, within its own bounds.
     NavReach,
+    /// A number as written, clamped to the bounds in hundredths.
+    Number(i32, i32),
+    /// RynthAi's patrol coverage: 0 whole dungeon, 1 loops only, 2 everything, 3 sweep.
+    Coverage,
     /// RynthAi's Targeting: 0 lowest health, 1 closest; 2 and 3 have no equal here.
     Ranking,
     /// An off hand by name.
@@ -530,11 +530,60 @@ enum Conv {
     StopOnDeath,
     /// RynthAi's 0 off, 1 a spell, 2 an item.
     RecallMode,
-    /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: `fellows` and `all_corpses`.
+    /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: the looter's Loot From.
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 53] = [
+const OPTIONS: [(&str, &str, &str, Conv); 96] = [
+    (
+        "PeaceModeWhenIdle",
+        "auto_combat",
+        "peace_when_idle",
+        Conv::Bool,
+    ),
+    (
+        "AttackSpellIntervalMs",
+        "auto_combat",
+        "spell_delay_ms",
+        Conv::Whole(0, 5_000),
+    ),
+    (
+        "RecastDispelledInFight",
+        "auto_buff",
+        "recast_dispelled",
+        Conv::Bool,
+    ),
+    (
+        "SkipUnusableBuffs",
+        "auto_buff",
+        "skip_unusable",
+        Conv::Bool,
+    ),
+    (
+        "SpellCastIntervalMs",
+        "auto_buff",
+        "cast_interval_ms",
+        Conv::Whole(100, 1_500),
+    ),
+    (
+        "UseFellowshipBuffs",
+        "auto_buff",
+        "fellowship_buffs",
+        Conv::Bool,
+    ),
+    ("AutoFellowMgmt", "fellowship", "manage", Conv::Bool),
+    (
+        "OpenFellowOnCreate",
+        "fellowship",
+        "open_on_create",
+        Conv::Bool,
+    ),
+    (
+        "LootChestsMacroOffLeaveOpen",
+        "auto_loot",
+        "rynth_pickup_leave_open",
+        Conv::Bool,
+    ),
     (
         "StopMacroOnDeath",
         "keep_hunting",
@@ -604,22 +653,42 @@ const OPTIONS: [(&str, &str, &str, Conv); 53] = [
     ("RestamTo", "auto_heal", "restam_to", Conv::Percent),
     ("KitMinSuccessPct", "auto_heal", "min_chance", Conv::Percent),
     (
-        "HealOthersAt",
+        "StaminaKitMinSuccessPct",
         "auto_heal",
-        "health_others_below",
+        "stamina_kit_min_chance",
         Conv::Percent,
     ),
     (
-        "RestamOthersAt",
+        "UseKitsInMagicMode",
         "auto_heal",
-        "stamina_others_below",
-        Conv::Percent,
+        "kits_in_magic",
+        Conv::Bool,
+    ),
+    ("RearmAfterVitals", "auto_heal", "weapons_back", Conv::Bool),
+    (
+        "CastDispelSelf",
+        "auto_heal",
+        "cast_dispel_self",
+        Conv::Bool,
     ),
     (
-        "InfuseOthersAt",
+        "PeaceModeForKits",
         "auto_heal",
-        "mana_others_below",
-        Conv::Percent,
+        "peace_for_kits",
+        Conv::Bool,
+    ),
+    (
+        "MakeRationsBelow",
+        "auto_buff",
+        "make_rations_below",
+        Conv::Whole(0, 100),
+    ),
+    ("UsePotions", "auto_heal", "use_potions", Conv::Bool),
+    (
+        "HpFailsafeRecallOptIn",
+        "auto_heal",
+        "failsafe_recall",
+        Conv::Bool,
     ),
     // Pyreal casts at most once a second: RynthAi's 200 to 1000 are 1000 here.
     (
@@ -636,6 +705,7 @@ const OPTIONS: [(&str, &str, &str, Conv); 53] = [
         Conv::Metres,
     ),
     ("RingRange", "auto_combat", "ring_range", Conv::Metres),
+    ("ApproachRange", "auto_combat", "approach", Conv::Metres),
     (
         "MinRingTargets",
         "auto_combat",
@@ -728,6 +798,54 @@ const OPTIONS: [(&str, &str, &str, Conv); 53] = [
         Conv::SecondsOn(10, 600),
     ),
     (
+        "DebuffAllBeforeAttacking",
+        "auto_combat",
+        "debuff_all",
+        Conv::Bool,
+    ),
+    (
+        "WeaponSwapMinGainPct",
+        "auto_combat",
+        "swap_gain_percent",
+        Conv::Whole(0, 200),
+    ),
+    (
+        "WeaponSwapSettleMs",
+        "auto_combat",
+        "switch_wait_ms",
+        Conv::Whole(0, 3000),
+    ),
+    (
+        "BlacklistAttempts",
+        "auto_combat",
+        "tries",
+        Conv::Whole(1, 20),
+    ),
+    (
+        "SlayerMatchesElement",
+        "auto_combat",
+        "slayer_element",
+        Conv::Bool,
+    ),
+    (
+        "WieldUnlistedWandWhenNoneListed",
+        "auto_combat",
+        "unlisted_casters",
+        Conv::Bool,
+    ),
+    (
+        "BlacklistCastSettleMs",
+        "auto_combat",
+        "attack_settle_ms",
+        Conv::Whole(500, 5000),
+    ),
+    (
+        "BlacklistTimeoutSec",
+        "auto_combat",
+        "unreached_seconds",
+        Conv::Whole(5, 600),
+    ),
+    (
         "RebuffSecondsRemaining",
         "auto_buff",
         "rebuff_minutes",
@@ -745,15 +863,95 @@ const OPTIONS: [(&str, &str, &str, Conv); 53] = [
         "cast_over_item_buffs",
         Conv::Bool,
     ),
-    ("LootOwnership", "auto_loot", "fellows", Conv::Fellows),
-    ("CorpseApproachRangeMax", "auto_loot", "range", Conv::Yards),
+    (
+        "LootOwnership",
+        "auto_loot",
+        "rynth_loot_from",
+        Conv::Fellows,
+    ),
+    (
+        "CorpseApproachRangeMax",
+        "auto_loot",
+        "rynth_range_max_yards",
+        Conv::LootYards,
+    ),
     (
         "EnableCombineSalvage",
         "auto_loot",
-        "combine_bags",
+        "rynth_combine_salvage",
+        Conv::Bool,
+    ),
+    (
+        "SalvageWithoutPanel",
+        "auto_loot",
+        "rynth_salvage_without_panel",
         Conv::Bool,
     ),
     ("FollowNavMin", "follow", "range", Conv::NavReach),
+    (
+        "NavStopTurnAngle",
+        "hunt",
+        "stop_turn",
+        Conv::Number(100, 9000),
+    ),
+    (
+        "NavResumeTurnAngle",
+        "hunt",
+        "resume_turn",
+        Conv::Number(100, 4500),
+    ),
+    ("NavDeadZone", "hunt", "dead_zone", Conv::Number(50, 2000)),
+    ("NavSweepMult", "hunt", "sweep", Conv::Number(50, 1000)),
+    (
+        "NavLookaheadYards",
+        "hunt",
+        "lookahead",
+        Conv::Number(0, 3000),
+    ),
+    (
+        "NavTurnRateDegPerSec",
+        "hunt",
+        "turn_rate",
+        Conv::Number(3000, 72000),
+    ),
+    (
+        "PostPortalDelaySec",
+        "hunt",
+        "post_portal",
+        Conv::Number(0, 3000),
+    ),
+    ("NavResumeNearest", "hunt", "closest_waypoint", Conv::Bool),
+    ("BoostNavPriority", "hunt", "boost_nav", Conv::Bool),
+    ("OpenDoors", "hunt", "open_doors", Conv::Bool),
+    (
+        "OpenDoorRange",
+        "hunt",
+        "door_range",
+        Conv::Number(10, 7000),
+    ),
+    ("OpenDoorsOnPathOnly", "hunt", "doors_on_path", Conv::Bool),
+    ("AutoUnlockDoors", "hunt", "unlock_doors", Conv::Bool),
+    ("DunPatrolCoverage", "hunt", "coverage", Conv::Coverage),
+    (
+        "DunPatrolSkipDeadEnds",
+        "hunt",
+        "dead_ends",
+        Conv::Whole(0, 30),
+    ),
+    (
+        "DunPatrolLookInSize",
+        "hunt",
+        "look_in",
+        Conv::Number(300, 4000),
+    ),
+    ("DunPatrolSightYd", "hunt", "sight", Conv::Number(500, 6000)),
+    ("DunPatrolAvoidFloors", "hunt", "avoid_floors", Conv::Bool),
+    (
+        "DunPatrolWallDistance",
+        "hunt",
+        "wall_distance",
+        Conv::Number(50, 200),
+    ),
 ];
 
 /// RynthAi's switches: which features are on stays with the player's character.
@@ -766,7 +964,15 @@ const SWITCHES: [&str; 5] = [
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 13] = [
+const LISTS: [&str; 27] = [
+    "EnableRaycasting",
+    "UseArcs",
+    "BowArcVelocity",
+    "CrossbowArcVelocity",
+    "AtlatlArcVelocity",
+    "MagicArcVelocity",
+    "MissileArcClearance",
+    "MeleeThroughWalls",
     "MonsterRules",
     "SummonPets",
     "CustomPetRange",
@@ -780,7 +986,60 @@ const LISTS: [&str; 13] = [
     "ItemRules",
     "RebuffWhenIdle",
     "RebuffIdleMarginMinutes",
+    "PetElement",
+    "EnableMissileCrafting",
+    "MissileCraftTier",
+    "MakeAmmoWhenLow",
+    "MakeAmmoBelow",
+    "MakeAmmoUpTo",
 ];
+
+/// RynthAi's line of sight settings, as Auto-Combat's `[sight]` table: the name, the key, and
+/// the least and most a speed or height may be.
+const SIGHT: [(&str, &str, f64, f64); 8] = [
+    ("EnableRaycasting", "check", 0.0, 0.0),
+    ("UseArcs", "missile_arcs", 0.0, 0.0),
+    ("MeleeThroughWalls", "melee_through_walls", 0.0, 0.0),
+    ("BowArcVelocity", "bow", 10.0, 80.0),
+    ("CrossbowArcVelocity", "crossbow", 10.0, 80.0),
+    ("AtlatlArcVelocity", "thrown", 10.0, 80.0),
+    ("MagicArcVelocity", "arc_spell", 10.0, 80.0),
+    ("MissileArcClearance", "arrow_height", 0.0, 3.0),
+];
+
+/// The `[sight]` table. A Magic Arc of 25, the default before RynthAi's arcs flew at ACE's own
+/// speed, is that speed, 40, as RynthAi's MigrateMagicArcVelocity makes it.
+fn sight(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (name, key, lo, hi) in SIGHT {
+        let Some(v) = field(o, name) else {
+            continue;
+        };
+        let value = if hi == 0.0 {
+            boolean(v).map(toml::Value::from)
+        } else {
+            num(v).filter(|n| n.is_finite()).map(|n| {
+                let n = if name == "MagicArcVelocity" && (n <= 0.0 || n == 25.0) {
+                    40.0
+                } else {
+                    n
+                };
+                hundredths(n.clamp(lo, hi)).into()
+            })
+        };
+        let Some(value) = value else {
+            b.leave_out(name, "Its value isn't one Pyreal can use");
+            continue;
+        };
+        let t = b.sections.entry("auto_combat".to_owned()).or_default();
+        if let toml::Value::Table(inner) = t
+            .entry("sight".to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        {
+            inner.insert(key.to_owned(), value);
+        }
+        b.options.push(name.to_owned());
+    }
+}
 
 /// RynthAi's Rebuff When Idle as Auto-Buff's idle line: off, none earlier than the rebuff line;
 /// on, the rebuff line and the idle margin on it.
@@ -804,6 +1063,40 @@ fn idle_rebuff(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     b.options.push("RebuffWhenIdle".into());
 }
 
+/// RynthAi's Spell Difficulty rows: its fighting numbers are Auto-Combat's `level_skills`, its
+/// buffing numbers Auto-Buff's.
+const SPELL_DIFFICULTY: [(&str, &str); 2] = [
+    ("MinSkillLevelTier", "auto_combat"),
+    ("BuffMinSkillLevelTier", "auto_buff"),
+];
+
+/// Whether `key` is a Spell Difficulty row, read by [`spell_difficulty`].
+fn is_spell_difficulty(key: &str) -> bool {
+    SPELL_DIFFICULTY.iter().any(|(prefix, _)| {
+        (1..=8).any(|level| key.eq_ignore_ascii_case(&format!("{prefix}{level}")))
+    })
+}
+
+/// The Spell Difficulty rows as `level_skills`. A row the file leaves out keeps RynthAi's number.
+fn spell_difficulty(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (prefix, section) in SPELL_DIFFICULTY {
+        let mut levels = pyreal_automation::SpellLevels::default();
+        let mut found = false;
+        for (level, skill) in (1..).zip(levels.0.iter_mut()) {
+            let name = format!("{prefix}{level}");
+            if let Some(n) = field(o, &name).and_then(int) {
+                *skill = u32::try_from(n.clamp(1, 500)).unwrap_or(*skill);
+                b.options.push(name);
+                found = true;
+            }
+        }
+        if found {
+            let list: Vec<toml::Value> = levels.0.map(|n| i64::from(n).into()).to_vec();
+            b.set(section, "level_skills", toml::Value::Array(list));
+        }
+    }
+}
+
 /// RynthAi's summoning and pull-away settings, as Auto-Combat's `[summons]` and `[kite]` tables.
 fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     let mut sub = |table: &str, key: &str, name: &str, v: Option<toml::Value>| {
@@ -820,6 +1113,47 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         b.options.push(name.to_owned());
     };
     let get = |k: &str| field(o, k);
+    // Missile ammunition crafting and Make ammo when low, in RynthAi's own limits.
+    sub(
+        "ammo",
+        "craft",
+        "EnableMissileCrafting",
+        get("EnableMissileCrafting")
+            .and_then(boolean)
+            .map(toml::Value::from),
+    );
+    sub(
+        "ammo",
+        "kind",
+        "MissileCraftTier",
+        get("MissileCraftTier")
+            .and_then(Json::as_str)
+            .map(|t| toml::Value::from(t.trim())),
+    );
+    sub(
+        "ammo",
+        "when_low",
+        "MakeAmmoWhenLow",
+        get("MakeAmmoWhenLow")
+            .and_then(boolean)
+            .map(toml::Value::from),
+    );
+    sub(
+        "ammo",
+        "below",
+        "MakeAmmoBelow",
+        get("MakeAmmoBelow")
+            .and_then(int)
+            .map(|n| n.clamp(1, 5000).into()),
+    );
+    sub(
+        "ammo",
+        "up_to",
+        "MakeAmmoUpTo",
+        get("MakeAmmoUpTo")
+            .and_then(int)
+            .map(|n| n.clamp(1, 10000).into()),
+    );
     sub(
         "summons",
         "summon",
@@ -833,7 +1167,7 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         get("CustomPetRange")
             .and_then(num)
             .filter(|m| m.is_finite() && *m > 0.0)
-            .map(|m| hundredths(m.min(100.0)).into()),
+            .map(|m| hundredths(m.clamp(1.0, 50.0)).into()),
     );
     sub(
         "summons",
@@ -841,7 +1175,7 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         "PetMinMonsters",
         get("PetMinMonsters")
             .and_then(int)
-            .map(|n| n.clamp(1, 50).into()),
+            .map(|n| n.clamp(1, 20).into()),
     );
     sub(
         "summons",
@@ -866,7 +1200,25 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         "KiteTagFirst",
         get("KiteTagFirst").and_then(boolean).map(toml::Value::from),
     );
+    // Any ("") is the monster's own choice, which is Pyreal's too.
+    let element = get("PetElement")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    if let Some(e) = element {
+        match pet_damage(e) {
+            Some(d) => sub("summons", "element", "PetElement", Some(d.into())),
+            None => b.leave_out("PetElement", "Its value isn't one Pyreal can use"),
+        }
+    }
 }
+
+/// Switches that use or take items unasked: a file may turn one off, never on.
+const OFF_UNTIL_ASKED: [(&str, &str, &str); 3] = [
+    ("UseBuffItems", "auto_buff", "use_buff_items"),
+    ("UseDispelItems", "auto_heal", "use_dispel_items"),
+    ("LootChestsMacroOff", "auto_loot", "rynth_pickup_chests"),
+];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
 const INERT: [&str; 31] = [
@@ -877,10 +1229,7 @@ const INERT: [&str; 31] = [
     "HandlerRingEvade",
     "AdvancedOptions",
     "ShowEditor",
-    "CastDispelSelf",
-    "UseDispelItems",
     "MChargesWhenOff",
-    "ApproachRange",
     "MaxMonRange",
     "ShowTerrainPassability",
     "NavShortcutYards",
@@ -901,12 +1250,14 @@ const INERT: [&str; 31] = [
     "UsePyrealRefillPath",
     "AutoCaptureEnabled",
     "CaptureLensIndex",
+    // RynthAi keeps these percents but never heals others.
+    "HealOthersAt",
+    "RestamOthersAt",
+    "InfuseOthersAt",
 ];
 
 /// Fields that are another player's words, a key or a log, never read.
 const PRIVATE: [&str; 3] = ["TradeShop", "AutoTrade", "Chat"];
-
-const METRES_PER_YARD: f64 = 0.9144;
 
 /// A RynthAi consumable type as an `[items].assist` kind: kits are `kit`, its potions `health`,
 /// `stamina` and `mana`, mana stones `stone`, and lockpicks and the rest kept by kind.
@@ -958,10 +1309,9 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             pyreal_primitives::num::to_i64_f64(num(v)?.round().clamp(0.0, 100.0)).into()
         }
         Conv::Metres => hundredths(num(v)?).into(),
-        Conv::Yards => {
+        Conv::LootYards => {
             let y = Some(num(v)?).filter(|y| y.is_finite() && *y > 0.0);
-            let y = y.map_or(10.0, |y| if y <= 1.0 { y * 240.0 } else { y });
-            hundredths(y * METRES_PER_YARD).into()
+            hundredths(y.map_or(10.0, |y| if y <= 1.0 { y * 240.0 } else { y })).into()
         }
         Conv::NavReach => {
             hundredths(Some(num(v)?).filter(|m| m.is_finite())?.clamp(0.5, 20.0)).into()
@@ -969,6 +1319,8 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
         Conv::Ranking => match int(v)? {
             0 => "weakest",
             1 => "nearest",
+            2 => "farthest",
+            3 => "least_turning",
             _ => return None,
         }
         .into(),
@@ -997,9 +1349,27 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
                 .map_or_else(|| "HML".to_owned(), |_| letters)
                 .into()
         }
-        Conv::Fellows => (int(v)? >= 1).into(),
+        Conv::Fellows => match int(v)? {
+            o if o >= 2 => "all corpses",
+            1 => "fellowship",
+            _ => "my kills",
+        }
+        .into(),
         Conv::Whole(lo, hi) => int(v)?.clamp(lo, hi).into(),
+        Conv::Number(lo, hi) => {
+            let n = v.as_f64().filter(|n| n.is_finite())?;
+            let n = n.clamp(f64::from(lo) / 100.0, f64::from(hi) / 100.0);
+            // Written as the file wrote it, without a float's long tail.
+            ((n * 100.0).round() / 100.0).into()
+        }
         Conv::Text => v.as_str()?.trim().to_owned().into(),
+        Conv::Coverage => match int(v)? {
+            1 => "loops",
+            2 => "everything",
+            3 => "sweep",
+            _ => "patrol",
+        }
+        .into(),
         Conv::StopOnDeath => if boolean(v)? { "stop" } else { "go_back" }.into(),
         Conv::RecallMode => match int(v)? {
             1 => "spell",
@@ -1066,7 +1436,7 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     if value.as_array().is_some_and(|a| !a.is_empty()) {
                         b.leave_out(
                             k,
-                            "These are buff consumables RynthAi may not use, and Auto-Buff uses none",
+                            "Use Buff Items tries all three of its items here, with no list to block them",
                         );
                     }
                 } else if k.eq_ignore_ascii_case("ConsumableRules") {
@@ -1100,9 +1470,8 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                             }
                             continue;
                         }
-                        let kind = consumable_kind(
-                            field(r, "Type").and_then(Json::as_str).unwrap_or(""),
-                        );
+                        let kind =
+                            consumable_kind(field(r, "Type").and_then(Json::as_str).unwrap_or(""));
                         b.names.push(("item", name.to_owned()));
                         b.push(
                             "items",
@@ -1153,17 +1522,25 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                             );
                         }
                     }
+                } else if let Some((n, section, key)) = OFF_UNTIL_ASKED
+                    .iter()
+                    .find(|(n, ..)| n.eq_ignore_ascii_case(k))
+                {
+                    if boolean(value) == Some(false) {
+                        b.set(section, key, toml::Value::Boolean(false));
+                        b.options.push((*n).to_owned());
+                    } else {
+                        b.leave_out(
+                            k,
+                            "It acts on its own, so turn it on in the RynthSuite Settings window",
+                        );
+                    }
                 } else if let Some((n, section, key, conv)) =
                     OPTIONS.iter().find(|(n, ..)| n.eq_ignore_ascii_case(k))
                 {
                     match convert(*conv, value) {
                         Some(v) => {
                             b.set(section, key, v);
-                            // Everyone's corpses (2) is Auto-Loot's All Corpses.
-                            if matches!(conv, Conv::Fellows) {
-                                let all = int(value).is_some_and(|o| o >= 2);
-                                b.set(section, "all_corpses", toml::Value::Boolean(all));
-                            }
                             b.options.push((*n).to_owned());
                         }
                         None if matches!(conv, Conv::SecondsOn(..)) && int(value) == Some(0) => {
@@ -1179,12 +1556,16 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         k,
                         "Which features are switched on stays with your character",
                     );
-                } else if !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k)) {
+                } else if !is_spell_difficulty(k)
+                    && !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k))
+                {
                     b.leave_out(k, "Pyreal has no setting for this RynthAi option");
                 }
             }
             idle_rebuff(&mut b, o);
+            spell_difficulty(&mut b, o);
             pets_and_kite(&mut b, o);
+            sight(&mut b, o);
             // RynthAi's one nav reach is its follow distance and its route points' both.
             if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
                 let reach = reach.clone();

@@ -50,6 +50,11 @@ pub struct World {
     pub prev_selected: Option<ObjectId>,
     /// The previous valid selection — the last *non-zero* selection.
     pub prev_selected_valid: Option<ObjectId>,
+    /// The selection was made by Auto Target or on the player's behalf, not by the player.
+    pub selection_automatic: bool,
+    /// The object last used on the player's behalf (by automation or a plugin), until the player
+    /// uses something: a container it opens was opened for them.
+    pub used_on_behalf: Option<ObjectId>,
     /// The single, global, un-timed inventory request lock.
     pub request_lock: RequestLock,
     /// blocks every inventory request.
@@ -71,6 +76,8 @@ pub struct World {
     pub loot_all: Option<crate::inventory::loot_all::LootAll>,
     /// What Loot All has left behind as once-only this session.
     pub loot_memory: crate::inventory::loot_all::LootMemory,
+    /// The world takes a Loot All in one request (the Loot All extension).
+    pub loot_all_batch: bool,
     /// The item run (several items moved, given or dropped one at a time), while one is going.
     pub item_run: Option<crate::inventory::item_run::ItemRun>,
     /// The ground container whose contents were most recently requested.
@@ -112,6 +119,12 @@ pub struct World {
     /// The toolbar's two selected-object meters. They are not part of combat-state reset, so they
     /// remain a separate [`crate::combat::SelectedMeters`] value.
     pub selected_meters: crate::combat::SelectedMeters,
+    /// Every creature's health share, from a world with the health bars extension.
+    pub healths: crate::combat::Healths,
+    /// The hits the player dealt and took, from a world with the damage dealt extension.
+    pub damage_feed: crate::combat::DamageFeed,
+    /// The Dirty Fighting effects the world showed landing, by body.
+    pub proc_scripts: crate::combat::ProcScripts,
     /// The local player's persisted options and social lists — see [`crate::player`].
     pub player_system: crate::player::PlayerSystem,
     /// Talk focus, squelch and the text-type routing model — see [`crate::chat`].
@@ -131,10 +144,15 @@ pub struct World {
     pub crafting: crate::crafting::Crafting,
     /// The Yes/No questions that follow a plugin's own give or use, which the plugin answers.
     pub plugin_questions: crate::questions::PluginQuestions,
+    /// A server's own messages the interface reads (DreamWeave's quest tracker).
+    pub server_feed: crate::server_feed::ServerFeed,
     /// The component tracker and the busy count — see [`crate::magic`].
     pub magic: crate::magic::MagicState,
     /// The current allegiance hierarchy — see [`crate::allegiance`].
     pub allegiance: crate::allegiance::AllegianceHierarchy,
+    /// Branches below the player's vassals from info answers — see
+    /// [`crate::allegiance::AllegianceBranches`].
+    pub allegiance_branches: crate::allegiance::AllegianceBranches,
     /// How many `0x0003 Allegiance_AllegianceUpdateAborted` have arrived.
     ///
     /// This counter preserves the panel's notice edge in a UI that pulls state once per frame. See
@@ -194,7 +212,7 @@ pub struct World {
     pub player_initialized: bool,
     /// The current fellowship, or `None` when not in one.
     pub fellowship: Option<pyreal_rules::fellowship::Fellowship>,
-    /// The AI Players in the player's company and their modes, from the world's `0xF7F9`; empty
+    /// The AI Players in the player's company and their modes, from the world's `Py_AiFellows`; empty
     /// from a world without the extension.
     pub ai_fellows: Vec<crate::dereth_extensions::AiFellow>,
     /// The secure-trade mirror and the ids needed to reject a second partner and defer an
@@ -207,6 +225,8 @@ pub struct World {
     /// Shared stack quantity used by inventory actions and both toolbars.
     pub split: crate::inventory::SplitState,
     pub(crate) split_selection: Option<ObjectId>,
+    /// The item a split is aimed at in place of the selection, for one request.
+    pub(crate) split_aim: Option<ObjectId>,
     /// The live contract trackers — see [`crate::quests`].
     pub contracts: crate::quests::ContractTrackerTable,
     /// The current book id, pages, and inscription — see [`crate::book`].
@@ -247,6 +267,8 @@ pub struct World {
     last_visible_rebuild: ServerTime,
     /// initialized to one at start-up. Not application focus.
     pub maintenance_active: bool,
+    /// Objects the server has answered it does not hold, for the object stream to take out.
+    pub disowned: Vec<ObjectId>,
     /// The complete player qualities delivered by `0x0013 Login_PlayerDescription`. Later private
     /// quality updates write the same store.
     ///
@@ -310,6 +332,8 @@ impl World {
             selected: None,
             prev_selected: None,
             prev_selected_valid: None,
+            selection_automatic: false,
+            used_on_behalf: None,
             request_lock: RequestLock::default(),
             attack_in_progress: false,
             open_container: None,
@@ -317,6 +341,7 @@ impl World {
             ground_object: None,
             loot_all: None,
             loot_memory: crate::inventory::loot_all::LootMemory::default(),
+            loot_all_batch: false,
             item_run: None,
             requested_ground_object: None,
             opened_corpses: std::collections::BTreeSet::new(),
@@ -331,14 +356,19 @@ impl World {
             unblock: crate::inventory::equip::UnblockState::default(),
             combat: crate::combat::CombatState::default(),
             selected_meters: crate::combat::SelectedMeters::default(),
+            healths: crate::combat::Healths::default(),
+            damage_feed: crate::combat::DamageFeed::default(),
+            proc_scripts: crate::combat::ProcScripts::default(),
             player_system: crate::player::PlayerSystem::new(),
             chat: crate::chat::ChatState::new(),
             scroll: crate::scroll::Scroll::default(),
             appraisal: crate::appraisal::AppraisalCache::default(),
             crafting: crate::crafting::Crafting::default(),
             plugin_questions: crate::questions::PluginQuestions::default(),
+            server_feed: crate::server_feed::ServerFeed::default(),
             magic: crate::magic::MagicState::default(),
             allegiance: crate::allegiance::AllegianceHierarchy::default(),
+            allegiance_branches: crate::allegiance::AllegianceBranches::default(),
             allegiance_aborts: 0,
             allegiance_updates: 0,
             allegiance_abort_last_reason: 0,
@@ -360,6 +390,7 @@ impl World {
             shop: crate::vendor::Shop::default(),
             split: crate::inventory::SplitState::default(),
             split_selection: None,
+            split_aim: None,
             contracts: crate::quests::ContractTrackerTable::default(),
             book: crate::book::BookState::default(),
             journal: crate::journal::JournalStore::default(),
@@ -370,6 +401,7 @@ impl World {
             selection_broadcast_pending: false,
             last_visible_rebuild: ServerTime(0.0),
             maintenance_active: true,
+            disowned: Vec::new(),
             player_desc: None,
         }
     }
@@ -1047,6 +1079,8 @@ impl World {
             });
             if matches {
                 self.set_selected_object(Some(id), false, out);
+                // The game chose it, not the player: nothing is asked.
+                self.appraisal.look_pending = None;
                 self.pending_split = None;
             } else if SPLIT_WINDOW < now.0 - pending.at.0 {
                 self.pending_split = None;
@@ -1365,6 +1399,10 @@ impl World {
         dispatch: &mut dyn FnMut(&mut Self, Notice),
         req: &mut dyn RequestSink,
     ) {
+        self.appraisal.clock = now.0;
+        if let Some(id) = self.appraisal.look_pending.take() {
+            self.look_at(req, id);
+        }
         if !self.maintenance_active {
             return;
         }
@@ -1431,6 +1469,7 @@ impl World {
         // Corpse-history cleanup runs even if the base object lookup fails.
         self.opened_corpses.remove(&id);
         self.loot_memory.forget_container(id);
+        self.healths.forget(id);
         let physical = self.tables.physics.remove(id).is_some()
             | self.tables.null_physics.remove(id).is_some();
         if physical {
@@ -1587,6 +1626,7 @@ impl World {
             }
         }
         self.selected = id;
+        self.selection_automatic = false;
         self.refresh_stack_split();
         if let Some(n) = id {
             if let Some(w) = self.tables.weenies.get_mut(n) {
@@ -1603,6 +1643,8 @@ impl World {
             if old.is_some() {
                 self.prev_selected_valid = old;
             }
+            // A selected item is asked about again on the next tick.
+            self.appraisal.look_pending = id;
             out.emit(Notice::SelectionChanged {
                 previous: old,
                 current: id,
@@ -2153,7 +2195,16 @@ impl World {
         // The mirror's guard: skip when this object is the subject of the in-flight request, or is
         // owned by the player.
         let guarded = request_object == Some(id) || owned_by_player;
+        let was_in = w.pwd.container_id.unwrap_or_default();
         let effect = mirror_stat_update(w, key, &value, guarded);
+        // A move the client didn't ask for (a Loot All's items): out of the old container's list;
+        // the `0x0022` that follows puts it in the new one's.
+        let now_in = w.pwd.container_id.unwrap_or_default();
+        if effect.move_item && now_in != was_in && was_in.0 != 0 {
+            if let Some(inv) = self.tables.inventories.get_mut(was_in) {
+                inv.remove_content(id);
+            }
+        }
         if effect.icon_changed {
             out.emit(Notice::ItemAttributesChanged {
                 object: id,
@@ -2384,6 +2435,53 @@ impl World {
     #[must_use]
     pub fn local_time(now: ServerTime) -> LocalTime {
         LocalTime(now.0)
+    }
+}
+
+/// How many spells [`crate::magic::MagicState::landing`] remembers.
+const LANDING_KEPT: usize = 8;
+
+impl World {
+    /// Remembers that spell `spell` is landing on `on` ([`crate::magic::MagicState::landing`]).
+    pub fn note_landing(&mut self, on: ObjectId, spell: u32) {
+        let l = &mut self.magic.landing;
+        l.retain(|&(o, s)| (o, s) != (on, spell));
+        l.push((on, spell));
+        if l.len() > LANDING_KEPT {
+            l.remove(0);
+        }
+    }
+
+    /// The spell known to be landing on `on` whose target effect is `effect` (in the files'
+    /// numbering, as the server sends it), newest first; taken, so it names one look.
+    pub fn landed_spell(&mut self, on: ObjectId, effect: u32) -> Option<u32> {
+        let table = self.magic.spell_table.as_ref()?;
+        let k = self.magic.landing.iter().rposition(|&(o, s)| {
+            o == on
+                && table
+                    .spells
+                    .get(&s)
+                    .is_some_and(|b| b.target_effect == effect)
+        })?;
+        Some(self.magic.landing.remove(k).1)
+    }
+
+    /// Spell `spell`'s description, where the spell table is known.
+    #[must_use]
+    pub fn spell_description(&self, spell: u32) -> Option<&str> {
+        let table = self.magic.spell_table.as_ref()?;
+        Some(table.spells.get(&spell)?.description.as_str())
+    }
+
+    /// Whether spell `spell` is a Bludgeoning one: its description says so, as every Bludgeoning
+    /// Protection and Vulnerability's does and no Armor or Imperil's (they share one look).
+    #[must_use]
+    pub fn spell_is_bludgeoning(&self, spell: u32) -> bool {
+        self.magic
+            .spell_table
+            .as_ref()
+            .and_then(|t| t.spells.get(&spell))
+            .is_some_and(|b| b.description.to_lowercase().contains("bludgeon"))
     }
 }
 

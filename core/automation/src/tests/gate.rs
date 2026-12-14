@@ -129,6 +129,7 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     );
     r.world.policy.bots.attended_minutes = 10;
     r.on(BotFeature::Combat).unwrap();
+    r.on(BotFeature::SelfBuff).unwrap();
     r.tick();
     assert_eq!(r.world.sent.len(), 1);
     r.world.answer_last(Ok(()));
@@ -232,7 +233,10 @@ fn turning_player_killer_stops_features_a_server_refuses_to_player_killers() {
     assert!(!r.auto.is_on(BotFeature::SelfBuff));
     assert_eq!(
         r.world.told,
-        ["This server does not allow automation while your character is a player killer. Auto-Buff has stopped."]
+        [
+            "This server does not allow automation while your character is a player killer. Auto-Buff has stopped.",
+            "This server does not allow automation while your character is a player killer. Auto-Heal has stopped."
+        ]
     );
     r.world.obs.player_killer = false;
     r.after(0.1);
@@ -303,7 +307,7 @@ fn every_feature_reads_the_gate_in_the_status() {
     r.world.set_policy(
         &[
             (BotFeature::Combat, BotRule::Attended),
-            (BotFeature::Shop, BotRule::Deny),
+            (BotFeature::VendorTrip, BotRule::Deny),
         ],
         &[],
     );
@@ -317,10 +321,7 @@ fn every_feature_reads_the_gate_in_the_status() {
             }
             // Hunting while away runs with nobody at the keyboard: Auto-Combat kept to it, with
             // no rule of its own, refuses it.
-            BotFeature::CombatUnattended
-            | BotFeature::Shop
-            | BotFeature::ShopAi
-            | BotFeature::ShopAdvertise => GateKind::NotAllowed,
+            BotFeature::CombatUnattended | BotFeature::VendorTrip => GateKind::NotAllowed,
             _ => GateKind::Allowed,
         };
         assert_eq!(f.gate, want, "{:?}", f.feature);

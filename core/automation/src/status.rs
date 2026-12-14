@@ -65,8 +65,6 @@ pub struct FeatureStatus {
     pub report: Report,
     /// The plugin that runs it, or that turned it on, if one did.
     pub lease: Option<Lease>,
-    /// The feature that keeps it locked on ("Auto-Combat", "the meta"), while one does.
-    pub kept_for: Option<String>,
     /// Why the meta rests it ("Resting: the meta's state Sell turned fighting off."), while it does.
     pub resting: Option<String>,
     /// The meta turned it on, and it goes off with the meta.
@@ -98,6 +96,8 @@ pub struct Status {
     pub controls_since: Option<Duration>,
     /// How much of that hold is left, on the engine's clock.
     pub hold_left: Option<Duration>,
+    /// When a watchdog stop logs the character out, on the engine's clock, while that is pending.
+    pub log_out_at: Option<Duration>,
     /// Every feature, in the policy document's order.
     pub features: Vec<FeatureStatus>,
     pub activities: Vec<ActivityStatus>,
@@ -109,6 +109,9 @@ pub struct Status {
     pub meta: Option<crate::controller::MetaSwitch>,
     /// The strictest gate of the meta's chain: Auto-Combat and what it keeps on.
     pub meta_gate: GateKind,
+    /// The activity the controller gave the turn, by its id, as RynthAi's arbiter writes
+    /// `BotAction`. None when no activity wants it.
+    pub turn: Option<String>,
 }
 
 impl Status {

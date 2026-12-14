@@ -112,6 +112,11 @@ impl<S: Shell> App<S> {
             link
         };
         self.interaction.set_extensions(Vec::new());
+        self.objects.world.journal.set_quests_sent(false);
+        self.objects.world.healths.set_sent(false);
+        self.objects.world.damage_feed.set_sent(false);
+        self.objects.world.proc_scripts.take();
+        self.objects.world.loot_all_batch = false;
         self.link = Some(link);
         tracing::info!(
             "session begun: {} on {}:{}",
@@ -229,6 +234,8 @@ impl<S: Shell> App<S> {
             self.apply_world_facts();
         }
         self.ddd = crate::world_overlay::patcher(&self.store, &self.cfg);
+        // The screens before any world had no data check; this session waits for the server's.
+        self.host_state.patch_finished = false;
         self.fetch_map_places();
         self.server_stub = None;
         self.connect_failure = None;
@@ -357,6 +364,10 @@ impl<S: Shell> App<S> {
     /// front end is back before any world.
     pub fn end_session(&mut self, shell: &mut S) {
         use pyreal_client_net::client_session::SessionEvent;
+        self.objects.backup.leave(
+            &self.objects.world,
+            crate::character_backup::Left::SessionEnded,
+        );
         if let Some(link) = self.link.as_mut() {
             link.net.session.log_off();
             let (sent, queued) = link.log_off_server();
