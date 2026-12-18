@@ -12,6 +12,8 @@ pub mod explore_run;
 #[cfg(test)]
 mod explore_tests;
 pub mod explore_travel;
+pub mod floor_map;
+pub mod floor_patrol;
 pub mod geometry;
 pub mod graph;
 pub mod hazards;
@@ -42,6 +44,8 @@ pub use explore_travel::{
     explore_outcome, walk_to_spot, BlockerCandidate, BlockerDoorway, DoorCandidate, ExploreAnswer,
     WalkTo,
 };
+pub use floor_map::{Avoid, CellFloor, FloorInput, FloorMap};
+pub use floor_patrol::route_z;
 pub use geometry::{
     Doorway, DungeonGeometry, Opening, PlacedClass, PlacedInfo, PlacedObjectOptions, WallNear,
 };

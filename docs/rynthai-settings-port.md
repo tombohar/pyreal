@@ -235,7 +235,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Dungeon Patrol: Sight Distance (yd) | Number 5 to 60, default 20 | yes | Where to Hunt: sight distance |
 | Dungeon Patrol: Skip Dead Ends Up To (cells) | Whole number 0 to 30, default 10 | yes | Where to Hunt: skip dead ends |
 | Dungeon Patrol: Avoid Lava/Acid Floors | On/off, default on | yes | Where to Hunt (hunt.avoid_floors). The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one. |
-| Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 2, default 1 | yes | Where to Hunt (hunt.wall_metres). Kept in metres. |
+| Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 4, default 2.5 | yes | Where to Hunt (hunt.wall_metres). Kept in metres. |
 | Dungeon Patrol: Walk Into Rooms From (yd) | Number 3 to 40, default 10 | yes | Where to Hunt: walk into rooms from. A room this big across is never skipped as a dead end. |
 | Outdoor Hunt: Hunt Range (yd) | Number 10 to 2000, default 60 | yes | Where to Hunt: range. Where to Hunt's range, whole metres (RynthAi's yards are the game's metres). |
 | Outdoor Hunt: Hunt Radius (yd) | Number 0 to 2000, default 0 | yes | Where to Hunt: radius. Where to Hunt's radius, whole metres; 0 is anywhere. |

@@ -929,7 +929,8 @@ impl Default for HuntSettings {
             look_in: 10.0,
             sight: SWEEP_SIGHT,
             avoid_floors: true,
-            wall_distance: 1.0,
+            // 2.5 m since the floor map (2026-12-14); it was 1.0 m.
+            wall_distance: 2.5,
             unlock: true,
             pick: HuntPick::Nearest,
             range: HUNT_RANGE,

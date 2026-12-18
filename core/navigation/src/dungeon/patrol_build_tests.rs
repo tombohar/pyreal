@@ -71,6 +71,7 @@ impl Sample {
                 z: 0.0,
                 neighbors: Vec::new(),
                 visible: None,
+                on_floor: false,
             },
         );
         self.floors.push((id, rect(x0, y0, x1, y1)));

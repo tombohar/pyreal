@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::floor_patrol::floor_way;
 use super::geometry::DungeonGeometry;
 use super::graph::{build_graph, is_drop_edge, nearest_cell, Graph};
 use super::map::DungeonMap;
@@ -818,6 +819,28 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
     if !graph.contains_key(&goal) {
         return Err("the target isn't on the dungeon map".into());
     }
+    // The portals it isn't going to are kept out of, as the patrol keeps out of them: a portal
+    // fires at a touch.
+    let others: Vec<PatrolPortal> =
+        w.w.portals
+            .iter()
+            .filter(|p| b.portal.as_ref().is_none_or(|q| q.id != p.id))
+            .cloned()
+            .collect();
+
+    // Over the floor map when it has a way there ([`super::floor_patrol`]); over the cells, below,
+    // when not.
+    let floor_way = floor_way(
+        graph,
+        w.w.start_cell,
+        hazards,
+        geo,
+        w.w.wall,
+        &others,
+        (w.w.x, w.w.y, w.w.z),
+        b.goal,
+        &mut log,
+    );
 
     // The cell path: no drop and no hazard cell, though the goal may be one.
     let path = if goal == w.w.start_cell {
@@ -825,7 +848,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
     } else {
         find_path(w.w.start_cell, goal, graph, hazards)
     };
-    if path.is_empty() {
+    if path.is_empty() && floor_way.is_none() {
         let via_hazard = hazards.is_some_and(|h| !h.is_empty())
             && !find_path(w.w.start_cell, goal, graph, None).is_empty();
         return Err(format!(
@@ -843,8 +866,17 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
     // The points every dungeon path is laid with (`BuildPathPoints`, `BuildNavRoute`).
     let (gx, gy, gz) = b.goal;
     let mut pts = vec![log.point(w.w.x, w.w.y, w.w.z, false)];
-    match geo.filter(|g| g.doorway_count() > 0) {
-        Some(g) => {
+    match (floor_way.as_ref(), geo.filter(|g| g.doorway_count() > 0)) {
+        (Some(way), _) => {
+            for &p in way {
+                append(&mut pts, p);
+            }
+            let end = log.point(gx, gy, gz, false);
+            append(&mut pts, end);
+            b.doorways =
+                i32::try_from(way.iter().filter(|p| p.doorway).count()).unwrap_or(i32::MAX);
+        }
+        (None, Some(g)) => {
             let (laid, doorways) = build_path_points(
                 &path,
                 graph,
@@ -862,7 +894,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
             let end = log.point(gx, gy, gz, false);
             append(&mut pts, end);
         }
-        None => {
+        (None, None) => {
             let mut cell_route =
                 build_nav_route(&path, graph, gx, gy, None, None, None, 0.0, 0.0, &mut log);
             // The cell walk leaves the end's height out.
@@ -894,15 +926,7 @@ pub fn try_build_route(w: &RouteWorld<'_>, t: &DunTarget) -> Result<DunRouteBuil
         });
     }
 
-    // The portals it isn't going to are kept out of, as the patrol keeps out of them: a portal
-    // fires at a touch.
-    let others: Vec<PatrolPortal> =
-        w.w.portals
-            .iter()
-            .filter(|p| b.portal.as_ref().is_none_or(|q| q.id != p.id))
-            .cloned()
-            .collect();
-    if !others.is_empty() {
+    if !others.is_empty() && floor_way.is_none() {
         let mut reports: Vec<PortalAvoidance> =
             others.iter().cloned().map(PortalAvoidance::new).collect();
         let unresolved = keep_out_of_portals(

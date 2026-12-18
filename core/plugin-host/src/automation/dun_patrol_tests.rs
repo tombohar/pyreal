@@ -268,7 +268,8 @@ fn where_to_hunts_settings_are_the_patrols_in_range_and_a_fresh_one_is_the_defau
     assert!((o.look_in_room_meters - 3.0).abs() < 1e-9);
     assert!((o.sight_meters - 60.0).abs() < 1e-9);
     assert!(!o.avoid_hazard_floors, "floors off");
-    assert!((o.wall_clearance - 2.0).abs() < 1e-9, "walls 9 to 2 m");
+    // The most is 4 m since the floor map (2026-12-14); it was 2 m.
+    assert!((o.wall_clearance - 4.0).abs() < 1e-9, "walls 9 to 4 m");
     // In range, every value passes through (`OptionsFromSettings`).
     let w = WhereToHunt {
         coverage: Coverage::Loops,

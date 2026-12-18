@@ -1287,7 +1287,8 @@ fn the_patrol_drawers_floor_and_wall_rows_set_what_the_settings_window_sets() {
         [AutomationRequest::Knob("hunt.wall_metres", w), ..] => w.parse::<f32>().expect("a number"),
         _ => panic!("{asked:?}"),
     };
-    assert!(metres > 1.0 && metres <= 2.0, "{metres}");
+    // Up to 4 m since the floor map (2026-12-14); it was 2 m.
+    assert!(metres > 1.0 && metres <= 4.0, "{metres}");
     assert_eq!(
         h.ui.windows.automation.view.knobs["hunt.wall_metres"],
         asked

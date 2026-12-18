@@ -190,7 +190,8 @@ pub const DOOR_RANGE: (f32, f32) = (0.1, 70.0);
 pub const DEAD_ENDS_MOST: u32 = 30;
 pub const LOOK_IN: (f32, f32) = (3.0, 40.0);
 pub const SIGHT: (f32, f32) = (5.0, 60.0);
-pub const WALL_DISTANCE: (f32, f32) = (0.5, 2.0);
+/// Up to 4 m since the floor map (2026-12-14); it was 2 m.
+pub const WALL_DISTANCE: (f32, f32) = (0.5, 4.0);
 
 /// The bounds of the wait after a portal, seconds.
 pub const POST_PORTAL: (f32, f32) = (0.0, 30.0);
@@ -963,7 +964,8 @@ post_portal = 99
         // RynthAi's defaults, and nothing written for them.
         let usual = WhereToHunt::default();
         assert!(usual.avoid_floors);
-        assert!((usual.wall_distance - 1.0).abs() < f32::EPSILON);
+        // 2.5 m since the floor map (2026-12-14); it was 1.0 m.
+        assert!((usual.wall_distance - 2.5).abs() < f32::EPSILON);
         let text = where_to_hunt_toml(&usual);
         assert!(
             !text.contains("avoid_floors") && !text.contains("wall_distance"),
@@ -983,15 +985,26 @@ post_portal = 99
         assert_eq!(back, w);
         assert!(!back.settings().avoid_floors);
         assert!((back.settings().wall_distance - 0.75).abs() < f32::EPSILON);
-        // Out of RynthAi's 0.5 to 2 metres, it is brought into them.
+        // Out of RynthAi's 0.5 to 4 metres (2 before the floor map, 2026-12-14), it is brought
+        // into them.
         let walls = |text: &str| where_to_hunt(text).0.wall_distance;
         for (text, held) in [
-            ("wall_distance = 9", 2.0),
+            ("wall_distance = 9", 4.0),
             ("wall_distance = 0.1", 0.5),
             ("wall_distance = 1", 1.0),
+            ("", 2.5),
         ] {
             assert!((walls(text) - held).abs() < f32::EPSILON, "{text}");
         }
+        // The old default, 1.0 m, was never written, so a file that kept it comes in at the new
+        // one; 1.0 m chosen since is written, and stays (RynthAi's `DunPatrolWallOneMetre`).
+        let one = WhereToHunt {
+            wall_distance: 1.0,
+            ..WhereToHunt::default()
+        };
+        let text = where_to_hunt_toml(&one);
+        assert!(text.contains("wall_distance = 1"), "{text}");
+        assert!((walls(&text) - 1.0).abs() < f32::EPSILON, "{text}");
     }
 
     #[test]

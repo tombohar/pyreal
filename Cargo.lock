@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rynthai-hot"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "libloading",
  "pyreal-rynthai-panel",
@@ -3264,7 +3264,7 @@ dependencies = [
 
 [[package]]
 name = "pyreal-rynthai-panel-dylib"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "pyreal-rynthai-panel",
  "pyreal-ui-kit",
