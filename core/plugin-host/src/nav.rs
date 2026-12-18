@@ -74,6 +74,7 @@ use crate::places;
 
 mod escape;
 mod route_leg;
+mod slide;
 pub use escape::{near_portal, nearest_named, on_foot, portals, PORTAL_KEEP_OUT};
 use route_leg::RouteLeg;
 
@@ -438,6 +439,8 @@ pub struct Nav {
     /// A straight walk gone on as a journey on foot: the journey's travel id, and the walk to
     /// take up again when it ends without arriving.
     parked: Option<(u64, Box<Running>)>,
+    /// How far the character runs on after the run is let go (RynthAi's slide).
+    slide: slide::Slide,
 }
 
 impl Running {
@@ -1357,6 +1360,11 @@ impl Nav {
             }
         }
         self.watch_parked(frame, now);
+        if let Some(me) = frame.places.player() {
+            let (x, y, _) = places::global(&me);
+            let running = frame.places.autorun() || self.held.contains(&NavKey::Forward);
+            self.slide.note((x, y), running, now);
+        }
         let mut r = self.running.take()?;
         let plugin = r.plugin.clone();
         let Some(me) = frame.places.player() else {
@@ -1446,8 +1454,9 @@ impl Nav {
                         let (_, best_at) = *best;
                         let first = *r.from.get_or_insert(d);
                         let escaping = r.walk.as_ref().is_some_and(escape::Escape::busy);
+                        let run_on = self.slide.run_on(now);
                         let there = match r.leg.as_mut() {
-                            Some(leg) => leg.arrived(&me, &at, range),
+                            Some(leg) => leg.arrived(&me, &at, range, run_on),
                             None => d <= range,
                         };
                         if there {
@@ -1465,6 +1474,12 @@ impl Nav {
                             match self.recover(&mut r, frame, &me, &at, now) {
                                 escape::Recovered::Journey => return None,
                                 escape::Recovered::Busy => None,
+                                escape::Recovered::Passed => {
+                                    self.arrived(&r, now);
+                                    Some(Ok(Value::map()
+                                        .with("distance", (d * 10.0).round() / 10.0)
+                                        .with("passed", true)))
+                                }
                                 escape::Recovered::Failed(why) => {
                                     self.run(frame, &plugin, false);
                                     Self::let_go_of(frame, &mut self.held);

@@ -63,6 +63,8 @@ struct Scene {
     at: Vec<(f64, f64)>,
     /// Where the world's objects stand.
     objects: std::collections::BTreeMap<ObjectId, Position>,
+    /// In a dungeon's cell, its map sealed.
+    indoor: bool,
 }
 
 impl Places for Scene {
@@ -82,6 +84,10 @@ impl Places for Scene {
         let (a, b) = (xy(from), xy(to));
         Some(!self.walls.iter().any(|&(c, d)| crosses(a, b, c, d)))
     }
+
+    fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
+        self.indoor.then_some(true)
+    }
 }
 
 impl Scene {
@@ -95,6 +101,15 @@ impl Scene {
             jumps: 0,
             at: Vec::new(),
             objects: std::collections::BTreeMap::new(),
+            indoor: false,
+        }
+    }
+
+    /// The body at `(x, y)` facing `heading`, in a dungeon's cell when the scene is indoors.
+    fn put(&mut self, x: f64, y: f64, heading: f64) {
+        self.me = place(x, y, heading);
+        if self.indoor {
+            self.me.cell = pyreal_primitives::CellId(self.me.cell.0 & 0xFFFF_0000 | 0x0100);
         }
     }
 
@@ -128,7 +143,7 @@ impl Scene {
                 (x, y)
             };
         }
-        self.me = place(nx, ny, h.rem_euclid(360.0));
+        self.put(nx, ny, h.rem_euclid(360.0));
         self.at.push((nx, ny));
     }
 
@@ -138,7 +153,7 @@ impl Scene {
                 NavRequest::Face(h) => self.turning_to = Some(f64::from(h)),
                 NavRequest::Heading(h) => {
                     let (x, y) = xy(&self.me);
-                    self.me = place(x, y, f64::from(h));
+                    self.put(x, y, f64::from(h));
                 }
                 NavRequest::Autorun(on) => self.autorun = on,
                 NavRequest::Hold(key, down) => {
@@ -204,6 +219,22 @@ fn walk_from(
     route: bool,
     round: bool,
 ) -> Walked {
+    walk_set(scene, nav, to, portals, secs, travel, route, round, |_| {})
+}
+
+/// [`walk_from`], with `set` done to the walk just started.
+#[allow(clippy::too_many_arguments)]
+fn walk_set(
+    scene: &mut Scene,
+    nav: &mut Nav,
+    to: (f64, f64),
+    portals: Vec<Position>,
+    secs: f64,
+    travel: Travel,
+    route: bool,
+    round: bool,
+    set: impl FnOnce(&mut Nav),
+) -> Walked {
     let (view, world, table) = (NoView, World::new(), CommandInterp::new());
     let dt = 1.0 / 30.0;
     let mut now = 0.0;
@@ -219,6 +250,7 @@ fn walk_from(
             false,
         );
     }
+    set(nav);
     if round {
         assert!(nav.go_round().is_empty());
     }
@@ -797,4 +829,98 @@ fn a_walk_waits_while_the_server_has_control_and_goes_on_after() {
     let ended = ended.expect("it ends");
     assert_eq!(ended.result.map(|_| ()), Ok(()), "it arrives");
     assert!(now < 35.0, "{now:.1} s");
+}
+
+/// In a dungeon, a route's leg whose straight walk on to its point is no longer clear goes round
+/// at the first look, a fifth of a second in, rather than running into the wall until the
+/// watchdog's second look finds it stuck (RynthAi, Crystalline on Mattekar, 2026-12-15). Once a
+/// point: its detours stay three in all, the last left to the ladder. Outdoors it waits as ever.
+#[test]
+fn a_routes_leg_in_a_dungeon_goes_round_at_once_when_its_straight_walk_is_not_clear() {
+    let wall = |indoor: bool| {
+        let mut s = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        s.indoor = indoor;
+        s.put(0.0, 0.0, 0.0);
+        s
+    };
+    let mut scene = wall(true);
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        4.0,
+        Travel::Ask,
+        true,
+    );
+    assert_eq!(w.journeys, 1, "a detour at once");
+    assert!(w.secs < 0.5, "{:.2} s", w.secs);
+
+    let mut scene = wall(false);
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        4.0,
+        Travel::Ask,
+        true,
+    );
+    assert_eq!(w.journeys, 0, "outdoors, the ladder's own time");
+
+    let mut scene = wall(true);
+    let mut nav = Nav::default();
+    let w = walk(
+        &mut scene,
+        &mut nav,
+        (0.0, 20.0),
+        Vec::new(),
+        240.0,
+        Travel::NoWay,
+        true,
+    );
+    assert_eq!(w.result, None);
+    assert_eq!(
+        w.journeys,
+        super::escape::DETOURS,
+        "no more detours than ever"
+    );
+}
+
+/// The dungeon patrol's own route, stuck 2.6 m short of a plain point behind a wall: the point is
+/// passed as blocked at the first stuck (RynthAi's `PatrolBlockedYd`). The player's own route
+/// keeps it and climbs the ladder; a point farther off is kept by the patrol too.
+#[test]
+fn the_patrols_own_plain_point_a_few_metres_past_a_wall_is_passed_as_blocked() {
+    let run = |to: (f64, f64), patrol: bool| {
+        let mut scene = Scene::new(vec![((-40.0, 5.0), (40.0, 5.0))]);
+        let mut nav = Nav::default();
+        walk_set(
+            &mut scene,
+            &mut nav,
+            to,
+            Vec::new(),
+            60.0,
+            Travel::NoWay,
+            true,
+            false,
+            |n| {
+                if patrol {
+                    n.pass_blocked_points();
+                }
+            },
+        )
+    };
+    let w = run((0.0, 7.5), true);
+    assert_eq!(w.result, Some(Ok(())), "passed");
+    assert_eq!(w.journeys, 0, "with no detour");
+    assert!(w.secs < 11.0, "at the first stuck: {:.1} s", w.secs);
+    assert_eq!(
+        run((0.0, 7.5), false).result,
+        None,
+        "the player's route keeps it"
+    );
+    assert_eq!(run((0.0, 12.0), true).result, None, "too far to pass");
 }

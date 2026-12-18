@@ -161,6 +161,13 @@ pub enum TravelRequest {
     /// The floor where the character stands hurt it (lava, acid): walks keep out of the cells
     /// floored like it, for the rest of the session.
     Hazard { at: Position },
+    /// What a walk on dungeon `block`'s floor map keeps out of: the cells a known hazard covers
+    /// and the smaller spots, each a circle `(x, y, z, radius)`, replacing the last.
+    FloorHazards {
+        block: u16,
+        cells: BTreeSet<u32>,
+        circles: Vec<(f64, f64, f64, f64)>,
+    },
 }
 
 /// One leg of a journey, as shown and told.
@@ -1191,6 +1198,10 @@ pub struct Travel {
     fences_sent: Option<Vec<CellId>>,
     /// Where floors hurt the character this session, and how many the planning has been told.
     hazards: Vec<Position>,
+    /// The hazards a walk on a dungeon's floor map keeps out of, and whether the planning has
+    /// them.
+    floor_hazards: Option<crate::planning::FloorHazards>,
+    floor_hazards_sent: bool,
     hazards_sent: usize,
     /// The dungeon whose region was last built ahead of need.
     prepared: Option<u32>,
@@ -1267,6 +1278,8 @@ impl Travel {
             fences: Vec::new(),
             fences_sent: None,
             hazards: Vec::new(),
+            floor_hazards: None,
+            floor_hazards_sent: false,
             hazards_sent: 0,
             prepared: None,
             character: CharacterState::default(),
@@ -1573,6 +1586,7 @@ impl Travel {
                     self.fences_sent = None;
                     self.send_fences();
                     self.hazards_sent = 0;
+                    self.floor_hazards_sent = false;
                     self.send_hazards();
                 }
                 Err(e) => {
@@ -1990,6 +2004,16 @@ impl Travel {
             planning.ask(Job::Hazard(*at));
         }
         self.hazards_sent = self.hazards.len();
+        if !self.floor_hazards_sent {
+            if let Some((block, cells, circles)) = self.floor_hazards.clone() {
+                planning.ask(Job::FloorHazards {
+                    block,
+                    cells,
+                    circles,
+                });
+            }
+            self.floor_hazards_sent = true;
+        }
     }
 
     fn send_fences(&mut self) {
@@ -2808,6 +2832,9 @@ impl Travel {
             .as_ref()
             .filter(|t| t.goal == Some(*to))
             .and_then(|t| t.reach);
+        let floor_walk = self.trip.as_ref().is_some_and(|t| {
+            t.allow.ends_when_stuck && t.journey.as_ref().is_some_and(|j| j.legs.len() == 1)
+        });
         let id = self.job();
         // The portals the walk keeps off, toward where it goes.
         self.send_obstacles();
@@ -2815,7 +2842,9 @@ impl Travel {
             self.end(out, Some(here), Some("no_route"));
             return;
         };
-        // A portal's own spot may be no place to stand: aim for the nearest one.
+        // A portal's own spot may be no place to stand: aim for the nearest one. A walk that ends
+        // when stuck is the engine's way back to its route, or a detour: in a dungeon, on its
+        // floor map first (RynthAi's `PlanOnFloor`).
         planning.ask(Job::Route {
             id,
             from: *here,
@@ -2823,6 +2852,7 @@ impl Travel {
             reach,
             snap: reach.is_none().then_some(6.0),
             from_snap: None,
+            floor: floor_walk,
         });
         self.release_keys(out);
         if let Some(t) = self.trip.as_mut() {
@@ -3261,6 +3291,18 @@ impl Travel {
                         self.send_hazards();
                     }
                 }
+                TravelRequest::FloorHazards {
+                    block,
+                    cells,
+                    circles,
+                } => {
+                    let new = Some((block, cells, circles));
+                    if self.floor_hazards != new {
+                        self.floor_hazards = new;
+                        self.floor_hazards_sent = false;
+                        self.send_hazards();
+                    }
+                }
                 TravelRequest::Plan { id, target, allow } => {
                     let asked = (|| {
                         let from = input.at.ok_or("no_position")?;
@@ -3339,6 +3381,7 @@ impl Travel {
                             reach,
                             snap: Some(12.0),
                             from_snap,
+                            floor: false,
                         });
                         Ok::<_, &str>(job)
                     })();
@@ -3934,6 +3977,7 @@ impl Travel {
             reach: None,
             snap: Some(6.0),
             from_snap: None,
+            floor: false,
         });
         if let Some(t) = self.trip.as_mut() {
             t.ahead = Some((id, None));

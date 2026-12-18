@@ -814,6 +814,48 @@ fn portal_hub_whole_build_lays_no_point_off_the_floor() {
     assert!(walkway < 1.0, "the walkway walked ({walkway:.1} m)");
 }
 
+// The way back on the portal hub's floor map (RynthAi's `PlanOnFloor`, 2026-12-15), from the
+// walkway over the portal room to each of a few points of its patrol far off: found, every corner
+// on the floor map, none in the air over the room or on the railing, and none a metre or more off
+// the floor of the cell it is in.
+#[test]
+fn portal_hub_way_back_on_the_floor_map_keeps_to_the_floor() {
+    use pyreal_navigation::dungeon::{way_on_floor, Avoid, FloorWay};
+    const BLOCK: u16 = 0x018A;
+    const START: u32 = 0x018A_03C3;
+    const AT: (f64, f64, f64) = (128.962_708, -51.117_722, 6.105);
+    const AIR: u32 = 0x018A_03C7;
+    const RAIL: u32 = 0x018A_03C9;
+    let d = dungeon(BLOCK);
+    let map = dungeon_map(d.nav.source(), BLOCK).expect("the dungeon's map");
+    let b = whole_build(&map, &PatrolAsk::new(START, AT.0, AT.1, AT.2), None);
+    let floor = map.geometry.floor_map().expect("the floor map");
+    let far: Vec<_> = b
+        .route
+        .points
+        .iter()
+        .filter(|p| ((p.x - AT.0).powi(2) + (p.y - AT.1).powi(2)).sqrt() > 30.0)
+        .step_by(40)
+        .take(5)
+        .collect();
+    assert!(!far.is_empty());
+    let mut ways = 0;
+    for p in far {
+        let way = way_on_floor(&floor, AT, (p.x, p.y, p.z), &Avoid::default());
+        println!("  to ({:.1}, {:.1}, {:.1}): {way:?}", p.x, p.y, p.z);
+        let Ok(FloorWay::Way(steps)) = way else {
+            continue;
+        };
+        ways += 1;
+        for s in steps {
+            let spot = floor.stand(s.x, s.y, s.z, 0.5, 1.0);
+            assert!(spot.is_some(), "off the floor map: {s:?}");
+            assert!(s.cell != AIR && s.cell != RAIL, "in the air: {s:?}");
+        }
+    }
+    assert!(ways > 0, "no way back found");
+}
+
 /// The cells of Matron Hive North (0x6347) where the End of Retail world database puts the
 /// server's "Acid" sheets (wcid 6122 and kin).
 const MATRON_NORTH_ACID: [u32; 18] = [

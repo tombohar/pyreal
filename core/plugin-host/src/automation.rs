@@ -3212,6 +3212,34 @@ impl Native {
                 if leg.is_some() {
                     self.leg_walk = Some((host_id, id));
                 }
+                if leg.is_some() && sealed {
+                    // The ways back on the dungeon's floor map keep out of the hazards the patrol
+                    // keeps out of (RynthAi's `PlanOnFloor` takes the patrol's avoid set).
+                    if let Some(h) = here {
+                        let block = u16::try_from(h.cell.0 >> 16).unwrap_or(0);
+                        let world = frame.view.era().map_or_else(Default::default, |e| {
+                            pyreal_navigation::dungeon::known_hazards::HazardWorld::of(
+                                e.era,
+                                e.wire_1999,
+                            )
+                        });
+                        let learned = self.dun_patrol.learned.rows();
+                        let mut cells = self.dun_patrol.hazards.get_hazard_cells();
+                        cells.extend(self.dun_patrol.hazards.sheet_cells());
+                        cells.extend(pyreal_navigation::dungeon::known_hazards::floor_cells(
+                            world, learned, block,
+                        ));
+                        let circles = if self.where_to_hunt.avoid_floors {
+                            pyreal_navigation::dungeon::known_hazards::spots(world, learned, block)
+                                .iter()
+                                .map(|s| (s.x, s.y, s.z, s.radius))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        nav.floor_hazards(block, cells, circles);
+                    }
+                }
                 if straight || leg.is_some() {
                     let portals = crate::nav::portals(frame);
                     let range = f64::from(within);
@@ -3227,6 +3255,16 @@ impl Native {
                             leg.tight,
                             leg.turn_first,
                         );
+                        // The dungeon patrol's own route passes a plain point it is stuck beside
+                        // (RynthAi's `PatrolBlockedYd`); the player's routes keep every point.
+                        let patrol = self.dun_patrol.is_active()
+                            && matches!(
+                                (self.dun_patrol.route(), self.hunt.route().as_ref()),
+                                (Some(a), Some(b)) if Arc::ptr_eq(a, b)
+                            );
+                        if patrol {
+                            nav.pass_blocked_points();
+                        }
                     } else {
                         nav.steer_as_walk(self.where_to_hunt.steering);
                     }

@@ -105,6 +105,12 @@ const SNAG_REPEATS: u32 = 2;
 /// A parked walk's journey that arrives farther than this past the walk's reach stopped short,
 /// metres: as the route walker's `ENDED_SHORT`.
 const ARRIVED_SHORT: f64 = 2.0;
+/// How often a route's leg in a dungeon looks whether the straight walk on to its point is still
+/// clear, seconds (RynthAi's 200 ms straight look while walking, 2026-12-15).
+const STRAIGHT_LOOK_SECS: f64 = 0.2;
+/// The dungeon patrol's own point this near when the ladder would begin is passed as blocked,
+/// metres (`PatrolBlockedYd`, 4 yards).
+pub const PATROL_BLOCKED: f64 = 3.66;
 
 /// What a straight walk's ladder is doing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +139,8 @@ pub(super) struct Escape {
     /// A rung to take at once, with no detour in it: a detour ended stuck, or found no way, and
     /// the watchdog's window is the ladder's.
     due: bool,
+    /// The dungeon patrol's own route: a plain point it is stuck near is passed as blocked.
+    patrol: bool,
 }
 
 impl Escape {
@@ -193,6 +201,10 @@ pub(super) struct Recovery {
     /// Where the body was last seen, and the frame clock then.
     seen: Option<Position>,
     pub(super) clock: f64,
+    /// When the straight walk to the point is next looked at, and whether a detour for this point
+    /// was already started for it not being clear.
+    look_at: f64,
+    looked_round: bool,
 }
 
 /// What a frame of a straight walk's getting unstuck says to do.
@@ -205,6 +217,8 @@ pub(super) enum Recovered {
     Journey,
     /// The walk gives up.
     Failed(String),
+    /// The dungeon patrol's point is passed as blocked: the walk has arrived.
+    Passed,
 }
 
 /// A spot where a straight walk stopped getting closer.
@@ -465,9 +479,9 @@ impl Recovery {
     /// A walk to `target` begins: a new point has a fresh set of detours, and a detour for
     /// another is called off. The stucks in a row and the stuck spot carry on, as RynthAi's do
     /// when it reaches a waypoint (`Advance`).
-    fn aim_at(&mut self, target: &Position) {
+    fn aim_at(&mut self, target: &Position) -> bool {
         if self.target.is_some_and(|t| same_point(&t, target)) {
-            return;
+            return false;
         }
         if let Some(d) = self.detour.take() {
             tracing::info!(
@@ -480,6 +494,8 @@ impl Recovery {
         self.detours = 0;
         self.said_gave_up = false;
         self.for_good = None;
+        self.looked_round = false;
+        true
     }
 
     /// A stuck at `here`: the latest stuck spot's count (`NoteStuckSpot`).
@@ -596,7 +612,11 @@ impl Nav {
             range,
         };
         let replaced = self.start(plugin, id, goal, now);
-        self.recovery.aim_at(&target);
+        if self.recovery.aim_at(&target) {
+            // The straight look waits for the slide past the point before to end (RynthAi's
+            // `_straightLookAt`): from inside it the walk on looks blocked.
+            self.recovery.look_at = now + self.slide.look_after();
+        }
         if let Some(r) = self.running.as_mut() {
             r.walk = Some(Escape {
                 portals,
@@ -613,6 +633,31 @@ impl Nav {
         if let Some(e) = r.walk.as_mut() {
             e.route = true;
             e.fresh = fresh;
+        }
+    }
+
+    /// What a walk on dungeon `block`'s floor map keeps out of besides the floors known to hurt:
+    /// the cells a known hazard covers and the smaller spots, each `(x, y, z, radius)`. The ways
+    /// back and the detours planned on it go round them as the patrol's own do.
+    pub fn floor_hazards(
+        &mut self,
+        block: u16,
+        cells: std::collections::BTreeSet<u32>,
+        circles: Vec<(f64, f64, f64, f64)>,
+    ) {
+        self.travel_out.push(TravelRequest::FloorHazards {
+            block,
+            cells,
+            circles,
+        });
+    }
+
+    /// The route's leg just started is the dungeon patrol's own: a plain point it is stuck within
+    /// [`PATROL_BLOCKED`] of is passed as blocked rather than climbed for with the ladder
+    /// (RynthAi's `PatrolBlockedYd`, 2026-12-15). The player's own routes keep every point.
+    pub fn pass_blocked_points(&mut self) {
+        if let Some(e) = self.running.as_mut().and_then(|r| r.walk.as_mut()) {
+            e.patrol = true;
         }
     }
 
@@ -834,11 +879,49 @@ impl Nav {
         }
         if off_track {
             let why = format!("off track, {off:.0} m from its point for {OFF_TRACK_SECS:.0} s");
-            if self.start_detour(r, frame, me, at, why, now) {
+            if self.start_detour(r, frame, me, at, why, true, now) {
+                return Recovered::Journey;
+            }
+        }
+        if self.straight_blocked(r, frame, me, at, now) {
+            let why = "the straight walk to the point isn't clear".to_owned();
+            if self.start_detour(r, frame, me, at, why, false, now) {
                 return Recovered::Journey;
             }
         }
         Recovered::Steer
+    }
+
+    /// Whether a route's leg in a dungeon, looked at every [`STRAIGHT_LOOK_SECS`], finds its
+    /// straight walk on to the point not clear, and is to go round at once rather than wait to be
+    /// stuck (RynthAi, Crystalline on Mattekar, 2026-12-15: it ran into the wall beside a corner
+    /// for the watchdog's 3 s and more). Once a point, and never the last detour, which is left to
+    /// the ladder; a walk the frame can't tell about goes on.
+    fn straight_blocked(
+        &mut self,
+        r: &Running,
+        frame: &HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        now: f64,
+    ) -> bool {
+        let rec = &mut self.recovery;
+        if !r.walk.as_ref().is_some_and(|e| e.route)
+            || now < rec.look_at
+            || rec.looked_round
+            || rec.detour.is_some()
+            || rec.detours + 1 >= DETOURS
+            || places::outdoors(me.cell)
+            || frame.places.sealed(me.cell) != Some(true)
+        {
+            return false;
+        }
+        rec.look_at = now + STRAIGHT_LOOK_SECS;
+        if frame.places.walkable(me, at) != Some(false) {
+            return false;
+        }
+        rec.looked_round = true;
+        true
     }
 
     /// The next rung of the ladder (`BeginRecovery`); `detour` when this rung may plan one.
@@ -863,6 +946,20 @@ impl Nav {
         }
         if let Some(e) = r.walk.as_mut() {
             e.doing = None;
+        }
+        // The dungeon patrol's own plain point, a few metres off: passed as blocked.
+        let d = places::ground_distance(me, at);
+        if route
+            && r.walk.as_ref().is_some_and(|e| e.patrol)
+            && !r.leg.as_ref().is_some_and(RouteLeg::tight)
+            && d <= PATROL_BLOCKED
+        {
+            tracing::info!(
+                target: "nav",
+                "patrol waypoint is blocked {d:.1} m away, so it is passed | {where_}"
+            );
+            self.recovery.stuck = 0;
+            return Recovered::Passed;
         }
         if self.recovery.stuck >= RESTART_AFTER {
             if !route {
@@ -893,7 +990,7 @@ impl Nav {
             } else {
                 "stuck, the jump didn't free it".to_owned()
             };
-            if self.start_detour(r, frame, me, at, why, now) {
+            if self.start_detour(r, frame, me, at, why, true, now) {
                 tracing::info!(target: "nav", "stuck x{count}: detour | {where_}");
                 return Recovered::Journey;
             }
@@ -971,7 +1068,9 @@ impl Nav {
     }
 
     /// A detour back to the route for the walk `r` (`TryStartDetour`): `true` when one is
-    /// under way, the walk parked until it ends.
+    /// under way, the walk parked until it ends. It may rejoin at the point after when
+    /// `skip_ahead`.
+    #[allow(clippy::too_many_arguments)]
     fn start_detour(
         &mut self,
         r: &Running,
@@ -979,6 +1078,7 @@ impl Nav {
         me: &Position,
         at: &Position,
         reason: String,
+        skip_ahead: bool,
         now: f64,
     ) -> bool {
         if self.recovery.detours >= DETOURS {
@@ -992,7 +1092,7 @@ impl Nav {
         let next = r
             .leg
             .as_ref()
-            .filter(|l| l.runs_on())
+            .filter(|l| skip_ahead && l.runs_on())
             .and_then(RouteLeg::next)
             .filter(|n| places::ground_distance(at, n) <= REJOIN_AHEAD)
             .filter(|n| {

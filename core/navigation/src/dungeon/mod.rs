@@ -14,6 +14,7 @@ mod explore_tests;
 pub mod explore_travel;
 pub mod floor_map;
 pub mod floor_patrol;
+pub mod floor_way;
 pub mod geometry;
 pub mod graph;
 pub mod hazards;
@@ -48,6 +49,7 @@ pub use explore_travel::{
 };
 pub use floor_map::{Avoid, CellFloor, FloorInput, FloorMap};
 pub use floor_patrol::route_z;
+pub use floor_way::{walk_on_floor, way_on_floor, FloorStep, FloorWay};
 pub use geometry::{
     Doorway, DungeonGeometry, Opening, PlacedClass, PlacedInfo, PlacedObjectOptions, WallNear,
 };
