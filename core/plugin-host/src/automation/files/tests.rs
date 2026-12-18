@@ -2884,6 +2884,16 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
     let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
     assert!(w.avoid_floors);
     assert_eq!(w.wall_distance, 4.0);
+    assert!(
+        w.follows_monsters,
+        "Patrol Follows Monsters on when not said"
+    );
+    // Patrol Follows Monsters off: the fixed lap.
+    let (kind, v) = rynth::read(r#"{"PatrolFollowsMonsters": false}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert!(!w.follows_monsters);
 }
 
 // PatrolSettingsTests.OldWallDistanceMovesOnce: RynthAi's old default wall distance, 1.0 m, comes

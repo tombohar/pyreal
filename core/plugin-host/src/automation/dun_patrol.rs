@@ -1211,11 +1211,7 @@ impl super::Native {
             indoors,
         );
         if start == super::hunt::LoginStart::Patrol {
-            if self.where_to_hunt.coverage == pyreal_automation::Coverage::Explore {
-                self.dun_explore.want_key();
-            } else {
-                self.dun_patrol.want_start();
-            }
+            self.want_patrol();
             return;
         }
         if start == super::hunt::LoginStart::Nothing {
@@ -1298,7 +1294,11 @@ impl super::Native {
                 continue;
             }
             let f = self.patrol_facts(frame, Vec::new(), &world);
-            let dos = if self.dun_explore.owns(id) {
+            let dos = if self.dun_hunt.owns(id) {
+                let x = self.hunt_facts(frame);
+                self.dun_hunt
+                    .answered(id, &outcome, &f, &x, &mut self.dun_patrol, store.as_ref())
+            } else if self.dun_explore.owns(id) {
                 let x = self.explore_facts();
                 self.dun_explore.answered(
                     id,
@@ -1312,6 +1312,18 @@ impl super::Native {
                 self.dun_patrol.answered(id, &outcome, &f)
             };
             self.patrol_do(dos, nav, frame, actions);
+            // The dungeon hunt took over: an explore under way ends, its route left to the hunt.
+            if self.dun_hunt.take_started() && self.dun_explore.is_active() {
+                let mut dos = Vec::new();
+                self.dun_explore.end(
+                    pyreal_navigation::dungeon::DunExploreState::Stopped,
+                    "the dungeon hunt took over",
+                    false,
+                    f.running,
+                    &mut dos,
+                );
+                self.patrol_do(dos, nav, frame, actions);
+            }
         }
         let mut given_up = self.hunt.take_given_up();
         // Every detour for the point used up and stuck there again: RynthAi's patrol takes it as
@@ -1320,7 +1332,7 @@ impl super::Native {
             if let Some(i) = self
                 .hunt
                 .next_point()
-                .filter(|_| self.dun_patrol.is_active())
+                .filter(|_| self.dun_patrol.is_active() || self.dun_hunt.is_active())
             {
                 given_up.push((i, why));
             }
@@ -1329,6 +1341,12 @@ impl super::Native {
         let x = self.explore_facts();
         let dos = self
             .dun_explore
+            .tick(&f, &x, &mut self.dun_patrol, store.as_ref());
+        self.patrol_do(dos, nav, frame, actions);
+        let f = self.patrol_facts(frame, given_up.clone(), &world);
+        let x = self.hunt_facts(frame);
+        let dos = self
+            .dun_hunt
             .tick(&f, &x, &mut self.dun_patrol, store.as_ref());
         self.patrol_do(dos, nav, frame, actions);
         let f = self.patrol_facts(frame, given_up, &world);
@@ -1357,8 +1375,14 @@ impl super::Native {
             match d {
                 Do::Ask(ask) => {
                     let explore = ask.explore.is_some();
+                    let hunt = matches!(
+                        ask.route,
+                        Some(pyreal_navigation::dungeon::RouteAsk::Hunt(_))
+                    );
                     let id = nav.ask_patrol(*ask);
-                    if explore {
+                    if hunt {
+                        self.dun_hunt.asked_as(id);
+                    } else if explore {
                         self.dun_explore.asked_as(id);
                     } else {
                         self.dun_patrol.asked_as(id);

@@ -302,6 +302,9 @@ pub enum RouteAsk {
         dest: (f64, f64, f64),
         by_cell: bool,
     },
+    /// The dungeon hunt's map work ([`super::hunt_travel`]): the doors and things placed, the
+    /// walking distances, and the walk to a goal.
+    Hunt(super::hunt_travel::HuntAsk),
 }
 
 /// What the route maker answers, in a [`PatrolOutcome`]. With it the outcome's `result` holds
@@ -318,6 +321,8 @@ pub enum RouteAnswer {
         covered: usize,
     },
     NavTo(NavToAnswer),
+    /// The dungeon hunt's answer.
+    Hunt(Box<super::hunt_travel::HuntAnswer>),
 }
 
 /// What the walk of `/ra dunnav-to` came to.
@@ -612,6 +617,18 @@ fn cell_of_portal(graph: &Graph, geo: Option<&DungeonGeometry>, p: &PatrolPortal
 /// the walkable openings, no drop and no hazard cell, origin to origin with the climbs counted.
 #[must_use]
 pub fn walk_distances(graph: &Graph, start: u32, hazards: Hazards<'_>) -> BTreeMap<u32, f64> {
+    walk_distances_from(graph, start, hazards, None)
+}
+
+/// [`walk_distances`], with each cell's first hop when `first_hop` is given: the cell next to
+/// `start` the walk to it starts through (`WalkDistances`' `firstHop`, for the dungeon hunt).
+#[must_use]
+pub fn walk_distances_from(
+    graph: &Graph,
+    start: u32,
+    hazards: Hazards<'_>,
+    mut first_hop: Option<&mut BTreeMap<u32, u32>>,
+) -> BTreeMap<u32, f64> {
     let mut dist = BTreeMap::from([(start, 0.0)]);
     let mut pq = NetHeap::new();
     pq.enqueue(start, 0.0);
@@ -637,6 +654,14 @@ pub fn walk_distances(graph: &Graph, start: u32, hazards: Hazards<'_>) -> BTreeM
                 continue;
             }
             dist.insert(nb, nd);
+            if let Some(hops) = first_hop.as_deref_mut() {
+                let hop = if c == start {
+                    nb
+                } else {
+                    hops.get(&c).copied().unwrap_or(nb)
+                };
+                hops.insert(nb, hop);
+            }
             pq.enqueue(nb, nd);
         }
     }
@@ -1519,6 +1544,7 @@ pub fn route_outcome(
             RouteAnswer::NavTo(nav_to(ask, map, *goal_cell, *dest, *by_cell)),
             log,
         ),
+        RouteAsk::Hunt(h) => super::hunt_travel::hunt_outcome(ask, h, map, surface_hazards),
         // The travel answers info with the cells of any landblock: [`info_outcome`].
         RouteAsk::Info { points, circular } => answered(
             RouteAnswer::Info(describe_route(

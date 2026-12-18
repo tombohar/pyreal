@@ -31,6 +31,7 @@ pub mod away;
 pub mod combat;
 mod deaths;
 pub mod dun_explore;
+pub mod dun_hunt;
 mod dun_nav_to;
 pub mod dun_patrol;
 pub mod dun_routes;
@@ -1147,6 +1148,9 @@ pub struct Native {
     pub dun_patrol: dun_patrol::DunPatrol,
     /// RynthAi's Dungeon Explore: every room walked once, laid by the travel.
     pub dun_explore: dun_explore::DunExplore,
+    /// RynthAi's dungeon hunt, and the Dungeon Patrol that follows the monsters (Patrol Follows
+    /// Monsters): its walks laid by the travel.
+    pub dun_hunt: dun_hunt::DunHunt,
     /// Hunt On Login (RynthAi's Patrol On Login with it) waits for the character's place, which
     /// says whether it patrols a dungeon or hunts outdoors.
     login_start: bool,
@@ -1514,6 +1518,7 @@ impl Native {
             routing: false,
             dun_patrol: dun_patrol::DunPatrol::default(),
             dun_explore: dun_explore::DunExplore::default(),
+            dun_hunt: dun_hunt::DunHunt::default(),
             login_start,
             hazards_seen_at: None,
             away,
@@ -1561,16 +1566,23 @@ impl Native {
     /// Where to Hunt changed in the window: the route read, the area and the revisit time set,
     /// and all of it kept.
     pub fn set_where_to_hunt(&mut self, w: hunt::WhereToHunt) {
-        // The Patrol key lays the patrol afresh from where the character stands, or with Explore
-        // chosen starts the explore.
-        if w.patrol && !self.where_to_hunt.patrol {
-            if w.coverage == pyreal_automation::Coverage::Explore {
-                self.dun_explore.want_key();
-            } else {
-                self.dun_patrol.want_start();
+        // The Patrol key lays the patrol afresh from where the character stands, with Explore
+        // chosen starts the explore, and with Patrol Follows Monsters on starts the hunt's
+        // rounds. Turned off, the patrol following the monsters ends.
+        let pressed = w.patrol && !self.where_to_hunt.patrol;
+        let released = !w.patrol && self.where_to_hunt.patrol;
+        self.apply_where_to_hunt(w);
+        if pressed {
+            self.want_patrol();
+        } else if released && self.dun_hunt.is_patrol() {
+            let dos = self
+                .dun_hunt
+                .end("the Patrol key was turned off", true, true);
+            let said = self.said_of(dos);
+            if !said.is_empty() {
+                self.world.told.push(said);
             }
         }
-        self.apply_where_to_hunt(w);
     }
 
     /// Show the Patrol key on or off, kept as the rest of Where to Hunt is, with no start.
@@ -2784,6 +2796,7 @@ impl Native {
             && self.where_to_hunt.patrol
             && !self.dun_patrol.is_starting()
             && !self.dun_explore.is_active()
+            && !self.dun_hunt.is_busy()
         {
             self.set_patrol_flag(false);
         }
@@ -3217,7 +3230,15 @@ impl Native {
                     } else {
                         nav.steer_as_walk(self.where_to_hunt.steering);
                     }
-                    if let Some(doors) = self.where_to_hunt.opens_doors() {
+                    // The dungeon hunt's walks open a closed door near on their way, Open Doors on
+                    // or not (`AskForDoorAhead`).
+                    let hunt_walk = self.dun_hunt.walks(self.hunt.route().as_ref()).then_some(
+                        crate::nav::OpensDoors {
+                            range: dun_hunt::DOOR_AHEAD_M,
+                            on_path: true,
+                        },
+                    );
+                    if let Some(doors) = self.where_to_hunt.opens_doors().or(hunt_walk) {
                         nav.open_doors_on_walk(doors);
                     }
                     if let Some(s) = settled {

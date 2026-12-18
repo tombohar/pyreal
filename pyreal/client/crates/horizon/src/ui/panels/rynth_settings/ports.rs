@@ -436,6 +436,11 @@ pub static PORTS: &[Port] = &[
         "A room this big across is never skipped as a dead end.",
     ),
     port(
+        "navigation/dungeon-patrol/patrol-follows-monsters",
+        Bind::Engine("hunt.follows_monsters", Code::Flag),
+        "The dungeon hunt's rounds (/ra dunhunt rounds), named the Dungeon Patrol. Explore chosen under Coverage still explores.",
+    ),
+    port(
         "navigation/dungeon-patrol/avoid-lava-acid-floors",
         Bind::Engine("hunt.avoid_floors", Code::Flag),
         "The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one.",

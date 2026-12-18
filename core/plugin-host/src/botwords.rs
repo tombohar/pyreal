@@ -60,6 +60,9 @@ pub enum Word {
     AutoTrade(String),
     /// RynthAi's `/ra dunnav-explore` with what follows it (`explore`), or `/ra dunnav-patrol`.
     DunNav { explore: bool, args: Vec<String> },
+    /// RynthAi's `/ra dunhunt` with what follows it: read by
+    /// [`crate::automation::dun_hunt`].
+    DunHunt(Vec<String>),
     /// RynthAi's `/ra hazard` with what follows it: read by
     /// [`crate::automation::hazard_words`].
     Hazard(Vec<String>),
@@ -321,6 +324,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             explore: false,
             args: Vec::new(),
         }),
+        ("ra", "dunhunt") => Ok(Word::DunHunt(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "hazard") => Ok(Word::Hazard(words.get(1..).unwrap_or_default().to_vec())),
         ("ra", "dunroute" | "dunpatrol-save") => Ok(Word::DunRoute {
             patrol_save: w(0) == "dunpatrol-save",

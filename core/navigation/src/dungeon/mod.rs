@@ -18,6 +18,8 @@ pub mod geometry;
 pub mod graph;
 pub mod hazards;
 pub mod holes;
+pub mod hunt;
+pub mod hunt_travel;
 pub mod known_hazards;
 pub mod ledges;
 pub mod map;
@@ -50,6 +52,8 @@ pub use geometry::{
     Doorway, DungeonGeometry, Opening, PlacedClass, PlacedInfo, PlacedObjectOptions, WallNear,
 };
 pub use graph::{build_graph, is_drop_edge, nearest_cell, Graph, Node};
+pub use hunt::{DungeonHunt, HuntMonster};
+pub use hunt_travel::{hunt_outcome, HuntAnswer, HuntAsk, HuntWalk};
 pub use ledges::{close_ledges, find_ledges, DungeonLedge};
 pub use map::{dungeon_map, DungeonMap, StaticMesh};
 pub use pathfinder::{

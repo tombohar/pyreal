@@ -153,6 +153,27 @@ fn walk_from<'a>(
     Some(w)
 }
 
+/// The cells walkable on the floor map from where the character stands, joined where their
+/// floors join (each [`Node::on_floor`], with its visible-cell list), and the cell the
+/// character's floor spot is in: [`walk_from`]'s graph, for the dungeon hunt's walking distances
+/// (RynthAi's hunt walks its cell graph; the floor's joins count stairs and ramps the cells'
+/// portals don't show). `None` without a map or a floor under the character.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn floor_graph(
+    graph: &Graph,
+    start_cell: u32,
+    hazards: Hazards<'_>,
+    geo: &DungeonGeometry,
+    wall: f64,
+    portals: &[PatrolPortal],
+    start_at: Option<(f64, f64, f64)>,
+) -> Option<(Graph, u32)> {
+    let w = walk_from(graph, start_cell, hazards, geo, wall, portals, start_at)?;
+    let at = w.map.cell_of(w.start);
+    let g = w.graph;
+    g.contains_key(&at).then_some((g, at))
+}
+
 /// The openings `graph` has closed that the dungeon's own has: a door it couldn't open,
 /// something in the way it couldn't get through (`OpeningsClosedIn`). `None` when there are
 /// none, or the dungeon's own graph isn't known.

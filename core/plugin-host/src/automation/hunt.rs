@@ -101,6 +101,10 @@ pub struct WhereToHunt {
     /// How far the RynthAi patrol's points keep from walls, metres (RynthAi's Distance From
     /// Walls, whose yards are the game's metres).
     pub wall_distance: f32,
+    /// The Patrol key in a dungeon follows the monsters (RynthAi's Patrol Follows Monsters): the
+    /// dungeon hunt making its rounds, to the monsters and back to where they were found as they
+    /// come due. Off, the fixed lap through every room.
+    pub follows_monsters: bool,
 }
 
 impl Default for WhereToHunt {
@@ -130,6 +134,7 @@ impl Default for WhereToHunt {
             sight: HuntSettings::default().sight,
             avoid_floors: HuntSettings::default().avoid_floors,
             wall_distance: HuntSettings::default().wall_distance,
+            follows_monsters: true,
         }
     }
 }
@@ -280,6 +285,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("doors_on_path", &mut w.doors_on_path),
         ("unlock_doors", &mut w.unlock_doors),
         ("avoid_floors", &mut w.avoid_floors),
+        ("follows_monsters", &mut w.follows_monsters),
     ] {
         if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
             *field = on;
@@ -391,6 +397,11 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("doors_on_path", w.doors_on_path, usual.doors_on_path),
         ("unlock_doors", w.unlock_doors, usual.unlock_doors),
         ("avoid_floors", w.avoid_floors, usual.avoid_floors),
+        (
+            "follows_monsters",
+            w.follows_monsters,
+            usual.follows_monsters,
+        ),
     ] {
         if on != was {
             doc.insert(key.into(), on.into());
@@ -899,10 +910,15 @@ mod tests {
             sight: 45.0,
             avoid_floors: false,
             wall_distance: 1.75,
+            follows_monsters: false,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
         assert_eq!(back, w);
+        assert!(
+            where_to_hunt("").0.follows_monsters,
+            "Patrol Follows Monsters starts on"
+        );
         assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
         assert!(
             !where_to_hunt("").0.patrol_on_login,
