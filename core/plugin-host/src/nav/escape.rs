@@ -644,11 +644,13 @@ impl Nav {
         block: u16,
         cells: std::collections::BTreeSet<u32>,
         circles: Vec<(f64, f64, f64, f64)>,
+        openings: std::collections::BTreeSet<u64>,
     ) {
         self.travel_out.push(TravelRequest::FloorHazards {
             block,
             cells,
             circles,
+            openings,
         });
     }
 

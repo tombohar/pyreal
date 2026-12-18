@@ -162,11 +162,13 @@ pub enum TravelRequest {
     /// floored like it, for the rest of the session.
     Hazard { at: Position },
     /// What a walk on dungeon `block`'s floor map keeps out of: the cells a known hazard covers
-    /// and the smaller spots, each a circle `(x, y, z, radius)`, replacing the last.
+    /// and the smaller spots, each a circle `(x, y, z, radius)`, and the openings the dungeon
+    /// patrol keeps shut (its stuck openings and shut doors'), replacing the last.
     FloorHazards {
         block: u16,
         cells: BTreeSet<u32>,
         circles: Vec<(f64, f64, f64, f64)>,
+        openings: BTreeSet<u64>,
     },
 }
 
@@ -2005,11 +2007,12 @@ impl Travel {
         }
         self.hazards_sent = self.hazards.len();
         if !self.floor_hazards_sent {
-            if let Some((block, cells, circles)) = self.floor_hazards.clone() {
+            if let Some((block, cells, circles, openings)) = self.floor_hazards.clone() {
                 planning.ask(Job::FloorHazards {
                     block,
                     cells,
                     circles,
+                    openings,
                 });
             }
             self.floor_hazards_sent = true;
@@ -3295,8 +3298,9 @@ impl Travel {
                     block,
                     cells,
                     circles,
+                    openings,
                 } => {
-                    let new = Some((block, cells, circles));
+                    let new = Some((block, cells, circles, openings));
                     if self.floor_hazards != new {
                         self.floor_hazards = new;
                         self.floor_hazards_sent = false;

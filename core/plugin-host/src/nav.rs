@@ -165,6 +165,19 @@ struct DoorWork {
     door: ObjectId,
     state: DoorState,
     attempts: u32,
+    /// Who asked for the door, when not the walk's own look for one ([`Nav::ask_door`]): the
+    /// opener's lines name it (RynthAi's `RequestDoorOpen(door, by)`).
+    asked: Option<&'static str>,
+    /// A walk running has stood for the asked door.
+    stood: bool,
+}
+
+impl DoorWork {
+    /// What the opener's lines say of who asked for the door.
+    fn by(&self) -> String {
+        self.asked
+            .map_or_else(String::new, |who| format!(" (asked for by {who})"))
+    }
 }
 /// The most points one move along takes.
 pub const PATH_POINTS: usize = 4096;
@@ -410,6 +423,9 @@ pub struct Nav {
     left_doors: std::collections::BTreeMap<ObjectId, f64>,
     /// The door a walk is opening, as RynthAi's `DoorInteractionController` opens one.
     door_work: Option<DoorWork>,
+    /// The doors the opener gave up on because the server said they are locked, since the
+    /// dungeon patrol last asked ([`Nav::take_door_refusals`]).
+    door_refusals: Vec<ObjectId>,
     /// When the character was last in portal space: no door is used for a moment after.
     last_portal: f64,
     /// A movement just arrived, what it ran with still held.
@@ -1812,26 +1828,30 @@ impl Nav {
         at: &Position,
         now: f64,
     ) -> bool {
-        let Some(doors) = r.opens else {
+        // A door asked for ([`Self::ask_door`]) is opened whether the walk opens doors or not.
+        let asked = self.door_work.is_some_and(|w| w.asked.is_some());
+        if r.opens.is_none() && !asked {
             self.door_work = None;
             return false;
-        };
+        }
         self.left_doors.retain(|_, until| now < *until);
         // Portal space: the server drops a use sent now. Whatever was under way is forgotten, and
         // nothing new starts until a moment after it.
         if frame.session.portal_space {
             self.last_portal = now;
             if let Some(w) = self.door_work.take() {
-                tracing::info!(target: "nav", "door {:08X}: portal space, dropped", w.door.0);
+                tracing::info!(target: "nav", "door {:08X}: portal space, dropped{}", w.door.0, w.by());
             }
             return false;
         }
-        let open = |id: ObjectId| crate::reads::open(frame, id) == Some(true);
         let Some(mut work) = self.door_work.take() else {
+            let Some(doors) = r.opens else {
+                return false;
+            };
             if now - self.last_portal < DOOR_POST_PORTAL {
                 return false;
             }
-            let Some(door) = self.door_to_open(r, frame, me, at, doors) else {
+            let Some(door) = self.door_to_open(r, frame, me, at, doors, now) else {
                 return false;
             };
             tracing::info!(target: "nav", "door {:08X}: targeted", door.0);
@@ -1842,12 +1862,31 @@ impl Nav {
                 door,
                 state: DoorState::Pending { since: now },
                 attempts: 0,
+                asked: None,
+                stood: true,
             });
             return true;
         };
+        // The walk stands for a door asked for, as for one it found itself.
+        if !work.stood {
+            work.stood = true;
+            self.run(frame, &r.plugin, false);
+            self.set_held(frame, NavKey::Forward, false);
+            self.set_turn(frame, None);
+        }
+        self.work_door(work, frame, now)
+    }
+
+    /// One frame of the door being opened: used once the client is not busy, waited for, used
+    /// again or given up on for a while. `true` while it holds a walk; `false` once it is open or
+    /// the cooldown is over, the work done.
+    #[allow(clippy::cast_possible_truncation)]
+    fn work_door(&mut self, mut work: DoorWork, frame: &mut HookFrame<'_>, now: f64) -> bool {
+        let open = |id: ObjectId| crate::reads::open(frame, id) == Some(true);
         let door = work.door;
+        let by = work.by();
         let opened = |nav: &mut Self, sent: f64| {
-            tracing::info!(target: "nav", "door {:08X}: opened after {:.1} s", door.0, now - sent);
+            tracing::info!(target: "nav", "door {:08X}: opened after {:.1} s{by}", door.0, now - sent);
             nav.locked_doors.remove(&door);
             nav.left_doors.insert(door, now + DOOR_OPENED_SKIP);
         };
@@ -1863,7 +1902,7 @@ impl Nav {
             if work.attempts >= DOOR_ATTEMPTS {
                 tracing::info!(
                     target: "nav",
-                    "door {:08X}: still shut after {} uses ({why}), so it waits",
+                    "door {:08X}: still shut after {} uses ({why}), so it waits{by}",
                     door.0,
                     work.attempts
                 );
@@ -1871,17 +1910,20 @@ impl Nav {
             } else {
                 tracing::info!(
                     target: "nav",
-                    "door {:08X}: {why}, used again (try {} of {DOOR_ATTEMPTS})",
+                    "door {:08X}: {why}, used again (try {} of {DOOR_ATTEMPTS}){by}",
                     door.0,
                     work.attempts + 1
                 );
                 work.state = DoorState::Pending { since: now };
             }
         };
+        // Given up on: the dungeon patrol lays its lap round it (RynthAi's
+        // `NotePatrolDoorRefused`, 2026-12-15).
         let locked = |nav: &mut Self, work: &mut DoorWork| {
-            tracing::info!(target: "nav", "door {:08X}: the server says it is locked", door.0);
+            tracing::info!(target: "nav", "door {:08X}: the server says it is locked{by}", door.0);
             nav.locked_doors.insert(door);
             nav.left_doors.insert(door, now + DOOR_LOCKED_SKIP);
+            nav.door_refusals.push(door);
             work.state = DoorState::Cooldown { since: now };
         };
         match work.state {
@@ -1893,6 +1935,9 @@ impl Nav {
                 }
                 let busy = frame.world.magic.busy_count;
                 if busy == 0 || now - since >= DOOR_BUSY_WAIT {
+                    if work.attempts == 0 && work.asked.is_some() {
+                        tracing::info!(target: "nav", "door {:08X}: used{by}", door.0);
+                    }
                     frame.request(pyreal_client_contract::UiRequest::Use(door));
                     work.state = DoorState::Opening { sent: now };
                 }
@@ -1925,13 +1970,108 @@ impl Nav {
             }
             DoorState::Cooldown { since } => {
                 if now - since >= DOOR_COOLDOWN {
-                    tracing::info!(target: "nav", "door {:08X}: the wait is over", door.0);
+                    tracing::info!(target: "nav", "door {:08X}: the wait is over{by}", door.0);
                     return false;
                 }
             }
         }
         self.door_work = Some(work);
         true
+    }
+
+    /// Ask the door opener for `door` on behalf of `who` (RynthAi's `RequestDoorOpen(door, by)`):
+    /// opened whether the walk running opens doors or not, or with no walk at all (a fight's
+    /// turn, by [`Self::work_asked_door`]). `false` while the opener is at a door already.
+    pub fn ask_door(&mut self, door: ObjectId, who: &'static str, now: f64) -> bool {
+        if self.door_work.is_some() {
+            return false;
+        }
+        tracing::info!(target: "nav", "door {:08X}: asked for by {who}", door.0);
+        self.door_work = Some(DoorWork {
+            door,
+            state: DoorState::Pending { since: now },
+            attempts: 0,
+            asked: Some(who),
+            stood: false,
+        });
+        true
+    }
+
+    /// The door asked for with [`Self::ask_door`], one frame of it, on a frame no walk of the
+    /// engine's runs it (a fight's): until it is open or its cooldown is over.
+    pub fn work_asked_door(&mut self, frame: &mut HookFrame<'_>) {
+        if !self.door_work.is_some_and(|w| w.asked.is_some())
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|r| matches!(r.goal, Goal::MoveTo { .. }))
+        {
+            return;
+        }
+        let now = frame.local_time;
+        self.left_doors.retain(|_, until| now < *until);
+        if frame.session.portal_space {
+            self.last_portal = now;
+            if let Some(w) = self.door_work.take() {
+                tracing::info!(target: "nav", "door {:08X}: portal space, dropped{}", w.door.0, w.by());
+            }
+            return;
+        }
+        if let Some(work) = self.door_work.take() {
+            self.work_door(work, frame, now);
+        }
+    }
+
+    /// The door the opener is at, and whether it has given it up for now (its cooldown).
+    #[must_use]
+    pub fn door_busy(&self) -> Option<(ObjectId, bool)> {
+        self.door_work
+            .map(|w| (w.door, matches!(w.state, DoorState::Cooldown { .. })))
+    }
+
+    /// Whether the opener leaves `door` alone at `now`: it opened a moment ago (a use would shut
+    /// it) or the server said it is locked (`DoorOpenedSkipMs`, `DoorLockedSkipMs`). By the time,
+    /// not by the list alone: the list is pruned only on the frames the opener runs.
+    #[must_use]
+    pub fn door_left_alone(&self, door: ObjectId, now: f64) -> bool {
+        self.left_doors.get(&door).is_some_and(|until| now < *until)
+    }
+
+    /// The doors the opener gave up on as locked since the last call.
+    pub fn take_door_refusals(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.door_refusals)
+    }
+
+    /// Whether `plugin`'s walk is running and holds forward (the run lock or the forward key):
+    /// RynthAi's `NavigationEngine.HoldingForward`.
+    #[must_use]
+    pub fn holds_forward(&self, plugin: &str) -> bool {
+        self.running.as_ref().is_some_and(|r| {
+            r.plugin == plugin
+                && matches!(r.goal, Goal::MoveTo { .. })
+                && (self.run_owner.as_deref() == Some(plugin)
+                    || self.held.contains(&NavKey::Forward))
+        })
+    }
+
+    /// The closed door on the way of the walk running, within `range` of the character along
+    /// its next legs (`FindClosedDoorOnPath`), as Only Doors On My Path finds one.
+    #[must_use]
+    pub fn shut_door_ahead(&self, frame: &HookFrame<'_>, range: f64) -> Option<ObjectId> {
+        let r = self.running.as_ref()?;
+        let Goal::MoveTo { target, .. } = r.goal else {
+            return None;
+        };
+        let at = match target {
+            Anchor::Object(o) => frame.places.object(o)?,
+            Anchor::Place(p) => p,
+        };
+        let me = frame.places.player()?;
+        let doors = OpensDoors {
+            range,
+            on_path: true,
+        };
+        self.door_to_open(r, frame, &me, &at, doors, frame.local_time)
     }
 
     /// The shut door a walk opens next: the nearest in range, on its way when it opens only those
@@ -1943,6 +2083,7 @@ impl Nav {
         me: &Position,
         at: &Position,
         doors: OpensDoors,
+        now: f64,
     ) -> Option<ObjectId> {
         let open = |id: ObjectId| crate::reads::open(frame, id) == Some(true);
         let (ax, ay, az) = places::global(me);
@@ -1969,7 +2110,7 @@ impl Nav {
                 crate::reads::class_of(w).1 == "Door"
                     && crate::automation::combat::lever_only(w.pwd.useability) != Some(true)
                     && !open(*id)
-                    && !self.left_doors.contains_key(id)
+                    && !self.door_left_alone(*id, now)
             })
             .filter_map(|(id, _)| {
                 let place = frame.places.object(id)?;

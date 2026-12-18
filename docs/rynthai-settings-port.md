@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-280 of 296 settings are ported; 16 are not.
+281 of 297 settings are ported; 16 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Combat | 51 | 59 |
 | Spell Combat | 23 | 23 |
 | Ranges | 6 | 6 |
-| Navigation | 40 | 40 |
+| Navigation | 41 | 41 |
 | Buffing | 37 | 37 |
 | Looting | 40 | 43 |
 | Inventory | 14 | 15 |
@@ -204,7 +204,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Kept in yards, as RynthAi does. |
 | Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How near the looter walks to a corpse, never farther than Corpse Max. |
 
-## Navigation (40 of 40 ported)
+## Navigation (41 of 41 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -230,6 +230,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Doors: Door Detection Range (yd) | Number 0.1 to 70, default 5 | yes | Where to Hunt: door range |
 | Doors: Only Doors On My Path | On/off, default off | yes | Where to Hunt: only doors on my path |
 | Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. The keys carried are tried, then a lockpick. On unless turned off. |
+| Doors: Attack Through Doors | On/off, default on | yes | Where to Hunt (hunt.attack_through_doors). A locked door gets no key or lockpick from it: those are tried when a route's walk fails at the door. |
 | Getting Back On Route: Go To Closest Waypoint | On/off, default on | yes | Where to Hunt: go to closest waypoint. A route started again still begins as Pyreal begins one. |
 | Dungeon Patrol: Coverage | Choice of Whole dungeon, Loops only, Everything, Sweep (by sight), default Whole dungeon | yes | Where to Hunt (hunt.coverage). Dead ends are counted over Pyreal's rooms. Once through, then stop is Pyreal's own. |
 | Dungeon Patrol: Sight Distance (yd) | Number 5 to 60, default 20 | yes | Where to Hunt: sight distance |

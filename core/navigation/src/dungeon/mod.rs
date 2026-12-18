@@ -67,7 +67,8 @@ pub use patrol::{
     StuckAsk,
 };
 pub use portals::{
-    portal_keep_out_radius, portal_lead_in, portal_walk_out, PatrolPortal, PortalAvoidance,
+    nearest_approach, portal_keep_out_radius, portal_lead_in, portal_walk_out, PatrolPortal,
+    PortalAvoidance,
 };
 pub use rooms::{build_path_points, build_rooms, describe_patrol, DungeonRooms};
 pub use route_maker::{

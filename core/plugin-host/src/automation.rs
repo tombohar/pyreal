@@ -54,6 +54,7 @@ pub mod recall;
 pub mod route_edit;
 pub mod scribe;
 pub mod shop;
+pub mod through_doors;
 mod walks;
 pub mod weakness;
 
@@ -1146,6 +1147,8 @@ pub struct Native {
     routing: bool,
     /// RynthAi's Dungeon Patrol: the patrol laid by the travel and walked as Hunting a route.
     pub dun_patrol: dun_patrol::DunPatrol,
+    /// RynthAi's Attack Through Doors: a fight or a walk stuck at a closed door opens it.
+    through_doors: through_doors::ThroughDoors,
     /// RynthAi's Dungeon Explore: every room walked once, laid by the travel.
     pub dun_explore: dun_explore::DunExplore,
     /// RynthAi's dungeon hunt, and the Dungeon Patrol that follows the monsters (Patrol Follows
@@ -1517,6 +1520,7 @@ impl Native {
             downed: false,
             routing: false,
             dun_patrol: dun_patrol::DunPatrol::default(),
+            through_doors: through_doors::ThroughDoors::default(),
             dun_explore: dun_explore::DunExplore::default(),
             dun_hunt: dun_hunt::DunHunt::default(),
             login_start,
@@ -2775,6 +2779,7 @@ impl Native {
             .filter(|(h, _)| self.in_flight.contains_key(h) && nav.works_on(NATIVE, *h));
         self.world.obs.working = self.leg_walk.map(|(_, id)| id);
         self.engine.tick(&mut self.world);
+        self.attack_through_doors(frame, nav);
         // A death or a safety stop ends a visit to a vendor and a trade under way. Both are
         // looked at again once the player starts them.
         let dead = frame
@@ -2830,6 +2835,32 @@ impl Native {
         self.browse(frame, chat_out);
         let browsing = self.browsing.as_ref().map(|b| b.browse.shop.clone());
         hidden.extend(shop::hidden(frame, browsing.as_deref()));
+    }
+
+    /// Attack Through Doors, after the tick has given the turn (RynthAi runs it after the
+    /// arbiter's decision): stuck at a closed door in a fight or on a walk, the door is asked for,
+    /// and Auto-Combat holds while it is opened.
+    fn attack_through_doors(&mut self, frame: &mut HookFrame<'_>, nav: &mut crate::nav::Nav) {
+        let target = self.combat.target();
+        let watch = through_doors::Watch {
+            on: self.where_to_hunt.attack_through_doors,
+            running: self.engine.is_allowed()
+                && self.engine.phase() == pyreal_automation::Phase::Running,
+            fighting: self.engine.current() == Some("auto-combat") && target.is_some(),
+            walking: nav.holds_forward(NATIVE),
+            target: target.map(pyreal_primitives::ObjectId),
+            since_landed: self
+                .combat
+                .since_landed(self.clock.now())
+                .map(|d| d.as_secs_f64()),
+        };
+        if let Some(line) = self.through_doors.tick(watch, nav, frame) {
+            self.world.told.push(line);
+        }
+        let holds = self.through_doors.holds(frame.local_time);
+        if holds != self.combat.door_hold_asked() {
+            self.combat.hold_for_door(holds);
+        }
     }
 
     /// One request of a window's or a key's, with what it changed kept in the character's file.
@@ -3237,7 +3268,8 @@ impl Native {
                         } else {
                             Vec::new()
                         };
-                        nav.floor_hazards(block, cells, circles);
+                        let openings = self.dun_patrol.shut_openings(block);
+                        nav.floor_hazards(block, cells, circles, openings);
                     }
                 }
                 if straight || leg.is_some() {

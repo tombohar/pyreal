@@ -57,11 +57,13 @@ pub enum Job {
     },
     /// What a walk on a dungeon's floor map keeps out of besides the floors known to hurt: the
     /// cells of landblock `block` a hazard covers and the smaller spots, each a circle
-    /// `(x, y, z, radius)`, replacing the last.
+    /// `(x, y, z, radius)`, and the openings the dungeon patrol keeps shut (RynthAi's
+    /// `ShutOpenings`), replacing the last.
     FloorHazards {
         block: u16,
         cells: std::collections::BTreeSet<u32>,
         circles: Vec<(f64, f64, f64, f64)>,
+        openings: std::collections::BTreeSet<u64>,
     },
     /// A journey from `from` to `to` over walking and these portals, teleports and hand-backs:
     /// `to` taken to the nearest place to stand first, and the first walk's route planned too,
@@ -161,11 +163,13 @@ const SLICE: u64 = 1024;
 const ROOMS_REACH: f32 = 4.0;
 
 /// What a walk on a dungeon's floor map keeps out of besides the floors known to hurt: the
-/// landblock, the cells a known hazard covers, and the smaller spots, each `(x, y, z, radius)`.
+/// landblock, the cells a known hazard covers, the smaller spots, each `(x, y, z, radius)`, and
+/// the openings the dungeon patrol keeps shut.
 pub type FloorHazards = (
     u16,
     std::collections::BTreeSet<u32>,
     Vec<(f64, f64, f64, f64)>,
+    std::collections::BTreeSet<u64>,
 );
 
 /// How far a walk on a dungeon's floor map keeps from a portal it isn't taking, metres: its
@@ -376,7 +380,8 @@ impl Worker {
                 block,
                 cells,
                 circles,
-            } => self.floor_hazards = Some((block, cells, circles)),
+                openings,
+            } => self.floor_hazards = Some((block, cells, circles, openings)),
             Job::Unblock => out.push(Answer::Unblocked(self.nav.unblock())),
             Job::Prepare(at) => {
                 self.running = Some(Running::Prepare(Box::new(Task::place(at, 0.0))));
@@ -580,9 +585,13 @@ impl Worker {
         let map = dm.geometry.floor_map()?;
         let mut cells = self.nav.hurting_cells(block, dm.graph.keys().copied());
         let mut circles = Vec::new();
-        if let Some((_, c, spots)) = self.floor_hazards.as_ref().filter(|(b, ..)| *b == block) {
+        // ORDER-OK: lookup only.
+        let mut openings = std::collections::HashSet::new();
+        if let Some((_, c, spots, shut)) = self.floor_hazards.as_ref().filter(|(b, ..)| *b == block)
+        {
             cells.extend(c.iter().copied());
             circles.extend(spots.iter().copied());
+            openings.extend(shut.iter().copied());
         }
         let mut shut = Vec::new();
         for (p, kind) in self.nav.obstacles_in(block) {
@@ -599,7 +608,7 @@ impl Worker {
         let avoid = Avoid {
             cells: (!cells.is_empty()).then_some(&cells),
             circles,
-            openings: None,
+            openings: (!openings.is_empty()).then_some(openings),
         };
         let xyz = |p: &Position| {
             let o = p.frame.origin;

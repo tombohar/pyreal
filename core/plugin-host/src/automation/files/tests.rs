@@ -2894,6 +2894,13 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
     let t = b.sections.get("hunt").cloned().expect("a hunt section");
     let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
     assert!(!w.follows_monsters);
+    // Attack Through Doors: on when not said, as RynthAi's older profiles leave it.
+    assert!(w.attack_through_doors);
+    let (kind, v) = rynth::read(r#"{"AttackThroughDoors": false}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert!(!w.attack_through_doors);
 }
 
 // PatrolSettingsTests.OldWallDistanceMovesOnce: RynthAi's old default wall distance, 1.0 m, comes

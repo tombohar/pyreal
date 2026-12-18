@@ -1443,3 +1443,49 @@ fn with_nothing_to_fight_the_character_goes_to_peace_unless_set_not_to() {
         assert_eq!(f.commands(), want);
     }
 }
+
+/// Attack Through Doors (RynthAi's `CombatManager.DoorHold`, the owner 2026-12-11: stuck at a
+/// closed door in a fight): while the door opener has the fight's turn nothing is attacked and the
+/// server's attack is let go of once; let go of, the fight goes on. A swing that hits or misses is
+/// what the stuck watch reads.
+#[test]
+fn a_fight_holds_while_a_door_is_opened_and_goes_on_after() {
+    use crate::Clock;
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.tough(1, 100_000);
+    assert_eq!(
+        f.handle.since_landed(f.clock.now()),
+        None,
+        "no swing has landed yet"
+    );
+    on(&mut f);
+    f.run(30);
+    assert!(!attacks(&f).is_empty(), "rig: it fights");
+    assert!(
+        f.handle
+            .since_landed(f.clock.now())
+            .is_some_and(|d| d < Duration::from_secs(3)),
+        "a swing landed a moment ago"
+    );
+    f.handle.hold_for_door(true);
+    let before = f.commands().len();
+    f.run(50);
+    // An attack already on its way may still go; after the let-go nothing does.
+    let held = f.commands()[before..].to_vec();
+    let cancel = held.iter().position(|c| *c == Command::CancelAttack);
+    assert!(
+        cancel.is_some_and(|i| i + 1 == held.len()),
+        "the server's attack let go of once, and nothing sent after: {held:?}"
+    );
+    assert!(f.handle.door_held());
+    f.handle.hold_for_door(false);
+    let before = f.commands().len();
+    f.run(30);
+    assert!(
+        f.commands()[before..]
+            .iter()
+            .any(|c| matches!(c, Command::Attack { .. })),
+        "the hold let go of: the fight goes on"
+    );
+    assert!(!f.handle.door_held());
+}

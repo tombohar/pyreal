@@ -88,6 +88,9 @@ pub struct WhereToHunt {
     pub doors_on_path: bool,
     /// A locked door is tried with keys and a lockpick (RynthAi's Auto-Unlock Doors).
     pub unlock_doors: bool,
+    /// Stuck 3 s at a closed door in a fight or on a walk, the door is opened, Open Doors on or
+    /// not (RynthAi's Attack Through Doors, the owner 2026-12-11).
+    pub attack_through_doors: bool,
     /// Dead ends of this many dungeon cells or fewer are not patrolled.
     pub dead_ends: u32,
     /// A room this many metres across is never left out as a dead end (RynthAi's window calls
@@ -129,6 +132,7 @@ impl Default for WhereToHunt {
             door_range: 5.0,
             doors_on_path: false,
             unlock_doors: true,
+            attack_through_doors: true,
             dead_ends: HuntSettings::default().dead_ends,
             look_in: HuntSettings::default().look_in,
             sight: HuntSettings::default().sight,
@@ -284,6 +288,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("open_doors", &mut w.open_doors),
         ("doors_on_path", &mut w.doors_on_path),
         ("unlock_doors", &mut w.unlock_doors),
+        ("attack_through_doors", &mut w.attack_through_doors),
         ("avoid_floors", &mut w.avoid_floors),
         ("follows_monsters", &mut w.follows_monsters),
     ] {
@@ -396,6 +401,11 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("open_doors", w.open_doors, usual.open_doors),
         ("doors_on_path", w.doors_on_path, usual.doors_on_path),
         ("unlock_doors", w.unlock_doors, usual.unlock_doors),
+        (
+            "attack_through_doors",
+            w.attack_through_doors,
+            usual.attack_through_doors,
+        ),
         ("avoid_floors", w.avoid_floors, usual.avoid_floors),
         (
             "follows_monsters",
@@ -905,6 +915,7 @@ mod tests {
             door_range: 12.5,
             doors_on_path: true,
             unlock_doors: false,
+            attack_through_doors: false,
             dead_ends: 3,
             look_in: 25.0,
             sight: 45.0,
@@ -918,6 +929,10 @@ mod tests {
         assert!(
             where_to_hunt("").0.follows_monsters,
             "Patrol Follows Monsters starts on"
+        );
+        assert!(
+            where_to_hunt("").0.attack_through_doors,
+            "Attack Through Doors starts on"
         );
         assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
         assert!(

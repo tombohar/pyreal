@@ -412,6 +412,11 @@ pub static PORTS: &[Port] = &[
         "The keys carried are tried, then a lockpick. On unless turned off.",
     ),
     port(
+        "navigation/doors/attack-through-doors",
+        Bind::Engine("hunt.attack_through_doors", Code::Flag),
+        "A locked door gets no key or lockpick from it: those are tried when a route's walk fails at the door.",
+    ),
+    port(
         "navigation/dungeon-patrol/coverage",
         Bind::Engine(
             "hunt.coverage",

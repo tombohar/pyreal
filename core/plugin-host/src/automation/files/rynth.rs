@@ -534,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 97] = [
+const OPTIONS: [(&str, &str, &str, Conv); 98] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -930,6 +930,12 @@ const OPTIONS: [(&str, &str, &str, Conv); 97] = [
         Conv::Number(10, 7000),
     ),
     ("OpenDoorsOnPathOnly", "hunt", "doors_on_path", Conv::Bool),
+    (
+        "AttackThroughDoors",
+        "hunt",
+        "attack_through_doors",
+        Conv::Bool,
+    ),
     ("AutoUnlockDoors", "hunt", "unlock_doors", Conv::Bool),
     ("DunPatrolCoverage", "hunt", "coverage", Conv::Coverage),
     (
