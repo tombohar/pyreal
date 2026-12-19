@@ -39,11 +39,28 @@ const TIGHT_CLEAR: f64 = 1.2;
 struct FloorWalk<'a> {
     map: Arc<FloorMap>,
     avoid: Avoid<'a>,
+    /// With traps crossed where there is no way round ([`DungeonPatrolOptions::traverse_traps`]):
+    /// [`Self::avoid`] without the traps' circles, the way taken where that one has none. Jacob's
+    /// cell lap bends its legs round a trap where it can and crosses it where it can't (Pyreal
+    /// 0.5.3, the Tusker Tunnels' plate pair); the floor map has no cost, so it asks twice.
+    soft: Option<Avoid<'a>>,
     start: usize,
     cells: NetMap<u32, CellFloor>,
     /// The cells that can be walked to, joined where the floor joins them.
     graph: Graph,
     wall: f64,
+}
+
+impl<'a> FloorWalk<'a> {
+    /// The way from spot `a` to `b` keeping out of everything, else (traps crossed) over a trap;
+    /// with what it kept out of, for the pull.
+    fn path(&self, a: usize, b: usize, wall: f64) -> Option<(Vec<usize>, &Avoid<'a>)> {
+        if let Some(p) = self.map.path(a, b, wall, Some(&self.avoid)) {
+            return Some((p, &self.avoid));
+        }
+        let soft = self.soft.as_ref()?;
+        self.map.path(a, b, wall, Some(soft)).map(|p| (p, soft))
+    }
 }
 
 /// A floor's height as a route point carries it (`RouteZ`). Exactly 0 there means "not recorded"
@@ -69,6 +86,7 @@ fn walk_start<'a>(
     wall: f64,
     portals: &[PatrolPortal],
     start_at: Option<(f64, f64, f64)>,
+    traverse_traps: bool,
 ) -> Option<FloorWalk<'a>> {
     let map = geo.floor_map()?;
     let mut avoid = Avoid {
@@ -84,6 +102,17 @@ fn walk_start<'a>(
         };
         avoid.circles.push((p.x, p.y, p.z, r));
     }
+    let soft = (traverse_traps && portals.iter().any(|p| p.trap)).then(|| Avoid {
+        cells: avoid.cells,
+        circles: avoid
+            .circles
+            .iter()
+            .zip(portals)
+            .filter(|(_, p)| !p.trap)
+            .map(|(c, _)| *c)
+            .collect(),
+        openings: avoid.openings.clone(),
+    });
     let mut start = start_at.and_then(|(x, y, z)| map.stand(x, y, z, 3.0, 2.0));
     if start.is_none() {
         if let Some((x, y, z)) = geo.try_cell_floor_centre(start_cell) {
@@ -98,6 +127,7 @@ fn walk_start<'a>(
     Some(FloorWalk {
         map,
         avoid,
+        soft,
         start: start?,
         cells: NetMap::new(),
         graph: Graph::new(),
@@ -117,10 +147,22 @@ fn walk_from<'a>(
     wall: f64,
     portals: &[PatrolPortal],
     start_at: Option<(f64, f64, f64)>,
+    traverse_traps: bool,
 ) -> Option<FloorWalk<'a>> {
-    let mut w = walk_start(graph, start_cell, hazards, geo, wall, portals, start_at)?;
-    let reached = w.map.reach(w.start, Some(&w.avoid));
-    let (cells, joins) = w.map.cells_of(&reached, Some(&w.avoid));
+    let mut w = walk_start(
+        graph,
+        start_cell,
+        hazards,
+        geo,
+        wall,
+        portals,
+        start_at,
+        traverse_traps,
+    )?;
+    // What lies past a trap with no way round is on the lap when traps are crossed.
+    let reach = w.soft.as_ref().unwrap_or(&w.avoid);
+    let reached = w.map.reach(w.start, Some(reach));
+    let (cells, joins) = w.map.cells_of(&reached, Some(reach));
     let mut g = Graph::new();
     for c in cells.keys() {
         let Some(n) = graph.get(&c) else {
@@ -168,7 +210,7 @@ pub(crate) fn floor_graph(
     portals: &[PatrolPortal],
     start_at: Option<(f64, f64, f64)>,
 ) -> Option<(Graph, u32)> {
-    let w = walk_from(graph, start_cell, hazards, geo, wall, portals, start_at)?;
+    let w = walk_from(graph, start_cell, hazards, geo, wall, portals, start_at, false)?;
     let at = w.map.cell_of(w.start);
     let g = w.graph;
     g.contains_key(&at).then_some((g, at))
@@ -226,6 +268,7 @@ pub(crate) fn build_floor_patrol(
         o.wall_clearance,
         portals,
         start_at,
+        o.traverse_traps,
     )?;
     if w.cells.len() < 2 {
         return None;
@@ -407,7 +450,7 @@ pub(crate) fn floor_way(
         return None;
     }
     let geo = geo?;
-    let w = walk_start(graph, start_cell, hazards, geo, wall, portals, Some(from))?;
+    let w = walk_start(graph, start_cell, hazards, geo, wall, portals, Some(from), false)?;
     let goal = w.map.stand(to.0, to.1, to.2, 2.0, 1.5)?;
     let path = w.map.path(w.start, goal, wall, Some(&w.avoid))?;
     let pulled = w.map.pull(&path, wall, Some(&w.avoid));
@@ -436,7 +479,7 @@ fn lay_on_floor(
             i += 1;
             continue;
         }
-        let Some(path) = w.map.path(a, b, w.wall, Some(&w.avoid)) else {
+        let Some((path, avoid)) = w.path(a, b, w.wall) else {
             if visits.len() > 2 && i + 1 < visits.len() {
                 visits.remove(i + 1);
             } else {
@@ -444,7 +487,7 @@ fn lay_on_floor(
             }
             continue;
         };
-        let pulled = w.map.pull(&path, w.wall, Some(&w.avoid));
+        let pulled = w.map.pull(&path, w.wall, Some(avoid));
         // The last one is the next leg's first.
         for (k, &spot) in pulled.iter().enumerate().take(pulled.len() - 1) {
             let p = floor_point(&w.map, spot, log);
@@ -475,7 +518,7 @@ fn start_nearest(w: &FloorWalk<'_>, pts: &mut [PatrolPoint]) {
         let Some(path) = w
             .map
             .stand(p.x, p.y, p.z, 1.0, 0.5)
-            .and_then(|to| w.map.path(w.start, to, 1.0, Some(&w.avoid)))
+            .and_then(|to| w.path(w.start, to, 1.0).map(|(p, _)| p))
         else {
             continue;
         };

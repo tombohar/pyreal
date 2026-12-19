@@ -525,6 +525,31 @@ fn the_patrol_key_with_patrol_follows_monsters_starts_the_rounds_as_the_patrol()
 }
 
 #[test]
+fn the_patrol_key_off_before_the_rounds_are_laid_drops_them() {
+    // Pyreal 0.5.3's rule for the lap (`the_patrol_key_off_before_the_start_is_laid_drops_it`),
+    // for the rounds the key starts with Patrol Follows Monsters on.
+    let mut r = Rig::new();
+    let graph = row(LB, 3, true);
+    r.monsters = vec![drudge(cell(2))];
+
+    // Off before the next frame: nothing asked.
+    r.hunt.want_patrol();
+    r.hunt.cancel_patrol_start();
+    let before = r.asked;
+    r.tick();
+    assert_eq!(r.asked, before, "nothing asked: {:?}", r.said);
+
+    // Off while the start is being laid: its answer starts nothing.
+    r.hunt.want_patrol();
+    r.tick();
+    assert_eq!(r.asked, before + 1, "the start asked");
+    r.hunt.cancel_patrol_start();
+    let dos = r.answer(&walks(&graph, r.here, true));
+    assert!(!r.hunt.is_active() && !r.hunt.is_busy(), "{dos:?}");
+    assert!(r.route.is_none() && !r.running, "no walk installed: {dos:?}");
+}
+
+#[test]
 fn the_patrol_follows_into_the_next_dungeon_and_the_plain_hunt_does_not() {
     let mut r = Rig::new();
     let graph = row(LB, 3, true);

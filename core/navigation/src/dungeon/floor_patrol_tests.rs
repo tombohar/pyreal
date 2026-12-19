@@ -165,6 +165,7 @@ fn a_portal_is_kept_out_of_on_its_level_and_reported() {
         y: 5.0,
         z: 5.0,
         radius: 2.0,
+        trap: false,
     };
     let mut log = PatrolLog::new();
     let route = lap(&graph, &geo, std::slice::from_ref(&portal), &mut log);

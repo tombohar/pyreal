@@ -75,7 +75,10 @@ use crate::places;
 mod escape;
 mod route_leg;
 mod slide;
-pub use escape::{near_portal, nearest_named, on_foot, portals, PORTAL_KEEP_OUT};
+pub use escape::{
+    by_trap, crosses_trap, near_portal, nearest_named, on_foot, portals, short_of_trap, traps,
+    PORTAL_KEEP_OUT, TRAP_SWAY,
+};
 use route_leg::RouteLeg;
 
 /// How far off the target's bearing, in degrees, a move to may be and still run; beyond it, it
@@ -457,6 +460,9 @@ pub struct Nav {
     parked: Option<(u64, Box<Running>)>,
     /// How far the character runs on after the run is let go (RynthAi's slide).
     slide: slide::Slide,
+    /// The native automation's journeys never cross a known trap (RynthSuite's Traverse Known
+    /// Traps off).
+    pub keep_off_traps: bool,
 }
 
 impl Running {
@@ -717,6 +723,11 @@ impl Nav {
             out.push(settled(&r, Err("replaced".into())));
         }
         let travel = self.travel_id();
+        let allow = TravelAllow {
+            cross_traps: allow.cross_traps
+                && !(self.keep_off_traps && plugin == crate::automation::NATIVE),
+            ..allow
+        };
         self.travel_out.push(TravelRequest::Go {
             id: travel,
             target,
@@ -743,7 +754,10 @@ impl Nav {
     ) -> Vec<Settled> {
         let mut out = self.start_journey(plugin, id, TravelTarget::Place(places[0]), allow, false);
         // The journey just asked for is the walk through: its request is replaced.
-        if let Some(TravelRequest::Go { id: travel, .. }) = self.travel_out.pop() {
+        if let Some(TravelRequest::Go {
+            id: travel, allow, ..
+        }) = self.travel_out.pop()
+        {
             self.travel_out.push(TravelRequest::Through {
                 id: travel,
                 places,

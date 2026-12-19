@@ -293,6 +293,22 @@ impl DunHunt {
         }
     }
 
+    /// The Patrol key turned off before the rounds began: the press waiting and the start being
+    /// laid are dropped, as the lap's is (`DunPatrol::cancel_start`, Pyreal 0.5.3). Its answer,
+    /// when it comes, is no longer the hunt's.
+    pub fn cancel_patrol_start(&mut self) {
+        self.queued.retain(|q| *q != Queued::Patrol);
+        if matches!(
+            &self.pending,
+            Some(Pending {
+                kind: Kind::Walks { start: Some((how, _, _)), .. },
+                ..
+            }) if how.as_patrol
+        ) {
+            self.pending = None;
+        }
+    }
+
     /// The door opener gave up on door `id`: a shut door to the hunt, looked at on the next
     /// check.
     pub fn note_door_refused(&mut self, id: u32, why: &str) {

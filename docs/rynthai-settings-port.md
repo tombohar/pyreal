@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing. Stable releases, built without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).
 
-281 of 297 settings are ported; 16 are not.
+282 of 298 settings are ported; 16 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Combat | 51 | 59 |
 | Spell Combat | 23 | 23 |
 | Ranges | 6 | 6 |
-| Navigation | 41 | 41 |
+| Navigation | 42 | 42 |
 | Buffing | 37 | 37 |
 | Looting | 40 | 43 |
 | Inventory | 14 | 15 |
@@ -49,7 +49,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Performance: Low-Power Background Mode | On/off, default off | yes | the Low-Power Mode switch |
+| Performance: Low-Power Background Mode | On/off, default off | yes | the Low-Power Mode switch. The card stays until you press its Leave Low-Power Mode button. |
 
 ## Hotkeys (1 of 1 ported)
 
@@ -204,7 +204,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Kept in yards, as RynthAi does. |
 | Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | The Rynth looter (rynth.range_min_yards). How near the looter walks to a corpse, never farther than Corpse Max. |
 
-## Navigation (41 of 41 ported)
+## Navigation (42 of 42 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -213,7 +213,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Nav Marker Display: Breadcrumbs | On/off, default on | yes | the breadcrumb trail switch. The one switch for the trail: on, it is kept and drawn on the ground and on the Navigation window's map. How far apart the breadcrumbs are laid and how many are kept are under Route Recording. |
 | Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | yes | the navigation marks' ring thickness |
 | Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | yes | the navigation marks' line thickness |
-| Nav Marker Display: Show Terrain Passability | On/off, default on | yes | the land colored where it can't be crossed. Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. |
+| Nav Marker Display: Show Terrain Passability | Choice of Off, Subtle, Visible, default Visible | yes | the land colored where it can't be crossed. Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. RynthAi's own setting is on or off, and Pyreal adds Subtle. |
 | Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | yes | the navigation marks' labels. Numbers at first. Names give the kind of thing done at a point, such as portal or jump. Off hides every label, the next points' too. |
 | Nav Marker Display: Guide Line | On/off, default off | yes | the navigation marks' guide line. Off at first. Pyreal draws it as a trail like the one between the route's points, to the next point however far it is when both ends are outdoors, laid on the land there. |
 | Route Recording: Record Portals | On/off, default on | yes | Route recording (routes.record_portals) |
@@ -237,6 +237,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Dungeon Patrol: Skip Dead Ends Up To (cells) | Whole number 0 to 30, default 10 | yes | Where to Hunt: skip dead ends |
 | Dungeon Patrol: Patrol Follows Monsters | On/off, default on | yes | Where to Hunt (hunt.follows_monsters). The dungeon hunt's rounds (/ra dunhunt rounds), named the Dungeon Patrol. Explore chosen under Coverage still explores. |
 | Dungeon Patrol: Avoid Lava/Acid Floors | On/off, default on | yes | Where to Hunt (hunt.avoid_floors). The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one. |
+| Dungeon Patrol: Traverse Known Traps | On/off, default off | yes | Where to Hunt (hunt.traverse_traps) |
 | Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 4, default 2.5 | yes | Where to Hunt (hunt.wall_metres). Kept in metres. |
 | Dungeon Patrol: Walk Into Rooms From (yd) | Number 3 to 40, default 10 | yes | Where to Hunt: walk into rooms from. A room this big across is never skipped as a dead end. |
 | Outdoor Hunt: Hunt Range (yd) | Number 10 to 2000, default 60 | yes | Where to Hunt: range. Where to Hunt's range, whole metres (RynthAi's yards are the game's metres). |
